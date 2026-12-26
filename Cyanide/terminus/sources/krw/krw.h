@@ -97,6 +97,15 @@ FOUNDATION_EXPORT int krw_kwritebuf(uint64_t kaddr,
 FOUNDATION_EXPORT BOOL krw_is_ready(void);
 FOUNDATION_EXPORT KRWInfo krw_info(void);
 FOUNDATION_EXPORT NSString *krw_last_error(void);
+/// Pre-slide kernel base of the selected profile -- a static row or a
+/// patchfinder-derived one -- or zero before profile selection. Consumers of
+/// Cyanide's offsets use this to derive the VA window of builds that have no
+/// static kernelcache row (first target: iPhone18,5 / 24A446).
+FOUNDATION_EXPORT uint64_t krw_static_kernel_base(void);
+/// `allproc` (the LIST_HEAD of struct proc) as derived by the bundled kernel
+/// patchfinder for the running build, or zero when no patchfinder result
+/// exists (static-row-only targets keep their recorded anchors).
+FOUNDATION_EXPORT uint64_t krw_patchfinder_allproc(void);
 FOUNDATION_EXPORT int krw_run_probe(void);
 /// Bounded read/write/restore regression for the acknowledged bulk backend.
 FOUNDATION_EXPORT int krw_run_bulk_probe(void);

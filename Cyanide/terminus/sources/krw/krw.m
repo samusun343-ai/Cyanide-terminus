@@ -6,6 +6,8 @@
 #import "libkrw_conformance.h"
 #import "transport.h"
 #import "target_profile.h"
+#import "kpf.h"
+#import <dlfcn.h>
 
 #import <CommonCrypto/CommonDigest.h>
 #import <errno.h>
@@ -843,6 +845,13 @@ static BOOL RelayBytesEqual(NSData *left, NSData *right,
     BOOL _socketCarrierFaulted;
     uint64_t _socketCarrierReadCalls;
     uint64_t _socketCarrierWriteCalls;
+
+    // Patchfinder-derived profile state, for machines with no static row
+    // (first target: iPhone18,5 / iPhone 17e on 24A446). Ported from the
+    // 34306/FilzaJailed27 Terminus tree's KPF integration.
+    KPFResult _patchfinder;
+    BOOL _havePatchfinder;
+    BOOL _profileIsDerived;
 }
 @property(nonatomic, readwrite) uint64_t slide;
 @property(nonatomic, readwrite) uint64_t runtimeKernelBase;
@@ -986,6 +995,14 @@ static void KSLideLogToContext(void *opaque, const char *message) {
 
 - (uint64_t)capabilities {
     return _profile ? _profile->capabilities : 0;
+}
+
+- (uint64_t)staticKernelBase {
+    return _profile ? _profile->staticKernelBase : 0;
+}
+
+- (uint64_t)patchfinderAllproc {
+    return _havePatchfinder ? _patchfinder.allproc : 0;
 }
 
 - (NSString *)profileIdentifier {
@@ -1347,6 +1364,241 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     return YES;
 }
 
+#pragma mark - Patchfinder-derived profile
+
+// Identifier shared by the kernelcache cache files, the patchfinder cache and
+// derived profiles ("iphone18,5-24A446"). Same convention as the
+// 34306/FilzaJailed27 Terminus tree this port comes from.
+- (NSString *)kpfTargetIdentifierForMachine:(NSString *)machine
+                                      build:(NSString *)build {
+    if (_profile) return KRWTargetProfileName(_profile);
+    return KRWTargetIdentifier(machine, build);
+}
+
+- (NSURL *)patchfinderCacheURL {
+    NSURL *caches = [[[NSFileManager defaultManager]
+        URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask]
+        firstObject];
+    return [caches URLByAppendingPathComponent:@"krw-kpf-cache.plist"];
+}
+
+- (NSURL *)kernelcacheCacheURLForMachine:(NSString *)machine
+                                   build:(NSString *)build {
+    NSURL *caches = [[[NSFileManager defaultManager]
+        URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask]
+        firstObject];
+    NSURL *directory = [caches URLByAppendingPathComponent:@"Kernelcaches"
+                                               isDirectory:YES];
+    [[NSFileManager defaultManager] createDirectoryAtURL:directory
+                              withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+    NSString *name = [NSString stringWithFormat:@"kernelcache.%@.im4p",
+        [self kpfTargetIdentifierForMachine:machine build:build]];
+    return [directory URLByAppendingPathComponent:name];
+}
+
+// Locate (cached or freshly downloaded) the exact-build kernelcache for the
+// patchfinder. The KASLR disclosure reuses the same file: once a derived
+// profile is selected its identifier names this cache identically.
+- (NSString *)kernelcachePathForMachine:(NSString *)machine
+                                  build:(NSString *)build {
+    NSURL *cacheURL = [self kernelcacheCacheURLForMachine:machine
+                                                    build:build];
+    if (![NSFileManager.defaultManager fileExistsAtPath:cacheURL.path] &&
+        ![self downloadKernelcacheToURL:cacheURL machine:machine
+                                                 build:build]) {
+        return nil;
+    }
+    return cacheURL.path;
+}
+
+// The HWX cpusubtype the driver compares against, as published by the ANE
+// service. Arguments are a fallback for restricted registries.
+- (uint32_t)aneCPUSubtype {
+    uint64_t parsed = 0;
+    NSString *argument = ArgumentValue(NSProcessInfo.processInfo.arguments,
+                                       @"--ane-subtype=");
+    if (ParseUInt64(argument, &parsed) && parsed > 0 && parsed < 256) {
+        return (uint32_t)parsed;
+    }
+
+    uint32_t subtype = 0;
+    void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit",
+                         RTLD_LAZY);
+    if (iokit) {
+        typedef CFMutableDictionaryRef (*MatchingFn)(const char *);
+        typedef uint32_t (*GetServiceFn)(uint32_t, CFDictionaryRef);
+        typedef CFTypeRef (*CreatePropertyFn)(uint32_t, CFStringRef,
+                                              CFAllocatorRef, uint32_t);
+        typedef int (*ReleaseFn)(uint32_t);
+        MatchingFn matching = (MatchingFn)dlsym(iokit, "IOServiceMatching");
+        GetServiceFn getService =
+            (GetServiceFn)dlsym(iokit, "IOServiceGetMatchingService");
+        CreatePropertyFn createProperty =
+            (CreatePropertyFn)dlsym(iokit, "IORegistryEntryCreateCFProperty");
+        ReleaseFn release = (ReleaseFn)dlsym(iokit, "IOObjectRelease");
+        if (matching && getService && createProperty && release) {
+            uint32_t service = getService(0, matching("H11ANEIn"));
+            if (service) {
+                NSDictionary *properties = CFBridgingRelease(createProperty(
+                    service, CFSTR("DeviceProperties"), kCFAllocatorDefault,
+                    0));
+                NSNumber *value = [properties isKindOfClass:NSDictionary.class]
+                    ? properties[@"ANEDevicePropertyANECPUSubType"] : nil;
+                if ([value isKindOfClass:NSNumber.class]) {
+                    subtype = value.unsignedIntValue;
+                }
+                release(service);
+            }
+        }
+    }
+    if (subtype) return subtype;
+
+    // _ANEDeviceInfo reports the architecture as "h<generation>".
+    dlopen("/System/Library/PrivateFrameworks/AppleNeuralEngine.framework/"
+           "AppleNeuralEngine", RTLD_LAZY);
+    Class info = NSClassFromString(@"_ANEDeviceInfo");
+    SEL selector = NSSelectorFromString(@"aneSubType");
+    if ([info respondsToSelector:selector]) {
+        IMP implementation = [info methodForSelector:selector];
+        id value = ((id (*)(id, SEL))implementation)(info, selector);
+        NSString *text = [value isKindOfClass:NSString.class] ?
+            [value lowercaseString] : nil;
+        // Same table the driver's initializeANESoCConfig uses to turn the
+        // device tree's ane-type into the HWX cpusubtype; the "g" variants
+        // (M-series) share their base generation's subtype.
+        NSDictionary<NSString *, NSNumber *> *known = @{
+            @"h12": @3, @"h13": @4, @"h14": @5, @"h15": @6, @"h16": @7,
+            @"h17": @9, @"h18": @10, @"h19": @11,
+        };
+        if (text.length > 3 && [text hasSuffix:@"g"]) {
+            text = [text substringToIndex:text.length - 1];
+        }
+        subtype = known[text ?: @""].unsignedIntValue;
+    }
+    return subtype;
+}
+
+// Decode and scan the exact-build kernelcache, with a stamp-checked plist
+// cache so later launches skip the ~80 MiB decode and scan.
+- (BOOL)derivePatchfinderResult:(KPFResult *)result
+                        machine:(NSString *)machine
+                          build:(NSString *)build
+                          error:(NSError **)error {
+    uint64_t start = mach_absolute_time();
+    NSString *path = [self kernelcachePathForMachine:machine build:build];
+    if (!path.length) {
+        return [self fail:
+            @"KPF: exact-build kernelcache is unavailable. Check the "
+            @"network, turn off VPN or DNS profiles that block Apple update "
+            @"servers, then reopen the app"
+                     code:11 error:error];
+    }
+    NSDictionary *attributes =
+        [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    NSString *stamp = [NSString stringWithFormat:@"%@|%llu|%.0f|%zu|v3",
+        [self kpfTargetIdentifierForMachine:machine build:build],
+        attributes.fileSize,
+        attributes.fileModificationDate.timeIntervalSince1970,
+        sizeof(KPFResult)];
+    BOOL useCache = ![NSProcessInfo.processInfo.arguments
+        containsObject:@"--kpf-no-cache"];
+    NSDictionary *cached = useCache ?
+        [NSDictionary dictionaryWithContentsOfURL:self.patchfinderCacheURL] :
+        nil;
+    NSData *blob = cached[@"result"];
+    if ([cached[@"stamp"] isEqualToString:stamp] &&
+        [blob isKindOfClass:NSData.class] &&
+        blob.length == sizeof(KPFResult)) {
+        memcpy(result, blob.bytes, sizeof(KPFResult));
+        [self emit:[NSString stringWithFormat:
+            @"KPF CACHE HIT kernel_uuid=%s elapsed_ms=%llu",
+            result->kernelUUID, ElapsedMilliseconds(start)]];
+        return YES;
+    }
+
+    char reason[256] = "";
+    if (kpf_derive_file(path.fileSystemRepresentation, result, reason,
+                        sizeof reason) != 0) {
+        return [self fail:[NSString stringWithFormat:
+            @"KPF: derivation failed: %s", reason] code:11 error:error];
+    }
+    [@{@"stamp": stamp,
+       @"result": [NSData dataWithBytes:result length:sizeof(KPFResult)]}
+        writeToURL:self.patchfinderCacheURL atomically:YES];
+    [self emit:[NSString stringWithFormat:
+        @"KPF DERIVED kernel_uuid=%s elapsed_ms=%llu", result->kernelUUID,
+        ElapsedMilliseconds(start)]];
+    return YES;
+}
+
+- (void)emitPatchfinderResult:(const KPFResult *)k {
+    [self emit:[NSString stringWithFormat:
+        @"KPF KERNEL base=%@ size=%@ text_exec=%@ host_stats=%s control=%@ data=%@ bulk=%@/%@ ack=%@/%@",
+        Hex64(k->staticKernelBase), Hex64(k->imageSize),
+        Hex64(k->textExecBase), k->hostStatsVariant,
+        Hex64(k->hostVMInfo64ControlBase), Hex64(k->hostVMInfo64DataBase),
+        Hex64(k->bulkReadControlBase), Hex64(k->bulkReadDataBase),
+        Hex64(k->bulkReadAckControlBase), Hex64(k->bulkReadAckDataBase)]];
+    [self emit:[NSString stringWithFormat:
+        @"KPF DATA trace_ring=%@ counter=%@ ring_code_verified=%d scratch=%@ scratch_kind=%s",
+        Hex64(k->traceRingBase), Hex64(k->traceRingCounter),
+        k->traceRingCodeVerified, Hex64(k->scratchBase),
+        kpf_scratch_kind_name(k->scratchKind)]];
+    [self emit:[NSString stringWithFormat:
+        @"KPF ANE %s bindIO=%@ allBinds=%@ traverse=%@ load=%@ frames=0x%x/0x%x table=sp+0x%x",
+        k->aneInterface, Hex64(k->fnPopulateBindIO),
+        Hex64(k->fnPopulateAllIOBinds), Hex64(k->fnTraverse),
+        Hex64(k->fnProgramLoad), k->helperFrameSize, k->mainFrameSize,
+        k->planeTableStackOffset]];
+    [self emit:[NSString stringWithFormat:
+        @"KPF PLANES sink=x%u@%u context=x%u@%u link=0x%x write=x%u@%u this=x%u@%u procedure=x%u@%u caller_procedure=sp+0x%x@%u fp@%u",
+        k->readSinkRegister, k->readSinkLowPlane, k->readContextRegister,
+        k->readContextLowPlane, k->readPostObjectLinkOffset,
+        k->writeRegister, k->writeLowPlane, k->thisRegister,
+        k->thisLowPlane, k->procedureRegister, k->procedureLowPlane,
+        k->callerProcedureStackOffset, k->callerProcedureLowPlane,
+        k->framePointerLowPlane]];
+}
+
+// Build a profile for a machine/build that has no static row. Mirrors
+// selectProfileForMachine's derived branch in the 34306/FilzaJailed27 tree.
+- (BOOL)selectDerivedProfileForMachine:(NSString *)machine
+                                 build:(NSString *)build
+                                 error:(NSError **)error {
+    KPFResult derived;
+    if (![self derivePatchfinderResult:&derived machine:machine
+                                 build:build
+                                 error:error]) return NO;
+    [self emitPatchfinderResult:&derived];
+    _patchfinder = derived;
+    _havePatchfinder = YES;
+
+    uint32_t subtype = self.aneCPUSubtype;
+    KRWCarrierFamily family = KRWCarrierFamilyAutomatic;
+    NSString *carrier = ArgumentValue(NSProcessInfo.processInfo.arguments,
+                                      @"--kpf-carrier=");
+    if ([carrier isEqualToString:@"h12"]) family = KRWCarrierFamilyH12;
+    if ([carrier isEqualToString:@"h16"]) family = KRWCarrierFamilyH16;
+    if ([carrier isEqualToString:@"h18"]) family = KRWCarrierFamilyH18;
+    NSString *reason = nil;
+    const KRWTargetProfile *profile = KRWTargetProfileFromPatchfinder(
+        machine, build, &derived, subtype, family, &reason);
+    if (!profile) {
+        return [self fail:[NSString stringWithFormat:
+            @"KPF: derived geometry is not usable: %@", reason ?: @"unknown"]
+                     code:11 error:error];
+    }
+    _profile = profile;
+    _profileIsDerived = YES;
+    [self emit:[NSString stringWithFormat:
+        @"KPF PROFILE %s ane_subtype=%u read=%s zero=%s maps=%u capabilities=0x%llx",
+        profile->identifier, profile->hwxCPUSubtype, profile->readTemplate,
+        profile->zeroTemplate, profile->zeroMapCount, profile->capabilities]];
+    return YES;
+}
+
 - (BOOL)initializeWithError:(NSError **)error {
     if (self.ready) return YES;
     self.staged = NO;
@@ -1354,9 +1606,17 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     NSString *build = SysctlString("kern.osversion") ?: @"";
     _profile = KRWTargetProfileFind(machine, build);
     if (!_profile) {
-        return [self fail:[NSString stringWithFormat:
-            @"unsupported exact target %@/%@", machine, build]
-                         code:11 error:error];
+        // No static row for this machine/build. Fall back to the bundled
+        // kernel patchfinder, which derives every build-specific profile
+        // field from the exact kernelcache of the running build (ported from
+        // 34306/FilzaJailed27's Terminus integration). Fail-closed: only
+        // targets admitted by terminus_backend.m ever reach krw_init, and a
+        // derived geometry that cannot drive the bundled carriers is
+        // rejected before anything touches the kernel.
+        if (![self selectDerivedProfileForMachine:machine build:build
+                                            error:error]) {
+            return NO;
+        }
     }
     [self emit:[NSString stringWithFormat:@"TARGET %@",
         KRWTargetProfileName(_profile)]];

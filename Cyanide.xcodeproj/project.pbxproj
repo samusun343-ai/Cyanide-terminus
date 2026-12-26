@@ -300,6 +300,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/Cyanide/terminus/sources/krw",
 					"$(PROJECT_DIR)/Cyanide/terminus/sources/kaslr",
+					"$(PROJECT_DIR)/Cyanide/terminus/sources/kpf",
 					"$(PROJECT_DIR)/Cyanide/terminus/third_party/libgrabkernel2/include",
 					"$(PROJECT_DIR)/Cyanide/terminus/third_party/partial/include",
 				);
@@ -368,6 +369,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/Cyanide/terminus/sources/krw",
 					"$(PROJECT_DIR)/Cyanide/terminus/sources/kaslr",
+					"$(PROJECT_DIR)/Cyanide/terminus/sources/kpf",
 					"$(PROJECT_DIR)/Cyanide/terminus/third_party/libgrabkernel2/include",
 					"$(PROJECT_DIR)/Cyanide/terminus/third_party/partial/include",
 				);
@@ -564,6 +566,7 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/Cyanide/terminus/sources/krw",
 					"$(PROJECT_DIR)/Cyanide/terminus/sources/kaslr",
+					"$(PROJECT_DIR)/Cyanide/terminus/sources/kpf",
 					"$(PROJECT_DIR)/Cyanide/terminus/third_party/libgrabkernel2/include",
 					"$(PROJECT_DIR)/Cyanide/terminus/third_party/partial/include",
 				);

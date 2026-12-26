@@ -8,6 +8,7 @@
 | ✅ Supported | iOS/iPadOS **26.0 – 26.0.1** (DarkSword) |
 | 🧪 Terminus (beta) | iPhone 17 Pro Max (`iPhone18,2`) on iOS **27.0.1** (`24A446`) — tweaks confirmed applying on-device; see [Beta 1](https://github.com/kolbicz/Cyanide-terminus/releases/tag/beta-1) |
 | 🧪 Terminus (in progress) | iPhone 11 / 11 Pro / SE (2nd generation) on iOS **27.2.1** (`24B156`) — kernel read/write works, but the in-memory SpringBoard tweak layer does not run yet |
+| 🧪 Terminus (candidate) | iPhone 17e (`iPhone18,5`) on iOS **27.0.1** (`24A446`) — profile derived on-device by the bundled kernel patchfinder (no static row yet); not run on hardware |
 | ❌ Not supported | iOS 16.x and earlier, **18.7.2 – 25.x**, **26.1 and later** on the DarkSword path; any iOS 27 device/build without an exact Terminus profile |
 
 **Memory Integrity Enforcement (iPhone 17 / A19 and M5) blocks the DarkSword exploit, not the Terminus ANE primitive.** On iOS 27, Cyanide uses [Terminus](https://github.com/Revealer-team/Terminus) and admits only exact machine/build pairs whose kernel offsets and ANE geometry have been ported. The iPhone 17 Pro Max has now been run on-device and applies tweaks; the A13 rows (iPhone 11 / 11 Pro / SE 2) acquire kernel read/write but cannot yet apply tweaks. Unknown iOS 27 targets fail before ANE initialization.

@@ -57,11 +57,48 @@ typedef struct {
     size_t zeroTemplateSize;
     const char *zeroTemplateSHA256;
     uint32_t zeroMapCount;
+    // Low plane of the traverse frame's spilled procedure pointer used by
+    // the exact-write carrier. Zero selects the value implied by
+    // zeroMapCount (163 for the two-map carrier, otherwise 165).
+    uint32_t callerProcedureLowPlane;
 } KRWTargetProfile;
 
 FOUNDATION_EXPORT const KRWTargetProfile *_Nullable
 KRWTargetProfileFind(NSString *machine, NSString *build);
 
 FOUNDATION_EXPORT NSString *KRWTargetProfileName(const KRWTargetProfile *profile);
+
+// "iphone18,5-24A446": the identifier convention shared by static rows,
+// kernelcache cache files and patchfinder-derived profiles.
+FOUNDATION_EXPORT NSString *KRWTargetIdentifier(NSString *machine,
+                                                NSString *build);
+
+// Carrier family used when a profile is derived by the patchfinder.
+typedef NS_ENUM(NSInteger, KRWCarrierFamily) {
+    KRWCarrierFamilyAutomatic = 0,
+    KRWCarrierFamilyH12,  // native H12 read/zero carriers
+    KRWCarrierFamilyH16,  // generic read carrier, single-map zero carrier
+    KRWCarrierFamilyH18,  // generic read carrier, two-map zero carrier
+};
+
+struct KPFResult;
+
+// Builds a profile from patchfinder output for a build that has no static
+// row. The returned profile lives for the rest of the process. Returns NULL
+// and sets `reason` when the derived geometry cannot drive the bundled
+// carriers. Ported from 34306/FilzaJailed27 (terminus/krw).
+FOUNDATION_EXPORT const KRWTargetProfile *_Nullable
+KRWTargetProfileFromPatchfinder(NSString *machine, NSString *build,
+                                const void *patchfinderResult,
+                                uint32_t hwxCPUSubtype,
+                                KRWCarrierFamily family,
+                                NSString *_Nullable *_Nullable reason);
+
+// Field-by-field comparison of a static row against patchfinder output.
+// Returns the number of mismatching fields and describes them in `report`.
+FOUNDATION_EXPORT NSUInteger
+KRWTargetProfileCompareWithPatchfinder(const KRWTargetProfile *profile,
+                                       const void *patchfinderResult,
+                                       NSString *_Nullable *_Nullable report);
 
 NS_ASSUME_NONNULL_END

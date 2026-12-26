@@ -35,6 +35,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readwrite, getter=isReady) BOOL ready;
 @property(nonatomic, readonly) uint64_t capabilities;
 @property(nonatomic, readonly, copy) NSString *profileIdentifier;
+@property(nonatomic, readonly) uint64_t staticKernelBase;
+@property(nonatomic, readonly) uint64_t patchfinderAllproc;
 @property(nonatomic, readonly) size_t bulkReadWindowSize;
 @property(nonatomic, readonly) uint64_t reversibleScratchBase;
 @property(nonatomic, readonly) size_t reversibleScratchSize;

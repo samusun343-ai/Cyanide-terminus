@@ -702,3 +702,23 @@ int krw_run_bulk_probe(void) {
         [lock unlock];
     }
 }
+
+uint64_t krw_static_kernel_base(void) {
+    NSRecursiveLock *lock = GlobalLock();
+    [lock lock];
+    @try {
+        return gContext ? gContext.staticKernelBase : 0;
+    } @finally {
+        [lock unlock];
+    }
+}
+
+uint64_t krw_patchfinder_allproc(void) {
+    NSRecursiveLock *lock = GlobalLock();
+    [lock lock];
+    @try {
+        return gContext ? gContext.patchfinderAllproc : 0;
+    } @finally {
+        [lock unlock];
+    }
+}
