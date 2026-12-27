@@ -2,6 +2,13 @@
 
 #import <mach/mach_time.h>
 
+// Canonical zone-map guard shared with Cyanide kexploit (krw.m). Duo reads
+// reach the carrier through krw_kreadbuf directly, bypassing
+// early_kread_checked, so the refusal/learning lives here too.
+extern void kread_learn_tagged_ptr_pub(uint64_t p);
+extern void kread_try_retag_pub(uint64_t *Tp);
+extern bool kread_canonical_refused_pub(uint64_t T, const char *op);
+
 static KRWContext *gContext;
 static krw_log_block_t gLogger;
 static NSString *gLastError = @"";
@@ -308,6 +315,17 @@ int krw_kreadbuf(uint64_t address, void *output, size_t size) {
     @try {
         int status = ValidateBuffer(address, output, size, @"kreadbuf");
         if (status != KRWStatusOK || size == 0) return status;
+        {
+            uint64_t a = address;
+            kread_learn_tagged_ptr_pub(a);
+            kread_try_retag_pub(&a);
+            if (kread_canonical_refused_pub(a, "duo-read") ||
+                kread_canonical_refused_pub(a + size - 1, "duo-read")) {
+                memset(output, 0, size);
+                return SetError(KRWStatusInvalidArgument, @"canonical zone-map read refused");
+            }
+            address = a;
+        }
         if ([gContext supportsStableSocketCarrier]) {
             if (![gContext isStableSocketCarrierActive]) {
                 return SetError(KRWStatusNotReady,
@@ -569,6 +587,16 @@ int krw_kwritebuf(uint64_t address, const void *input, size_t size) {
     @try {
         int status = ValidateBuffer(address, input, size, @"kwritebuf");
         if (status != KRWStatusOK || size == 0) return status;
+        {
+            uint64_t a = address;
+            kread_learn_tagged_ptr_pub(a);
+            kread_try_retag_pub(&a);
+            if (kread_canonical_refused_pub(a, "duo-write") ||
+                kread_canonical_refused_pub(a + size - 1, "duo-write")) {
+                return SetError(KRWStatusInvalidArgument, @"canonical zone-map write refused");
+            }
+            address = a;
+        }
         if ([gContext supportsStableSocketCarrier]) {
             if (![gContext isStableSocketCarrierActive]) {
                 return SetError(KRWStatusNotReady,
