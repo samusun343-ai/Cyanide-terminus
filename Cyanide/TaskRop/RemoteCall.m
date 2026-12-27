@@ -4640,6 +4640,41 @@ uint64_t remote_call_trojan_mem(void)
     return g_RC_trojanMem;
 }
 
+static uint64_t rc_plain_kernel_ptr(uint64_t v) {
+    uint64_t top = v >> 56;
+    if ((top & 0xf0ULL) == 0xf0ULL && top != 0xffULL)
+        return 0xffff000000000000ULL | (v & 0x0000ffffffffffffULL);
+    return v;
+}
+
+static bool rc_entry_thread_belongs(uint64_t thread, uint64_t task) {
+    if (!thread || !task || !is_kaddr_valid(thread)) return false;
+    uint64_t tro = kread64(thread + off_thread_t_tro);
+    if (!tro || !is_kaddr_valid(tro)) return false;
+    uint64_t ttask = kread64(tro + off_thread_ro_tro_task);
+    return ttask && rc_plain_kernel_ptr(ttask) == rc_plain_kernel_ptr(task);
+}
+
+// task->threads.next holds the embedded queue link (thread +
+// off_thread_task_threads_next) on queue-based layouts, while other
+// calibrated layouts store the thread base directly. The walks below
+// dereference each entry as a thread base; resolving both forms here
+// (validated by thread_ro task ownership, plain-form compare) keeps
+// base-form builds byte-identical and fixes link-form builds, where
+// the old walk read t_tro past the end of the thread object and never
+// validated a candidate. Unresolvable entries fall back to the raw
+// value so existing retry/diagnostic behavior is unchanged.
+static uint64_t rc_thread_from_task_entry(uint64_t entry, uint64_t task) {
+    if (!entry || !is_kaddr_valid(entry) || !task) return entry;
+    if (entry == task + off_task_threads_next) return entry;
+    if (rc_entry_thread_belongs(entry, task)) return entry;
+    if (off_thread_task_threads_next && entry >= off_thread_task_threads_next) {
+        uint64_t thread = entry - off_thread_task_threads_next;
+        if (rc_entry_thread_belongs(thread, task)) return thread;
+    }
+    return entry;
+}
+
 uint64_t retry_first_thread(bool useMigFilterBypass) {
     if (useMigFilterBypass)
         mig_bypass_pause();
@@ -4649,7 +4684,8 @@ uint64_t retry_first_thread(bool useMigFilterBypass) {
     if (useMigFilterBypass)
         mig_bypass_resume();
 
-    return kread64(g_RC_taskAddr + off_task_threads_next);
+    uint64_t first = kread64(g_RC_taskAddr + off_task_threads_next);
+    return rc_thread_from_task_entry(first, g_RC_taskAddr);
 }
 
 // Abort helper for init_remote_call_internal: on any failure AFTER a target
@@ -4890,7 +4926,7 @@ static void rc_autopsy_task_threads(const char *label, uint64_t taskAddr)
     uint64_t lo = g_kernel_base, hi = g_kernel_base + 0x4000000ULL;
     printf("[AUTOPSY] %s task=0x%llx (kernel base 0x%llx)\n",
            label, (unsigned long long)taskAddr, (unsigned long long)g_kernel_base);
-    uint64_t first = kread64(taskAddr + off_task_threads_next);
+    uint64_t first = rc_thread_from_task_entry(kread64(taskAddr + off_task_threads_next), taskAddr);
     uint64_t th = first;
     for (int i = 0; i < RC_AUTOPSY_MAX_THREADS && th && kaddr_is_mapped(th, 8); i++) {
         uint32_t ctid = kread32(th + off_thread_ctid);
@@ -4918,6 +4954,7 @@ static void rc_autopsy_task_threads(const char *label, uint64_t taskAddr)
                 printf("[AUTOPSY]   (no kernel-text return addresses on stack)\n");
         }
         uint64_t next = kread64(th + off_thread_task_threads_next);
+        next = rc_thread_from_task_entry(next, taskAddr);
         if (next == th || next == first) break;   // cycle guard
         th = next;
     }
@@ -5597,6 +5634,7 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
             destroy_remote_call();
             return -1;
         }
+        firstThread = rc_thread_from_task_entry(firstThread, g_RC_taskAddr);
         uint64_t currThread = firstThread;
         retryCount = 0;
         validThreadCount = 0;
@@ -5865,6 +5903,7 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
         }
 
         uint64_t next = kread64(currThread + off_thread_task_threads_next);
+        next = rc_thread_from_task_entry(next, g_RC_taskAddr);
         walkedLinks++;
         if (!next || !is_kaddr_valid(next)) {
             if (!validThreadCount && !walkSkips) {
