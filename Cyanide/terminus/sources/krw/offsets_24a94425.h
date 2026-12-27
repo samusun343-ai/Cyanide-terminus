@@ -186,7 +186,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
      * exact-build layout inferred from the bounded structure sequence and is
      * not used until separately read back and validated. */
     .uthread_siglist = 0xf4,
-    .uthread_sigmask = 0xf4, // uthread: arg64+rval8+cursig1+bool1+code2+exc4+code8+sub8=96; union96; select24; userstate8; selset8; flag4; siglist4; sigwait4 => sigmask@244 (sigset_t=u32)
+    .uthread_sigmask = 0xfc, // siglist(0xf4, live-probed)+sigwait4 => sigmask@252. XNU-main tally gives siglist@236/sigmask@244 (prologue96+union96+select24+userstate8+selset8+flag4); 24A446 appears +8 in uu_save/select region. Unused by duo.
     .uthread_list = 0x118,
     .thread_zone_element_size = 0x7e8,
 
