@@ -2466,7 +2466,7 @@ bool sign_state(uint64_t signingThread, arm_thread_state64_internal *state, uint
     // the Terminus 24B156 RemoteCall example (it replies with flags = 0).
     if (off_thread_machine_flags && signingThread) {
         uint32_t jopFlags = kread32(signingThread + off_thread_machine_flags);
-        if (jopFlags & 1u) {
+        if (jopFlags & 2u) { // ARM_MACHINE_THREAD_DISABLE_USER_JOP
             if (pc) state->__pc = pc;
             if (lr) state->__lr = lr;
             state->__flags = 0;

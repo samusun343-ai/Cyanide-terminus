@@ -148,14 +148,14 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     /* machine_thread_state_convert_{to,from}_user at
      * 0xfffffe000ad9a820 / 0xfffffe000ad9a4b0 tests bit 0 here before
      * touching the opaque ARM_THREAD_STATE64 pointer fields. */
-    .thread_machine_flags = 0x100,
+    .thread_machine_flags = 0x104,
     /* Type-13 thread control port stored at 0xfffffe000ac03b04. */
     .thread_control_port = 0x460,
     /* machine_thread_set_state loads the authenticated arm_saved_state
      * pointer at 0xfffffe000ad9c9f0 before copying ARM_THREAD_STATE64. */
     .thread_machine_user_state = 0x110,
     /* machine_switch_context at 0xfffffe000ab842c8. */
-    .thread_machine_kstackptr = 0x150,
+    .thread_machine_kstackptr = 0x158,
     /* arm64e.x1 machine_switch_context at 0xfffffe000ab842c0 loads the
      * per-thread cpu_data pointer from +0x1b8, then publishes the incoming
      * thread at cpu_data+0x30.  This differs from the older A13 layout. */
@@ -237,7 +237,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24B156A13 = {
     .thread_task_threads = 0x3f8,
     .thread_t_tro = 0x408,
     .thread_options = 0xc8,
-    .thread_machine_flags = 0x100,
+    .thread_machine_flags = 0x104,
     .thread_control_port = 0,
     .thread_machine_user_state = 0x108,
     .thread_machine_kstackptr = 0x150,

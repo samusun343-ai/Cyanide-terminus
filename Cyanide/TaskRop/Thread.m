@@ -353,17 +353,18 @@ bool thread_disable_user_jop(uint64_t threadAddr)
         printf("[RC] disable_user_jop: thread %#llx is not mapped\n", threadAddr);
         return false;
     }
-    const uint32_t kDisableUserJop = 1u;
+    const uint32_t kDisableUserJop = 2u; // ARM_MACHINE_THREAD_DISABLE_USER_JOP (bit1); bit0 is PRESERVE_X18
     if (terminus_backend_is_active()) {
-        // H12/H18 max carrier: both 32-bit lanes must be nonzero. The high
-        // lane is the padding before machine.contextData and is never read.
-        // A plain 32-bit exact store is rejected on these profiles (the JOP
-        // disable never lands), which wedges the RemoteCall init watchdog.
+        // H12/H18 max carrier: both 32-bit lanes must be nonzero. arm_machine_
+        // flags is a u32 at machine+12; the high lane of the u64 at +0x104 is
+        // the low half of machine.contextData (machine+16) -- it must be
+        // preserved (RMW), never overwritten. A plain 32-bit exact store is
+        // rejected on these profiles (the JOP disable never lands), which
+        // wedges the RemoteCall init watchdog.
         uint64_t q = kread64(threadAddr + off_thread_machine_flags);
         uint32_t flags = (uint32_t)q;
         if (flags & kDisableUserJop) return true;
-        uint64_t desired = (1ULL << 32) |
-                           (uint64_t)(flags | kDisableUserJop);
+        uint64_t desired = q | (uint64_t)kDisableUserJop; // RMW: high lane = contextData[0:32], preserve
         int r = terminus_backend_kmax64(
             threadAddr + off_thread_machine_flags, desired);
         uint64_t q2 = kread64(threadAddr + off_thread_machine_flags);
