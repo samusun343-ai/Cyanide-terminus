@@ -964,6 +964,14 @@ NSString *KRWTargetProfileName(const KRWTargetProfile *profile) {
     return profile ? @(profile->identifier) : @"unsupported";
 }
 
+// "iphone18,5-24A446" convention shared by static rows, kernelcache cache
+// files and patchfinder-derived profiles. Lowercase machine, build verbatim.
+NSString *KRWTargetIdentifier(NSString *machine, NSString *build) {
+    if (machine.length == 0) machine = @"unknown";
+    if (build.length == 0) build = @"unknown";
+    return [[machine lowercaseString] stringByAppendingFormat:@"-%@", build];
+}
+
 // Patchfinder-derived profiles. Ported from 34306/FilzaJailed27
 // (terminus/krw/target_profile.m, GPL-3, the same Terminus lineage this
 // vendored tree comes from): machines without a static row get their
