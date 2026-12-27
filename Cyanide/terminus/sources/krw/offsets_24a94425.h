@@ -201,7 +201,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .ipc_entry_object = 0x0,
     .ipc_entry_size = 0x18,
     /* convert_port_to_thread at 0xfffffe000ac060bc. */
-    .ipc_port_kobject = 0x50,
+    .ipc_port_kobject = 0x60, // ipc_port: object16+waitq40+mqueue32+receiver8=96 (XNU main)
 };
 
 /*
@@ -264,7 +264,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24B156A13 = {
     .ipc_space_table = 0x48,
     .ipc_entry_object = 0x0,
     .ipc_entry_size = 0x18,
-    .ipc_port_kobject = 0x50,
+    .ipc_port_kobject = 0x60, // ipc_port: object16+waitq40+mqueue32+receiver8=96 (XNU main)
 };
 
 /*
