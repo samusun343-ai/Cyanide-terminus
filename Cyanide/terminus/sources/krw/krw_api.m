@@ -459,12 +459,16 @@ int krw_kmax64(uint64_t address, uint64_t value) {
             // neighbouring granule carries a different tag, i.e. when the
             // side read would cross the element boundary.
             uint64_t canonBase = (address & 0x0000ffffffffffffULL) | 0xffff000000000000ULL;
-            uint64_t n40 = canonBase + 0x40;
-            uint64_t n50 = canonBase + 0x50;
+            uint64_t n40raw = canonBase + 0x40;
+            uint64_t n50raw = canonBase + 0x50;
+            uint64_t n40 = n40raw;
+            uint64_t n50 = n50raw;
             kread_try_retag_pub(&n40);
             kread_try_retag_pub(&n50);
-            if (((n40 >> 56) & 0xffULL) != ((a >> 56) & 0xffULL) ||
-                ((n50 >> 56) & 0xffULL) != ((a >> 56) & 0xffULL)) {
+            // Only a neighbour whose tag is actually known (page-learned;
+            // shadow reads are disabled -- see krw.m) can mismatch.
+            if ((n40 != n40raw && ((n40 >> 56) & 0xffULL) != ((a >> 56) & 0xffULL)) ||
+                (n50 != n50raw && ((n50 >> 56) & 0xffULL) != ((a >> 56) & 0xffULL))) {
                 return SetError(KRWStatusInvalidArgument, @"kmax64 neighbour granule tag differs");
             }
             address = a;
