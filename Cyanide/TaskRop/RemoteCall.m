@@ -5533,10 +5533,12 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
                     fflush(stdout);
                 }
                 if (back == wantTask) {
+                    // tt_next = t_tro - 24: task_threads queue_chain(16)
+                    // is followed by t_task(8), then t_tro (thread.h).
                     printf("[RC] t_tro discriminator: adopting 0x%x (was 0x%x), tt_next=0x%x\n",
-                           cands[ci], cur, cands[ci] - 16);
+                           cands[ci], cur, cands[ci] - 24);
                     off_thread_t_tro = cands[ci];
-                    off_thread_task_threads_next = cands[ci] - 16;
+                    off_thread_task_threads_next = cands[ci] - 24;
                     break;
                 }
             }

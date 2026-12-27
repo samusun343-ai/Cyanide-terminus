@@ -142,8 +142,8 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .pmap_min = 0x10,
     .pmap_max = 0x18,
     .pmap_pt_attr = 0x20,
-    .thread_task_threads = 0x410, // XNU main tally (saved union72 + mach_exc union24); was 0x418
-    .thread_t_tro = 0x420, // task_threads queue_chain immediately precedes t_tro (thread.h:784-790); was 0x428
+    .thread_task_threads = 0x400, // XNU main tally TG=1 (saved union72 + mach_exc24 + t_task)
+    .thread_t_tro = 0x418, // tt@0x400 + queue_chain16 + t_task8
     .thread_options = 0xc0, // options@machine-56: wake_lock+16, options next (XNU tally)
     /* machine_thread_state_convert_{to,from}_user at
      * 0xfffffe000ad9a820 / 0xfffffe000ad9a4b0 tests bit 0 here before
@@ -164,15 +164,15 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .thread_rop_pid = 0x1d0,
     .thread_jop_pid = 0x1d8,
     /* thread_set_exception_ports lock at 0xfffffe000ac06f1c. */
-    .thread_mutex_lck_mtx_data = 0x450,
-    .thread_ctid = 0x500,
+    .thread_mutex_lck_mtx_data = 0x448, // ast@0x440+8
+    .thread_ctid = 0x508, // KPERF+EXCLAVES+CPU_COUNTERS tally
     /* guard exception setup at 0xfffffe000ac5e250. */
-    .thread_mach_exc_os_reason = 0x3c0, // mach_exc_info: i32,i32,i64,i64 (exception_types.h mach_exception_code_t=int64)
-    .thread_mach_exc_type = 0x3c4,
-    .thread_mach_exc_code = 0x3c8,
-    .thread_mach_exc_subcode = 0x3d0,
-    .thread_ipc_active = 0x443,
-    .thread_ast = 0x448, // 1096 = mutex(0x450)-8 per header segment (ast u32 -> align8 mutex)
+    .thread_mach_exc_os_reason = 0x3b8, // mach_exc_info: i32,i32,i64,i64
+    .thread_mach_exc_type = 0x3bc,
+    .thread_mach_exc_code = 0x3c0,
+    .thread_mach_exc_subcode = 0x3c8,
+    .thread_ipc_active = 0x43c, // bitfields u32 word (ipc_active=bit1); was 0x443 (ast byte3) - inert/unused
+    .thread_ast = 0x440, // mutex(0x448)-8 (ast u32 -> align8 mutex)
     /* `threads` zone startup at 0xfffffe000b460288 passes 0x7e8.
      * The live first-thread/first-uthread tagged-pointer delta is 0x5e8. */
     .thread_size = 0x5e8,
