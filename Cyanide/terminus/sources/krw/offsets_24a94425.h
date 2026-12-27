@@ -144,7 +144,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .pmap_pt_attr = 0x20,
     .thread_task_threads = 0x418,
     .thread_t_tro = 0x428,
-    .thread_options = 0xc8,
+    .thread_options = 0xc0, // options@machine-56: wake_lock+16, options next (XNU tally)
     /* machine_thread_state_convert_{to,from}_user at
      * 0xfffffe000ad9a820 / 0xfffffe000ad9a4b0 tests bit 0 here before
      * touching the opaque ARM_THREAD_STATE64 pointer fields. */
@@ -236,7 +236,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24B156A13 = {
 
     .thread_task_threads = 0x3f8,
     .thread_t_tro = 0x408,
-    .thread_options = 0xc8,
+    .thread_options = 0xc0, // options@machine-56: wake_lock+16, options next (XNU tally)
     .thread_machine_flags = 0x104,
     .thread_control_port = 0,
     .thread_machine_user_state = 0x108,
