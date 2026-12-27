@@ -120,15 +120,15 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .proc_sigcatch = 0x550,
 
     /* Thread insertion at 0xfffffe000ac5cdcc. */
-    .task_threads = 0x58, /* XNU main: threads queue_head@88 (lck_mtx 24B) */
+    .task_threads = 0x50, /* XNU main: threads queue_head@80 (lck_mtx_t=16B generic; corrected 2026-12-28) */
     /* convert_port_to_map at 0xfffffe000ac05ecc. */
-    .task_map = 0x30, /* XNU main: map@48 */
-    .task_itk_space = 0x320, /* XNU main tally @800 (CSR/RES/SUSPEND off in iPhoneOS RELEASE) */
-    .task_exc_guard = 0x614,
+    .task_map = 0x28, /* XNU main: map@40 */
+    .task_itk_space = 0x310, /* XNU main tally @784 (CSR/RES/SUSPEND off in iPhoneOS RELEASE) */
+    .task_exc_guard = 0x604, /* XNU-main tail tally (was 0x614 m24-world) */
     .task_map_access_flags = 0x6c8,
     /* task_exc_guard is followed by mach_header_vm_address, the I/O and
      * frozen-cseg queue heads, donates_own_pages, then this cached slide. */
-    .task_shared_region_slide = 0x644,
+    .task_shared_region_slide = 0x634, /* exc_guard+48 (mach8+io16+frozen16+donates4) */
 
     /* Exact authenticated chain at 0xfffffe000ad322fc:
      * task->map is +0x28 / discriminator 0x5ef8 and map->pmap is
@@ -417,7 +417,7 @@ KRWDuoRemoteCallOffsetsForCurrentTarget(void)
             offsets.proc_pid_hash_link = 0xa0;
             offsets.proc_pid = 0x60;
             offsets.proc_task = 0;
-            offsets.task_itk_space = 0x320; /* XNU main tally @800 */
+            offsets.task_itk_space = 0x310; /* XNU main tally @784 */
             if (TerminusResolvedAllproc) offsets.allproc = TerminusResolvedAllproc;
             if (TerminusResolvedPidHashDescriptor) offsets.pid_hash_descriptor = TerminusResolvedPidHashDescriptor;
             if (TerminusResolvedPlatformTaskPolicy) offsets.platform_task_policy = TerminusResolvedPlatformTaskPolicy;
