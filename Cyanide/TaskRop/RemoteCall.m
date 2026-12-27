@@ -69,6 +69,8 @@ extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t address, 
 #define BREAKPOINT_ENABLE 481
 #define BREAKPOINT_DISABLE 0
 
+static uint64_t rc_plain_kernel_ptr(uint64_t v);  // defined below (canonical projection)
+
 uint64_t g_RC_targetProcOverride = 0;
 uint64_t g_RC_gadgetPacia = 0;
 
@@ -2125,7 +2127,7 @@ static bool set_exception_port_on_thread_gated(mach_port_t exceptionPort, uint64
         ios27HelperKstack = thread_get_kstackptr(machThreadAddr);
         ios27TargetTask = thread_get_task(currThread);
         ios27TargetTro = thread_get_t_tro(currThread);
-        if (ios27TargetTask != g_RC_taskAddr ||
+        if (rc_plain_kernel_ptr(ios27TargetTask) != rc_plain_kernel_ptr(g_RC_taskAddr) ||
             !is_kaddr_valid(ios27TargetTro)) {
             printf("[RC] iOS 27: fast TRO preflight failed for thread %#llx "
                    "(task=%#llx want=%#llx tro=%#llx)\n",
@@ -2287,7 +2289,7 @@ static bool set_exception_port_on_thread_gated(mach_port_t exceptionPort, uint64
         }
 
         if (found && correctTro) {
-            if (thread_get_task(currThread) == g_RC_taskAddr) {
+            if (rc_plain_kernel_ptr(thread_get_task(currThread)) == rc_plain_kernel_ptr(g_RC_taskAddr)) {
                 uint64_t tro = thread_get_t_tro(currThread);
                 if (!is_kaddr_valid(tro)) {
                     printf("[%s:%d] target thread tro invalid %#llx\n",
@@ -3141,7 +3143,7 @@ static bool rc_validate_target_thread(uint64_t thread, uint64_t expectTask)
     if (!is_kaddr_valid(thread)) return false;
     if (ksafe_available() && !kaddr_is_mapped(thread, 8)) return false;
     if (!is_kaddr_valid(thread_get_t_tro(thread))) return false;   // sanity field
-    return thread_get_task(thread) == expectTask;                  // re-read owner
+    return rc_plain_kernel_ptr(thread_get_task(thread)) == rc_plain_kernel_ptr(expectTask);  // re-read owner (tag-insensitive)
 }
 
 // Rate-limited skip accounting for the injection walk: the first few skips
@@ -5826,7 +5828,7 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
             }
         }
 
-        if (task == g_RC_taskAddr) {
+        if (rc_plain_kernel_ptr(task) == rc_plain_kernel_ptr(g_RC_taskAddr)) {
             // Round 10: never arm our OWN leftover synthetic call thread (a
             // previous session's trojan thread, parked in-kernel waiting for
             // our exception reply). Its AST_GUARD can never fire there, so
