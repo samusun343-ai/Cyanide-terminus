@@ -1,3 +1,19 @@
+commit: 34306/FilzaJailed27 ca306dc (two-stage squeeze sync)
+
+Local modifications in Cyanide:
+- sources/kaslr/kaslr_slide.c: resynced verbatim with 34306/FilzaJailed27
+  (terminus/kaslr/kaslr_slide.c, GPL-3, the same Terminus lineage this vendored
+  tree carries) to adopt the two-stage memory squeeze from ca306dc. The previous
+  single-stage hold filled the whole app jetsam headroom at once, which the
+  system-wide jetsam answers with a kill: the app crashed during grooming before
+  the slide could resolve. The upstream hold now runs in two steps - fast up to
+  the first critical memory-pressure report (a DISPATCH_SOURCE_TYPE_MEMORYPRESSURE
+  watcher latches sq_critical and clamps sq_limit to sq_n + SQ_PAST_CRITICAL_MB),
+  then one 16 MB chunk per groom tick, capped 640 MB past the critical point and
+  at SQ_RAM_PERCENT (70%) of physical memory. squeeze_release() cancels the
+  pressure source and clears the latch; the groom and status logs now report the
+  held MB and the critical latch.
+
 commit: 0d8a8480d589a60210fd8b4d599d2b688916bd49
 
 Local modifications in Cyanide:
