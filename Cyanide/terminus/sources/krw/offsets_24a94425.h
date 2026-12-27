@@ -106,7 +106,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     /* proc_ucred at 0xfffffe000b12bafc: proc->p_ro is a type-5
      * object, owned by the proc at +0x0, with cr_posix at +0x30. */
     .proc_ro = 0x18,
-    .proc_ro_ucred = 0x30,
+    .proc_ro_ucred = 0x28, /* XNU-main tally: uniqueid8+3xi32/u32+csflags -> p_ucred@40 */
     .proc_pid = 0x60,
     /* 0xfffffe000b11cdfc / 0xfffffe000b11ce40. */
     .proc_name = 0x56d,
