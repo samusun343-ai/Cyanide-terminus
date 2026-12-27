@@ -143,7 +143,7 @@ bool disable_filter_on_thread(uint64_t threadAddr)
     uint64_t kstack = thread_get_kstackptr(threadAddr);
     if (!kstack)    return false;
  
-    kstack = xpaci(kstack);
+    kstack = kread_access_ptr_from_raw(kstack); // machine.kstackptr is PAC-signed: preserve zone tag
     
 //    uint64_t upcb = kread64(threads + off_thread_machine_upcb);
 //    upcb = xpaci(upcb);
