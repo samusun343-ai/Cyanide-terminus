@@ -250,7 +250,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24B156A13 = {
     .thread_mach_exc_type = 0x3ac,
     .thread_mach_exc_code = 0x3b0,
     .thread_mach_exc_subcode = 0x3b8,
-    .thread_ast = 0x424,
+    .thread_ast = 0x428, // tt(0x3f8)+48 = mutex(0x430)-8 (H6 segment; was 0x424 delta-12 impossible)
 
     .cpu_active_thread = 0x30,
     .cpu_pending_ast = 0x4c,
