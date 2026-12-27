@@ -156,7 +156,7 @@ struct VMObject vm_get_object(uint64_t map, uint64_t address)
     params.vmpp_shift = VM_PAGE_PACKED_PTR_SHIFT;
     params.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&params) ? 1 : 0;
  
-    uint32_t vme_object = entry.vme_object_or_delta;
+    uint32_t vme_object = kread32(entryAddr + off_vm_map_entry_vme_object_or_delta); // global (shipped layout); local struct is main-mirror
     uint64_t vmeObject = vm_unpack_pointer((uint64_t)vme_object, &params);
     static int objectLogCount;
     if (terminus_backend_is_active() && objectLogCount < 8) {
@@ -176,7 +176,7 @@ struct VMObject vm_get_object(uint64_t map, uint64_t address)
         return result;
     }
  
-    uint64_t vme_offset_raw = entry.vme_offset;
+    uint64_t vme_offset_raw = kread64(entryAddr + off_vm_map_entry_vme_alias) >> 12; // alias word: alias:12 | offset:52
     uint64_t objectOffs = VME_OFFSET(vme_offset_raw);
  
     uint64_t entryOffs = address - entry.links.start + objectOffs;
@@ -325,10 +325,18 @@ static struct VMShmem vm_create_shmem_with_object_len(struct VMObject *object, u
         return shmem;
     }
     
-    entry.vme_object_or_delta = (uint32_t)packedPointer;
-    entry.vme_offset = object->objectOffset;
- 
-    if (!kwrite_zone_element(nextAddr, &entry, sizeof(struct vm_map_entry))) {
+    // Targeted field writes (shipped 12377-generation entry layout;
+    // whole-struct write would stamp main-mirror bytes over it):
+    // object u32 at off_vm_map_entry_vme_object_or_delta, offset in
+    // alias word bits63:12 (alias bits11:0 preserved).
+    uint64_t werrBefore = krw_op_error_count();
+    kwrite32(nextAddr + off_vm_map_entry_vme_object_or_delta, (uint32_t)packedPointer);
+    {
+        uint64_t aw = kread64(nextAddr + off_vm_map_entry_vme_alias);
+        aw = (aw & 0xfffULL) | ((object->objectOffset & ((1ULL << 52) - 1)) << 12);
+        kwrite64(nextAddr + off_vm_map_entry_vme_alias, aw);
+    }
+    if (krw_op_error_count() != werrBefore) {
         // Don't map it. The reference taken above is deliberately KEPT: the
         // entry may already point at the object (partial write), and dropping
         // the reference could free the object under it. A leaked reference
@@ -397,10 +405,10 @@ bool vm_map_entry_info(uint64_t entryAddr, struct VMEntryInfo *out)
     params.vmpp_base_relative = VM_PACKING_IS_BASE_RELATIVE(&params) ? 1 : 0;
     out->start = entry.links.start;
     out->end = entry.links.end;
-    out->isSubmap = entry.is_sub_map;
+    out->isSubmap = (kread32(entryAddr + off_vm_map_entry_vme_object_or_delta - 8) >> 1) & 1; // ctx word precedes object (is_sub_map=bit1)
     out->protection = (uint32_t)entry.protection;
-    out->offset = VME_OFFSET(entry.vme_offset);
-    out->object = entry.is_sub_map ? 0 : vm_unpack_pointer((uint64_t)entry.vme_object_or_delta, &params);
+    out->offset = VME_OFFSET(kread64(entryAddr + off_vm_map_entry_vme_alias) >> 12);
+    out->object = out->isSubmap ? 0 : vm_unpack_pointer((uint64_t)kread32(entryAddr + off_vm_map_entry_vme_object_or_delta), &params);
     if (out->object && !is_kaddr_valid(out->object)) out->object = 0;
     return true;
 }
