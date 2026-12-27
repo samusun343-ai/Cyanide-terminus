@@ -3523,6 +3523,7 @@ static RcSyntheticThreadState rc_thread_owner_state(uint64_t thread, uint64_t ta
     krw_set_nonfatal(true);
     uint64_t tro = 0, owner = 0;
     if (early_kread_checked(thread + off_thread_t_tro, &tro, sizeof(tro))) {
+        kread_note_ro_object(tro);  // thread_ro: untagged RO partition
         if (!is_kaddr_valid(tro)) {
             result = RC_SYNTH_GONE;
         } else {
@@ -4655,6 +4656,7 @@ static bool rc_entry_thread_belongs(uint64_t thread, uint64_t task) {
     // (prior walk behavior) instead of probing it here.
     if (((thread >> 56) & 0xffULL) == 0xffULL) return false;
     uint64_t tro = kread64(thread + off_thread_t_tro);
+    kread_note_ro_object(tro);  // thread_ro: untagged RO partition
     if (!tro || !is_kaddr_valid(tro)) return false;
     uint64_t ttask = kread64(tro + off_thread_ro_tro_task);
     return ttask && rc_plain_kernel_ptr(ttask) == rc_plain_kernel_ptr(task);
@@ -5488,6 +5490,7 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
     RC_DEBUG("[%s:%d] dummyThreadAddr=%#llx\n",
              __FUNCTION__, __LINE__, dummyThreadAddr);
     uint64_t dummyThreadTro = kread64(dummyThreadAddr + off_thread_t_tro);
+    kread_note_ro_object(dummyThreadTro);  // thread_ro: untagged RO partition
     if (!is_kaddr_valid(dummyThreadTro)) {
         printf("[%s:%d] dummy thread tro invalid %#llx\n",
                __FUNCTION__, __LINE__, dummyThreadTro);
@@ -6388,6 +6391,7 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
         g_RC_dummyThreadMach = pthread_mach_thread_np(dummyThread);
         g_RC_dummyThreadAddr = task_get_ipc_port_kobject(selfTask, g_RC_dummyThreadMach);
         g_RC_dummyThreadTro  = kread64(g_RC_dummyThreadAddr + off_thread_t_tro);
+        kread_note_ro_object(g_RC_dummyThreadTro);  // thread_ro: untagged RO partition
         sleep(1);
         if (!set_exception_port_on_thread(secondExceptionPort, g_RC_callThreadAddr, useMigFilterBypass)) {
             if(useMigFilterBypass)
