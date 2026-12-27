@@ -106,7 +106,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     /* proc_ucred at 0xfffffe000b12bafc: proc->p_ro is a type-5
      * object, owned by the proc at +0x0, with cr_posix at +0x30. */
     .proc_ro = 0x18,
-    .proc_ro_ucred = 0x28, /* XNU-main tally: uniqueid8+3xi32/u32+csflags -> p_ucred@40 */
+    .proc_ro_ucred = 0x30, /* shipped 24A: 12377 tally (ports[] absent) + disasm; main added tro_ports */
     .proc_pid = 0x60,
     /* 0xfffffe000b11cdfc / 0xfffffe000b11ce40. */
     .proc_name = 0x56d,
@@ -124,16 +124,16 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     /* convert_port_to_map at 0xfffffe000ac05ecc. */
     .task_map = 0x28, /* XNU main: map@40 */
     .task_itk_space = 0x310, /* XNU main tally @784 (CSR/RES/SUSPEND off in iPhoneOS RELEASE) */
-    .task_exc_guard = 0x604, /* XNU-main tail tally (was 0x614 m24-world) */
+    .task_exc_guard = 0x614, /* shipped tail (exc+48=slide); main tally missed 16B */
     .task_map_access_flags = 0x6c8,
     /* task_exc_guard is followed by mach_header_vm_address, the I/O and
      * frozen-cseg queue heads, donates_own_pages, then this cached slide. */
-    .task_shared_region_slide = 0x634, /* exc_guard+48 (mach8+io16+frozen16+donates4) */
+    .task_shared_region_slide = 0x644, /* exc_guard+48 (mach8+io16+frozen16+donates4) */
 
     /* Exact authenticated chain at 0xfffffe000ad322fc:
      * task->map is +0x28 / discriminator 0x5ef8 and map->pmap is
      * +0x58 / discriminator 0x250c. */
-    .vm_map_pmap = 0x40, // XNU main _vm_map.pmap (P1/SPTM); P2 A13 unverified, kept 0x58
+    .vm_map_pmap = 0x58, // XNU main _vm_map.pmap (P1/SPTM); P2 A13 unverified, kept 0x58
 
     /* struct pmap on this SPTM build.  The +0x8 ttep use is visible after
      * map->pmap authentication at 0xfffffe000ace388c. */
@@ -142,20 +142,20 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .pmap_min = 0x10,
     .pmap_max = 0x18,
     .pmap_pt_attr = 0x20,
-    .thread_task_threads = 0x400, // XNU main tally TG=1 (saved union72 + mach_exc24 + t_task)
-    .thread_t_tro = 0x418, // tt@0x400 + queue_chain16 + t_task8
-    .thread_options = 0xc0, // options@machine-56: wake_lock+16, options next (XNU tally)
+    .thread_task_threads = 0x418, // shipped tally (saved union + mach_exc; circle head check)
+    .thread_t_tro = 0x428, // tt@0x418 + queue_chain16 (no t_task on arm64)
+    .thread_options = 0xc8, // options@machine-56: wake_lock+16, options next (XNU tally)
     /* machine_thread_state_convert_{to,from}_user at
      * 0xfffffe000ad9a820 / 0xfffffe000ad9a4b0 tests bit 0 here before
      * touching the opaque ARM_THREAD_STATE64 pointer fields. */
-    .thread_machine_flags = 0x104,
+    .thread_machine_flags = 0x100,
     /* Type-13 thread control port stored at 0xfffffe000ac03b04. */
     .thread_control_port = 0x460,
     /* machine_thread_set_state loads the authenticated arm_saved_state
      * pointer at 0xfffffe000ad9c9f0 before copying ARM_THREAD_STATE64. */
     .thread_machine_user_state = 0x110,
     /* machine_switch_context at 0xfffffe000ab842c8. */
-    .thread_machine_kstackptr = 0x158,
+    .thread_machine_kstackptr = 0x150,
     /* arm64e.x1 machine_switch_context at 0xfffffe000ab842c0 loads the
      * per-thread cpu_data pointer from +0x1b8, then publishes the incoming
      * thread at cpu_data+0x30.  This differs from the older A13 layout. */
@@ -164,15 +164,15 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .thread_rop_pid = 0x1d0,
     .thread_jop_pid = 0x1d8,
     /* thread_set_exception_ports lock at 0xfffffe000ac06f1c. */
-    .thread_mutex_lck_mtx_data = 0x448, // ast@0x440+8
-    .thread_ctid = 0x508, // KPERF+EXCLAVES+CPU_COUNTERS tally
+    .thread_mutex_lck_mtx_data = 0x450, // thread_set_exception_ports lock (disasm)
+    .thread_ctid = 0x500, // KPERF+EXCLAVES+CPU_COUNTERS tally
     /* guard exception setup at 0xfffffe000ac5e250. */
-    .thread_mach_exc_os_reason = 0x3b8, // mach_exc_info: i32,i32,i64,i64
-    .thread_mach_exc_type = 0x3bc,
-    .thread_mach_exc_code = 0x3c0,
-    .thread_mach_exc_subcode = 0x3c8,
-    .thread_ipc_active = 0x43c, // bitfields u32 word (ipc_active=bit1); was 0x443 (ast byte3) - inert/unused
-    .thread_ast = 0x440, // mutex(0x448)-8 (ast u32 -> align8 mutex)
+    .thread_mach_exc_os_reason = 0x3c8, // mach_exc_info: i32,i32,i64,i64
+    .thread_mach_exc_type = 0x3cc,
+    .thread_mach_exc_code = 0x3d0,
+    .thread_mach_exc_subcode = 0x3d8,
+    .thread_ipc_active = 0x443, // byte3 of bitfield word@0x440; ast u32@0x444
+    .thread_ast = 0x444, // ast u32 (duo uses ast&~7 qword, shift32)
     /* `threads` zone startup at 0xfffffe000b460288 passes 0x7e8.
      * The live first-thread/first-uthread tagged-pointer delta is 0x5e8. */
     .thread_size = 0x5e8,
@@ -193,7 +193,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     /* get_thread_ro / thread_set_exception_ports. */
     .thread_ro_owner = 0x0,
     .thread_ro_task = 0x28,
-    .thread_ro_exc_actions = 0x48, // tro_task@40 + tro_ports[3]=24 => 72 (was 0x30 = tro_ports[0]; CSR off)
+    .thread_ro_exc_actions = 0x30, // tro_task@40 + tro_ports[3]=24 => 72 (was 0x30 = tro_ports[0]; CSR off)
 
     .arm_kernel_saved_state_sp = 0x60,
 
@@ -201,7 +201,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .ipc_entry_object = 0x0,
     .ipc_entry_size = 0x18,
     /* convert_port_to_thread at 0xfffffe000ac060bc. */
-    .ipc_port_kobject = 0x60, // ipc_port: object16+waitq40+mqueue32+receiver8=96 (XNU main)
+    .ipc_port_kobject = 0x50, // ipc_port RELEASE=144B assert tally: io16+waitqUnion24+mqueue32+recv8 -> kobject@80
 };
 
 /*
@@ -264,7 +264,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24B156A13 = {
     .ipc_space_table = 0x48,
     .ipc_entry_object = 0x0,
     .ipc_entry_size = 0x18,
-    .ipc_port_kobject = 0x60, // ipc_port: object16+waitq40+mqueue32+receiver8=96 (XNU main)
+    .ipc_port_kobject = 0x50, // ipc_port RELEASE=144B assert tally: io16+waitqUnion24+mqueue32+recv8 -> kobject@80
 };
 
 /*
