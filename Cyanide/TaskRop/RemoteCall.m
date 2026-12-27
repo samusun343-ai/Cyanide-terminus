@@ -5505,6 +5505,43 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
     }
     RC_DEBUG("[%s:%d] dummyThreadTro=%#llx\n",
              __FUNCTION__, __LINE__, dummyThreadTro);
+    {   // t_tro discriminator: XNU main tally (machine@248+264, then
+        // state/sched/.../saved-union72/mach_exc-union24 -> task_threads
+        // queue_chain immediately before t_tro, thread.h:784-790) puts
+        // t_tro at thread+0x420 on 24A446, but twin profile blocks and
+        // the terminus 24a94425 row disagree by +/-8 and cannot all be
+        // right (t_tro->ast segment is map8+handoff8+wait_timer8+
+        // active2+armed1+pad1+bitfields4+ast4 = t_tro+40). The dummy
+        // thread is a known thread of selfTask: t_tro is valid iff
+        // tro_task(+0x28) canonical-matches selfTask. Probe +/-8
+        // candidates and adopt the unique match (tt_next = t_tro-16).
+        static int troProbeLogs = 0;
+        uint64_t wantTask = rc_plain_kernel_ptr(selfTask);
+        uint32_t cur = off_thread_t_tro;
+        uint64_t curTroTask = rc_plain_kernel_ptr(kread64(dummyThreadTro + off_thread_ro_tro_task));
+        if (curTroTask != wantTask) {
+            const uint32_t cands[6] = {0x408, 0x410, 0x418, 0x420, 0x428, 0x430};
+            for (int ci = 0; ci < 6; ci++) {
+                uint64_t tro = kread64(dummyThreadAddr + cands[ci]);
+                if (!is_kaddr_valid(tro)) continue;
+                kread_note_ro_object(tro);
+                uint64_t back = rc_plain_kernel_ptr(kread64(tro + off_thread_ro_tro_task));
+                if (troProbeLogs++ < 12) {
+                    printf("[RC] t_tro probe off=0x%x tro=%#llx tro_task=%#llx want=%#llx match=%d\n",
+                           cands[ci], (unsigned long long)tro, (unsigned long long)back,
+                           (unsigned long long)wantTask, (int)(back == wantTask));
+                    fflush(stdout);
+                }
+                if (back == wantTask) {
+                    printf("[RC] t_tro discriminator: adopting 0x%x (was 0x%x), tt_next=0x%x\n",
+                           cands[ci], cur, cands[ci] - 16);
+                    off_thread_t_tro = cands[ci];
+                    off_thread_task_threads_next = cands[ci] - 16;
+                    break;
+                }
+            }
+        }
+    }
     mach_port_t threadSelf = mach_thread_self();
     uint64_t selfThreadAddr = task_get_ipc_port_kobject(selfTask, threadSelf);
     if (!is_kaddr_valid(selfThreadAddr)) {

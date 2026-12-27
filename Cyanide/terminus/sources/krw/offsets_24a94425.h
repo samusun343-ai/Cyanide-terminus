@@ -142,8 +142,8 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .pmap_min = 0x10,
     .pmap_max = 0x18,
     .pmap_pt_attr = 0x20,
-    .thread_task_threads = 0x418,
-    .thread_t_tro = 0x428,
+    .thread_task_threads = 0x410, // XNU main tally (saved union72 + mach_exc union24); was 0x418
+    .thread_t_tro = 0x420, // task_threads queue_chain immediately precedes t_tro (thread.h:784-790); was 0x428
     .thread_options = 0xc0, // options@machine-56: wake_lock+16, options next (XNU tally)
     /* machine_thread_state_convert_{to,from}_user at
      * 0xfffffe000ad9a820 / 0xfffffe000ad9a4b0 tests bit 0 here before
@@ -167,10 +167,10 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .thread_mutex_lck_mtx_data = 0x450,
     .thread_ctid = 0x500,
     /* guard exception setup at 0xfffffe000ac5e250. */
-    .thread_mach_exc_os_reason = 0x3c8,
-    .thread_mach_exc_type = 0x3cc,
-    .thread_mach_exc_code = 0x3d0,
-    .thread_mach_exc_subcode = 0x3d8,
+    .thread_mach_exc_os_reason = 0x3c0, // mach_exc_info: i32,i32,i64,i64 (exception_types.h mach_exception_code_t=int64)
+    .thread_mach_exc_type = 0x3c4,
+    .thread_mach_exc_code = 0x3c8,
+    .thread_mach_exc_subcode = 0x3d0,
     .thread_ipc_active = 0x443,
     .thread_ast = 0x448, // 1096 = mutex(0x450)-8 per header segment (ast u32 -> align8 mutex)
     /* `threads` zone startup at 0xfffffe000b460288 passes 0x7e8.
