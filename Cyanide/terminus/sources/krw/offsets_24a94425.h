@@ -133,7 +133,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     /* Exact authenticated chain at 0xfffffe000ad322fc:
      * task->map is +0x28 / discriminator 0x5ef8 and map->pmap is
      * +0x58 / discriminator 0x250c. */
-    .vm_map_pmap = 0x58,
+    .vm_map_pmap = 0x40, // XNU main _vm_map.pmap (P1/SPTM); P2 A13 unverified, kept 0x58
 
     /* struct pmap on this SPTM build.  The +0x8 ttep use is visible after
      * map->pmap authentication at 0xfffffe000ace388c. */
