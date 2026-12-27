@@ -98,6 +98,15 @@ static uint64_t DuoPointerForAccess(uint64_t raw) {
     if (IsLogicalDuoKernelPointer(raw)) return raw;
     const uint64_t tagMask = 0x0f00000000000000ULL;
     uint64_t canonical = CanonicalizeDuoPointer(raw);
+    // Only genuine logical pointers (high nibble 0xf) carry a real MTE
+    // tag in bits 59:56. For PAC-signed inputs those bits are auth code
+    // and preserving them fabricates a wrong tag (same hardening as
+    // krw_kread_ptr). Canonical form is safe: the physmap shadow lookup
+    // re-tags zone objects at access time. (DecodeDuoSMRPointer below
+    // intentionally keeps its raw-nibble rule -- SMR encoding is proven.)
+    if (((raw >> 60) & 0xfULL) != 0xfULL) {
+        return canonical | tagMask;
+    }
     return (canonical & ~tagMask) | (raw & tagMask);
 }
 
