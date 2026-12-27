@@ -120,10 +120,10 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .proc_sigcatch = 0x550,
 
     /* Thread insertion at 0xfffffe000ac5cdcc. */
-    .task_threads = 0x50,
+    .task_threads = 0x58, /* XNU main: threads queue_head@88 (lck_mtx 24B) */
     /* convert_port_to_map at 0xfffffe000ac05ecc. */
-    .task_map = 0x28,
-    .task_itk_space = 0x310,
+    .task_map = 0x30, /* XNU main: map@48 */
+    .task_itk_space = 0x320, /* XNU main tally @800 (CSR/RES/SUSPEND off in iPhoneOS RELEASE) */
     .task_exc_guard = 0x614,
     .task_map_access_flags = 0x6c8,
     /* task_exc_guard is followed by mach_header_vm_address, the I/O and
@@ -417,7 +417,7 @@ KRWDuoRemoteCallOffsetsForCurrentTarget(void)
             offsets.proc_pid_hash_link = 0xa0;
             offsets.proc_pid = 0x60;
             offsets.proc_task = 0;
-            offsets.task_itk_space = 0x310;
+            offsets.task_itk_space = 0x320; /* XNU main tally @800 */
             if (TerminusResolvedAllproc) offsets.allproc = TerminusResolvedAllproc;
             if (TerminusResolvedPidHashDescriptor) offsets.pid_hash_descriptor = TerminusResolvedPidHashDescriptor;
             if (TerminusResolvedPlatformTaskPolicy) offsets.platform_task_policy = TerminusResolvedPlatformTaskPolicy;
