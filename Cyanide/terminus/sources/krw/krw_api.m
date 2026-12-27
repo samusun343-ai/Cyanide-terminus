@@ -443,6 +443,32 @@ int krw_kmax64(uint64_t address, uint64_t value) {
             return SetError(KRWStatusInvalidArgument,
                 @"atomic kmax64 is unavailable after ANE stops");
         }
+        {
+            // Canonical zone-map guard (same funnel as kreadbuf/kwritebuf):
+            // retag with the learned/shadow tag or refuse cleanly instead
+            // of letting the carrier fault in the kernel tag check.
+            uint64_t a = address;
+            kread_learn_tagged_ptr_pub(a);
+            kread_try_retag_pub(&a);
+            if (kread_canonical_refused_pub(a, "duo-kmax") ||
+                kread_canonical_refused_pub(a + 7, "duo-kmax")) {
+                return SetError(KRWStatusInvalidArgument, @"canonical zone-map write refused");
+            }
+            // The H18 max-write program side-reads target+0x40/+0x50 with
+            // the target's tag (lara PR #29 panic 025402): refuse when a
+            // neighbouring granule carries a different tag, i.e. when the
+            // side read would cross the element boundary.
+            uint64_t canonBase = (address & 0x0000ffffffffffffULL) | 0xffff000000000000ULL;
+            uint64_t n40 = canonBase + 0x40;
+            uint64_t n50 = canonBase + 0x50;
+            kread_try_retag_pub(&n40);
+            kread_try_retag_pub(&n50);
+            if (((n40 >> 56) & 0xffULL) != ((a >> 56) & 0xffULL) ||
+                ((n50 >> 56) & 0xffULL) != ((a >> 56) & 0xffULL)) {
+                return SetError(KRWStatusInvalidArgument, @"kmax64 neighbour granule tag differs");
+            }
+            address = a;
+        }
         NSError *error = nil;
         if (![gContext write64MaxAtAddress:address value:value
                                 loadResult:NULL error:&error]) {
@@ -476,6 +502,19 @@ int krw_kzero64(uint64_t address) {
             uint64_t zero = 0;
             return krw_kwritebuf(address, &zero, sizeof(zero));
         }
+        {
+            // Canonical zone-map guard (same funnel as kreadbuf/kwritebuf):
+            // retag with the learned/shadow tag or refuse cleanly instead
+            // of letting the carrier fault in the kernel tag check.
+            uint64_t a = address;
+            kread_learn_tagged_ptr_pub(a);
+            kread_try_retag_pub(&a);
+            if (kread_canonical_refused_pub(a, "duo-kzero") ||
+                kread_canonical_refused_pub(a + 7, "duo-kzero")) {
+                return SetError(KRWStatusInvalidArgument, @"canonical zone-map write refused");
+            }
+            address = a;
+        }
         NSError *error = nil;
         if (![gContext zero64AtAddress:address error:&error]) {
             return SetError(KRWStatusPrimitiveFailed,
@@ -507,6 +546,19 @@ int krw_kwrite64_exact(uint64_t address, uint64_t value) {
         }
         if ([gContext supportsStableSocketCarrier]) {
             return krw_kwritebuf(address, &value, sizeof(value));
+        }
+        {
+            // Canonical zone-map guard (same funnel as kreadbuf/kwritebuf):
+            // retag with the learned/shadow tag or refuse cleanly instead
+            // of letting the carrier fault in the kernel tag check.
+            uint64_t a = address;
+            kread_learn_tagged_ptr_pub(a);
+            kread_try_retag_pub(&a);
+            if (kread_canonical_refused_pub(a, "duo-exact") ||
+                kread_canonical_refused_pub(a + 7, "duo-exact")) {
+                return SetError(KRWStatusInvalidArgument, @"canonical zone-map write refused");
+            }
+            address = a;
         }
         NSError *error = nil;
         if (![gContext write64ExactAtAddress:address value:value error:&error]) {
@@ -557,6 +609,19 @@ int krw_kwrite64_observed(uint64_t address, uint64_t value) {
         if ((address & 7) != 0) {
             return SetError(KRWStatusInvalidArgument,
                 @"kwrite64_observed requires an aligned qword");
+        }
+        {
+            // Canonical zone-map guard (same funnel as kreadbuf/kwritebuf):
+            // retag with the learned/shadow tag or refuse cleanly instead
+            // of letting the carrier fault in the kernel tag check.
+            uint64_t a = address;
+            kread_learn_tagged_ptr_pub(a);
+            kread_try_retag_pub(&a);
+            if (kread_canonical_refused_pub(a, "duo-observed") ||
+                kread_canonical_refused_pub(a + 7, "duo-observed")) {
+                return SetError(KRWStatusInvalidArgument, @"canonical zone-map write refused");
+            }
+            address = a;
         }
         if (!gContext.isBulkReadSessionActive) {
             return SetError(KRWStatusNotReady,
