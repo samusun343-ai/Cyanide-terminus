@@ -1,0 +1,41 @@
+name: build-ipa
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    # GitHub-hosted runners are labeled by macOS version (macos-15, macos-26,
+    # ...). "xcode27" is not a hosted label, so any run requesting it stays
+    # queued forever waiting for a runner that will never pick it up. macos-26
+    # is the newest hosted image; the step below selects the newest Xcode it
+    # ships, which covers the iphoneos SDK this project builds against.
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select newest Xcode
+        run: |
+          set -e
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          xcodebuild -version
+          xcodebuild -showsdks | sed -n '1,40p'
+
+      - name: Build unsigned ipa
+        run: |
+          set -e
+          chmod +x build.sh scripts/*.sh
+          ./build.sh
+          ls -l build/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cyanide-ipa-${{ github.run_number }}
+          path: build/*.ipa
+          if-no-files-found: error
