@@ -8,7 +8,12 @@ permissions:
 
 jobs:
   ipa:
-    runs-on: xcode27
+    # GitHub-hosted runners are labeled by macOS version (macos-15, macos-26,
+    # ...). "xcode27" is not a hosted label, so any run requesting it stays
+    # queued forever waiting for a runner that will never pick it up. macos-26
+    # is the newest hosted image; the step below selects the newest Xcode it
+    # ships, which covers the iphoneos SDK this project builds against.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
