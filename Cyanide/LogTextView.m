@@ -445,6 +445,10 @@ void log_session_begin(void) {
                 "# Cyanide chain session %04d-%02d-%02d %02d:%02d:%02d\n",
                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
                 tm.tm_hour, tm.tm_min, tm.tm_sec);
+        // Build provenance: version constant (2.0.0/2000000) cannot
+        // distinguish builds; every "still broken" report must be
+        // attributable to an exact compile time.
+        fprintf(log_file, "# build_compiled %s %s\n", __DATE__, __TIME__);
 
         // Device and build banner. Logs arrive from other people with no idea
         // what they were running on; every question about one of them so far
