@@ -4649,6 +4649,11 @@ static uint64_t rc_plain_kernel_ptr(uint64_t v) {
 
 static bool rc_entry_thread_belongs(uint64_t thread, uint64_t task) {
     if (!thread || !task || !is_kaddr_valid(thread)) return false;
+    // Canonical untagged candidates must not be dereferenced by the
+    // resolver: VA-memcpy carriers fault on tagged GEN elements
+    // (lara panic-full-2026-12-27-202149). Fall back to the raw entry
+    // (prior walk behavior) instead of probing it here.
+    if (((thread >> 56) & 0xffULL) == 0xffULL) return false;
     uint64_t tro = kread64(thread + off_thread_t_tro);
     if (!tro || !is_kaddr_valid(tro)) return false;
     uint64_t ttask = kread64(tro + off_thread_ro_tro_task);
