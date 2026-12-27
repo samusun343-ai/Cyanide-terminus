@@ -691,7 +691,11 @@ static uint64_t RCDecodeSMRPointer(uint64_t raw) {
         value &= ~0x1fULL;
     }
     uint64_t canonical = RCCanonicalize(value);
-    return canonical;
+    // Re-apply the raw tag nibble (mirrors DecodeDuoSMRPointer in
+    // libkrw_conformance.m): returning the bare canonical VA makes the
+    // following table/entry reads fault on tagged GEN zones
+    // (lara panic-full-2026-12-27-202149).
+    return (canonical & ~0x0f00000000000000ULL) | (raw & 0x0f00000000000000ULL);
 }
 
 static BOOL RCReadPointer(uint64_t address, uint64_t *value,
