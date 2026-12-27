@@ -172,7 +172,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     .thread_mach_exc_code = 0x3d0,
     .thread_mach_exc_subcode = 0x3d8,
     .thread_ipc_active = 0x443,
-    .thread_ast = 0x444,
+    .thread_ast = 0x448, // 1096 = mutex(0x450)-8 per header segment (ast u32 -> align8 mutex)
     /* `threads` zone startup at 0xfffffe000b460288 passes 0x7e8.
      * The live first-thread/first-uthread tagged-pointer delta is 0x5e8. */
     .thread_size = 0x5e8,
