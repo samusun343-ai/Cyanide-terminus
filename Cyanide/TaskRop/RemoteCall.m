@@ -4669,15 +4669,44 @@ static bool rc_entry_thread_belongs(uint64_t thread, uint64_t task) {
 // the old walk read t_tro past the end of the thread object and never
 // validated a candidate. Unresolvable entries fall back to the raw
 // value so existing retry/diagnostic behavior is unchanged.
+static uint8_t g_rc_thread_tag = 0;  // learned from dummy/self thread (threads zone)
+
+// Stored queue links may be canonical (untagged) forms; dereferencing
+// those faults on the tagged threads-zone element (lara panic
+// 2026-12-27-202149). Once the threads-zone tag is learned from a
+// tagged thread pointer (dummy/self via ipc kobject), re-apply it to
+// canonical entries before probing or returning them. Mirrors lara's
+// rc_term_retag_thread_entry.
+static uint64_t rc_retag_thread_entry(uint64_t v) {
+    if (!g_rc_thread_tag) return v;
+    if (((v >> 56) & 0xffULL) != 0xffULL) return v;
+    return (v & 0x0000ffffffffffffULL) | ((0xf0ULL | g_rc_thread_tag) << 56);
+}
+
+static void rc_learn_thread_tag(uint64_t thread) {
+    if (g_rc_thread_tag || !thread || !is_kaddr_valid(thread)) return;
+    uint64_t top = thread >> 56;
+    if ((top & 0xf0ULL) == 0xf0ULL && top != 0xffULL)
+        g_rc_thread_tag = (uint8_t)(top & 0x0fULL);
+}
+
 static uint64_t rc_thread_from_task_entry(uint64_t entry, uint64_t task) {
     if (!entry || !is_kaddr_valid(entry) || !task) return entry;
     if (entry == task + off_task_threads_next) return entry;
-    if (rc_entry_thread_belongs(entry, task)) return entry;
+    rc_learn_thread_tag(g_RC_dummyThreadAddr);
+    rc_learn_thread_tag(g_RC_selfThreadAddr);
+    uint64_t tagged = rc_retag_thread_entry(entry);
+    if (rc_entry_thread_belongs(tagged, task)) return tagged;
+    if (tagged != entry && rc_entry_thread_belongs(entry, task)) return entry;
+    if (off_thread_task_threads_next && tagged >= off_thread_task_threads_next) {
+        uint64_t thread = tagged - off_thread_task_threads_next;
+        if (rc_entry_thread_belongs(thread, task)) return thread;
+    }
     if (off_thread_task_threads_next && entry >= off_thread_task_threads_next) {
         uint64_t thread = entry - off_thread_task_threads_next;
         if (rc_entry_thread_belongs(thread, task)) return thread;
     }
-    return entry;
+    return tagged;
 }
 
 uint64_t retry_first_thread(bool useMigFilterBypass) {

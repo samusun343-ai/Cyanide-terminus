@@ -669,6 +669,15 @@ static uint64_t RCPointerForAccess(uint64_t raw) {
      * read then faulted at that signed address. */
     uint64_t canonical = RCCanonicalize(raw);
     if (!RCIsKernelPointer(canonical)) return 0;
+    // Wide-VA logical pointers (0xfTfffe...) must keep their tag nibble:
+    // dereferencing the bare canonical form faults on tagged zones
+    // (lara panic-full-2026-12-27-202149). PAC-signed values (top
+    // nibble != 0xf) still canonicalize exactly as before.
+    if (((raw >> 60) & 0xfULL) == 0xfULL) {
+        uint64_t tag = (raw >> 56) & 0x0fULL;
+        if (tag != 0xfULL)
+            return (canonical & ~0x0f00000000000000ULL) | (tag << 56);
+    }
     return canonical;
 }
 
