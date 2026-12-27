@@ -27,6 +27,10 @@ static NSRecursiveLock *GlobalLock(void) {
 static BOOL IsCanonicalKernelAddress(uint64_t address) {
     // Accept real kernel logical addresses carrying an MTE tag in bits 59:56.
     // The unmodified tagged address is passed to the primitive.
+    // VM_MIN aperture hole (panic-082943): krw_kreadbuf is reachable
+    // directly (duo reads, terminus_backend_read), bypassing the opa334
+    // funnel -- refuse the exact VM_MIN page in every tag/top form.
+    if ((address & 0x0000ffffffffffffULL) == 0x0000fe0000000000ULL) return NO;
     uint64_t normalized = address | 0x0f00000000000000ULL;
     return (normalized & 0xffff800000000000ULL) ==
         0xffff800000000000ULL;

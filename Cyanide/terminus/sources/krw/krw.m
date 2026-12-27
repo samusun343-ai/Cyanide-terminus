@@ -134,6 +134,12 @@ _Static_assert(HOST_EXTMOD_INFO64_COUNT == 0x0c,
 static BOOL IsCanonicalKernelAddress(uint64_t address) {
     // Kernel MTE logical tags occupy bits 59:56. Normalize only that nibble
     // for the range check while retaining the original tagged address for IO.
+    // VM_MIN itself (any tag/top form, low48 == 0xfe0000000000) is the
+    // physical-aperture hole: a kernel copyout from it panics
+    // (panic-075648/082943, far=VM_MIN). Refuse here too -- this layer is
+    // reachable directly via krw_kreadbuf/bulkReadAtAddress, bypassing
+    // the opa334 funnel guarded in 563d01b.
+    if ((address & 0x0000ffffffffffffULL) == 0x0000fe0000000000ULL) return NO;
     uint64_t normalized = address | 0x0f00000000000000ULL;
     return (normalized & 0xffff800000000000ULL) ==
         0xffff800000000000ULL;
@@ -4512,6 +4518,15 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     if (!_bulkReadSessionActive || !_bulkReadAckReady) {
         return [self fail:@"bulk pointer update without an acknowledged session"
                          code:85 error:error];
+    }
+    // Never let the aperture hole reach control+0x18: the kernel copyout
+    // dereferences it (panic-082943: [control+0x18]==VM_MIN, memmove fault).
+    // bulkReadAtAddress aligns windowStart down, so an address just above
+    // VM_MIN can still produce value==VM_MIN here.
+    if ((value & 0x0000ffffffffffffULL) == 0x0000fe0000000000ULL) {
+        return [self fail:[NSString stringWithFormat:
+            @"bulk data pointer refused at VM_MIN aperture hole (value=%@)",
+            Hex64(value)] code:85 error:error];
     }
     if (!_bulkReadPointerUncertain && _bulkReadCurrentData == value) {
         return YES;
