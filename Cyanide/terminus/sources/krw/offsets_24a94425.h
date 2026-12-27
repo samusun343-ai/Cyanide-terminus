@@ -193,7 +193,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24A94425 = {
     /* get_thread_ro / thread_set_exception_ports. */
     .thread_ro_owner = 0x0,
     .thread_ro_task = 0x28,
-    .thread_ro_exc_actions = 0x30,
+    .thread_ro_exc_actions = 0x48, // tro_task@40 + tro_ports[3]=24 => 72 (was 0x30 = tro_ports[0]; CSR off)
 
     .arm_kernel_saved_state_sp = 0x60,
 
@@ -257,7 +257,7 @@ static const KRWDuoRemoteCallOffsets kKRWDuoRemoteCallOffsets24B156A13 = {
 
     .thread_ro_owner = 0x0,
     .thread_ro_task = 0x28,
-    .thread_ro_exc_actions = 0x30,
+    .thread_ro_exc_actions = 0x48, // tro_task@40 + tro_ports[3]=24 => 72 (was 0x30 = tro_ports[0]; CSR off)
 
     .arm_kernel_saved_state_sp = 0x60,
 
