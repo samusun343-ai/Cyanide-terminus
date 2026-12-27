@@ -319,8 +319,26 @@ int krw_kreadbuf(uint64_t address, void *output, size_t size) {
             uint64_t a = address;
             kread_learn_tagged_ptr_pub(a);
             kread_try_retag_pub(&a);
-            if (kread_canonical_refused_pub(a, "duo-read") ||
-                kread_canonical_refused_pub(a + size - 1, "duo-read")) {
+            // Guard every 4K page boundary in the range, not just
+            // first/last: a bulk range can cross into a tagged element
+            // (or an adjacent element with a different tag) mid-copy,
+            // where the base pointer would fault in the kernel tag
+            // check. try_retag on a scratch copy populates the shadow
+            // cache so confirmed-untagged (0xff) granules stay allowed.
+            bool refuse = false;
+            uint64_t baseTag = (a >> 56) & 0xffULL;
+            uint64_t lastPage = (a + size - 1) & ~0xfffULL;
+            for (uint64_t g = a & ~0xfffULL; ; g += 0x1000ULL) {
+                uint64_t probe = (g & 0x0000ffffffffffffULL) | 0xffff000000000000ULL;
+                if (baseTag == 0xffULL) probe = g;
+                uint64_t discovered = probe;
+                kread_try_retag_pub(&discovered);
+                if (kread_canonical_refused_pub(baseTag == 0xffULL ? probe : g, "duo-read")) { refuse = true; break; }
+                uint64_t granuleTag = (discovered >> 56) & 0xffULL;
+                if (granuleTag != 0xffULL && baseTag != 0xffULL && granuleTag != baseTag) { refuse = true; break; }
+                if (g >= lastPage) break;
+            }
+            if (refuse) {
                 memset(output, 0, size);
                 return SetError(KRWStatusInvalidArgument, @"canonical zone-map read refused");
             }
@@ -660,8 +678,26 @@ int krw_kwritebuf(uint64_t address, const void *input, size_t size) {
             uint64_t a = address;
             kread_learn_tagged_ptr_pub(a);
             kread_try_retag_pub(&a);
-            if (kread_canonical_refused_pub(a, "duo-write") ||
-                kread_canonical_refused_pub(a + size - 1, "duo-write")) {
+            // Guard every 4K page boundary in the range, not just
+            // first/last: a bulk range can cross into a tagged element
+            // (or an adjacent element with a different tag) mid-copy,
+            // where the base pointer would fault in the kernel tag
+            // check. try_retag on a scratch copy populates the shadow
+            // cache so confirmed-untagged (0xff) granules stay allowed.
+            bool refuse = false;
+            uint64_t baseTag = (a >> 56) & 0xffULL;
+            uint64_t lastPage = (a + size - 1) & ~0xfffULL;
+            for (uint64_t g = a & ~0xfffULL; ; g += 0x1000ULL) {
+                uint64_t probe = (g & 0x0000ffffffffffffULL) | 0xffff000000000000ULL;
+                if (baseTag == 0xffULL) probe = g;
+                uint64_t discovered = probe;
+                kread_try_retag_pub(&discovered);
+                if (kread_canonical_refused_pub(baseTag == 0xffULL ? probe : g, "duo-write")) { refuse = true; break; }
+                uint64_t granuleTag = (discovered >> 56) & 0xffULL;
+                if (granuleTag != 0xffULL && baseTag != 0xffULL && granuleTag != baseTag) { refuse = true; break; }
+                if (g >= lastPage) break;
+            }
+            if (refuse) {
                 return SetError(KRWStatusInvalidArgument, @"canonical zone-map write refused");
             }
             address = a;
