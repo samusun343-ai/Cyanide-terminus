@@ -30,7 +30,7 @@
 {
     self = [super initWithStyle:UITableViewStyleGrouped];
     if (self) {
-        _lastStatus = @"Idle. Results are written to live.log ([SMARTIO-PROBE] / [SMARTIO-TRIG]).";
+        _lastStatus = @"Idle. Results are written to live.log ([SMARTIO-PROBE] / [SMARTIO-TRIG] / [DEKKER]).";
     }
     return self;
 }
@@ -43,7 +43,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
 {
-    return 3;
+    return 4;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
@@ -63,6 +63,11 @@
         cell.detailTextLabel.text = @"AppleSmartIO selectors 3/1/2 (0 = _extForcePanic, never called)";
         cell.accessoryType = _running ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
         cell.selectionStyle = _running ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
+    } else if (indexPath.row == 2) {
+        cell.textLabel.text = _running ? @"Dekker stress running…" : @"Dekker/UAT churn stress";
+        cell.detailTextLabel.text = @"Concurrent IOSurface create/destroy (DART/UAT pressure)";
+        cell.accessoryType = _running ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = _running ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
     } else {
         cell.textLabel.text = _lastStatus;
         cell.textLabel.numberOfLines = 0;
@@ -73,24 +78,24 @@
     return cell;
 }
 
-- (void)runProbe:(BOOL)probe
+- (void)runAction:(NSInteger)action
 {
     if (_running) return;
     _running = YES;
-    _lastStatus = probe ? @"Probe running…" : @"Trigger running…";
+    _lastStatus = action == 0 ? @"Probe running…" : action == 1 ? @"Trigger running…" : @"Dekker stress running…";
     [self.tableView reloadData];
-    printf("[SMARTIO-PAGE] manual %s fired from SmartIO page\n", probe ? "probe" : "trigger");
+    printf("[SMARTIO-PAGE] manual %s fired from SmartIO page\n", action == 0 ? "probe" : action == 1 ? "trigger" : "dekker");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int result = probe ? research_smartio() : smartio_trigger_standalone();
+        int result = action == 0 ? research_smartio() : action == 1 ? smartio_trigger_standalone() : dekker_stress_run();
         dispatch_async(dispatch_get_main_queue(), ^{
             _running = NO;
             _runs++;
-            _lastStatus = [NSString stringWithFormat:@"%@ done (run %ld, result=%d). See live.log for [SMARTIO-%@] lines.",
-                                                   probe ? @"Probe" : @"Trigger",
+            _lastStatus = [NSString stringWithFormat:@"%@ done (run %ld, result=%d). See live.log for [%@] lines.",
+                                                   action == 0 ? @"Probe" : action == 1 ? @"Trigger" : @"Dekker",
                                                    (long)_runs, result,
-                                                   probe ? @"PROBE" : @"TRIG"];
+                                                   action == 0 ? @"SMARTIO-PROBE" : action == 1 ? @"SMARTIO-TRIG" : @"DEKKER"];
             printf("[SMARTIO-PAGE] manual %s done result=%d (run %ld)\n",
-                   probe ? "probe" : "trigger", result, (long)_runs);
+                   action == 0 ? "probe" : action == 1 ? "trigger" : "dekker", result, (long)_runs);
             [self.tableView reloadData];
         });
     });
@@ -99,8 +104,9 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath
 {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.row == 0) [self runProbe:YES];
-    else if (indexPath.row == 1) [self runProbe:NO];
+    if (indexPath.row == 0) [self runAction:0];
+    else if (indexPath.row == 1) [self runAction:1];
+    else if (indexPath.row == 2) [self runAction:2];
 }
 
 @end
