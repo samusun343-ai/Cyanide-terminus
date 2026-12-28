@@ -43,7 +43,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
 {
-    return 5;
+    return 6;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
@@ -73,6 +73,11 @@
         cell.detailTextLabel.text = @"Crash oracle on 27.0.x (may crash this app); control R=1 first";
         cell.accessoryType = _running ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
         cell.selectionStyle = _running ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
+    } else if (indexPath.row == 4) {
+        cell.textLabel.text = _running ? @"Wasm probe running…" : @"Wasm/JSC probe";
+        cell.detailTextLabel.text = @"WebAssembly baseline in this process (module f()=42)";
+        cell.accessoryType = _running ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = _running ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
     } else {
         cell.textLabel.text = _lastStatus;
         cell.textLabel.numberOfLines = 0;
@@ -87,20 +92,20 @@
 {
     if (_running) return;
     _running = YES;
-    _lastStatus = action == 0 ? @"Probe running…" : action == 1 ? @"Trigger running…" : action == 2 ? @"Dekker stress running…" : @"CG PDF probe running…";
+    _lastStatus = action == 0 ? @"Probe running…" : action == 1 ? @"Trigger running…" : action == 2 ? @"Dekker stress running…" : action == 3 ? @"CG PDF probe running…" : @"Wasm probe running…";
     [self.tableView reloadData];
-    printf("[SMARTIO-PAGE] manual %s fired from SmartIO page\n", action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : "cgpdf");
+    printf("[SMARTIO-PAGE] manual %s fired from SmartIO page\n", action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : action == 3 ? "cgpdf" : "wasm");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int result = action == 0 ? research_smartio() : action == 1 ? smartio_trigger_standalone() : action == 2 ? dekker_stress_run() : cgpdf_shading_probe_run();
+        int result = action == 0 ? research_smartio() : action == 1 ? smartio_trigger_standalone() : action == 2 ? dekker_stress_run() : action == 3 ? cgpdf_shading_probe_run() : wasm_probe_run();
         dispatch_async(dispatch_get_main_queue(), ^{
             _running = NO;
             _runs++;
             _lastStatus = [NSString stringWithFormat:@"%@ done (run %ld, result=%d). See live.log for [%@] lines.",
-                                                   action == 0 ? @"Probe" : action == 1 ? @"Trigger" : action == 2 ? @"Dekker" : @"CGPDF",
+                                                   action == 0 ? @"Probe" : action == 1 ? @"Trigger" : action == 2 ? @"Dekker" : action == 3 ? @"CGPDF" : @"WASM",
                                                    (long)_runs, result,
                                                    action == 0 ? @"SMARTIO-PROBE" : action == 1 ? @"SMARTIO-TRIG" : action == 2 ? @"DEKKER" : @"SMARTIO-TRIG"];
             printf("[SMARTIO-PAGE] manual %s done result=%d (run %ld)\n",
-                   action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : "cgpdf", result, (long)_runs);
+                   action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : action == 3 ? "cgpdf" : "wasm", result, (long)_runs);
             [self.tableView reloadData];
         });
     });
@@ -113,6 +118,7 @@
     else if (indexPath.row == 1) [self runAction:1];
     else if (indexPath.row == 2) [self runAction:2];
     else if (indexPath.row == 3) [self runAction:3];
+    else if (indexPath.row == 4) [self runAction:4];
 }
 
 @end
