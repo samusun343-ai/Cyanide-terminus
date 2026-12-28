@@ -5514,17 +5514,11 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
     RC_DEBUG("[%s:%d] dummyThreadAddr=%#llx\n",
              __FUNCTION__, __LINE__, dummyThreadAddr);
     uint64_t dummyThreadTro = kread64(dummyThreadAddr + off_thread_t_tro);
-    kread_note_ro_object(dummyThreadTro);  // thread_ro: untagged RO partition
-    if (!is_kaddr_valid(dummyThreadTro)) {
-        printf("[%s:%d] dummy thread tro invalid %#llx\n",
-               __FUNCTION__, __LINE__, dummyThreadTro);
-        pthread_cancel(dummyThread);
-        mach_port_deallocate(mach_task_self_, dummyThreadMach);
-        destroy_exception_port(firstExceptionPort);
-        destroy_exception_port(secondExceptionPort);
-        remote_call_note_init_failure(RemoteCallInitFailureLocalThread, targetPid);
-        return -1;
-    }
+    if (is_kaddr_valid(dummyThreadTro))
+        kread_note_ro_object(dummyThreadTro);  // thread_ro: untagged RO partition
+    // NOTE: no early invalid return here -- the t_tro discriminator
+    // below must run even when the configured offset reads garbage
+    // (device log 2026-12-29: tro invalid, probe never reached).
     RC_DEBUG("[%s:%d] dummyThreadTro=%#llx\n",
              __FUNCTION__, __LINE__, dummyThreadTro);
     {   // t_tro discriminator: XNU main tally (machine@248+264, then
@@ -5540,7 +5534,8 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
         static int troProbeLogs = 0;
         uint64_t wantTask = rc_plain_kernel_ptr(selfTask);
         uint32_t cur = off_thread_t_tro;
-        uint64_t curTroTask = rc_plain_kernel_ptr(kread64(dummyThreadTro + off_thread_ro_tro_task));
+        uint64_t curTroTask = is_kaddr_valid(dummyThreadTro)
+            ? rc_plain_kernel_ptr(kread64(dummyThreadTro + off_thread_ro_tro_task)) : 0;
         if (curTroTask != wantTask) {
             const uint32_t cands[6] = {0x408, 0x410, 0x418, 0x420, 0x428, 0x430};
             for (int ci = 0; ci < 6; ci++) {
@@ -5565,6 +5560,19 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
                 }
             }
         }
+    }
+    dummyThreadTro = kread64(dummyThreadAddr + off_thread_t_tro);
+    if (is_kaddr_valid(dummyThreadTro))
+        kread_note_ro_object(dummyThreadTro);
+    if (!is_kaddr_valid(dummyThreadTro)) {
+        printf("[%s:%d] dummy thread tro invalid %#llx\n",
+               __FUNCTION__, __LINE__, dummyThreadTro);
+        pthread_cancel(dummyThread);
+        mach_port_deallocate(mach_task_self_, dummyThreadMach);
+        destroy_exception_port(firstExceptionPort);
+        destroy_exception_port(secondExceptionPort);
+        remote_call_note_init_failure(RemoteCallInitFailureLocalThread, targetPid);
+        return -1;
     }
     mach_port_t threadSelf = mach_thread_self();
     uint64_t selfThreadAddr = task_get_ipc_port_kobject(selfTask, threadSelf);
