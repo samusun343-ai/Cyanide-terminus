@@ -2803,6 +2803,19 @@ static void KSLideLogToContext(void *opaque, const char *message) {
                        error:(NSError **)error {
     if (loadResult) *loadResult = nil;
     if (![self validateMaxWriteAddress:address error:error]) return NO;
+    // Never store an aperture-hole VA as data: every caller of this
+    // primitive writes pointer/control fields the kernel later
+    // dereferences (bulk data pointer, carrier header/text targets).
+    // A hole value here is a garbage candidate, not a legitimate datum
+    // (panic-082943/090406 discriminator).
+    if (KRWIsApertureHole(value)) {
+        fprintf(stderr, "[KBULK-GUARD] write64_max refused aperture-hole value=0x%016llx addr=%@ (panic-090406 discriminator)\n",
+                (unsigned long long)value, Hex64(address));
+        fflush(stderr);
+        return [self fail:[NSString stringWithFormat:
+            @"write64_max refused aperture-hole value (addr=%@)", Hex64(address)]
+                     code:26 error:error];
+    }
     if (_profile->writeLowPlane == 0 || _profile->writeHighPlane == 0) {
         return [self fail:@"write carrier is not pinned for this build"
                          code:26 error:error];
@@ -3255,6 +3268,14 @@ static void KSLideLogToContext(void *opaque, const char *message) {
                          code:72 error:error];
     }
     if (![self validateAlignedWriteAddress:address error:error]) return NO;
+    if (KRWIsApertureHole(value)) {
+        fprintf(stderr, "[KBULK-GUARD] write64_exact refused aperture-hole value=0x%016llx addr=%@ (panic-090406 discriminator)\n",
+                (unsigned long long)value, Hex64(address));
+        fflush(stderr);
+        return [self fail:[NSString stringWithFormat:
+            @"write64_exact refused aperture-hole value (addr=%@)", Hex64(address)]
+                     code:29 error:error];
+    }
     uint64_t targetEnd = 0;
     if (__builtin_add_overflow(address, 8ULL, &targetEnd) ||
         !IsCanonicalKernelAddress(targetEnd - 1)) {
