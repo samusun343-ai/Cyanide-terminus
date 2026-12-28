@@ -4834,6 +4834,7 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
     bool havePA = canonTro && physOk && rc_pa_for_canon(canonTro, &troPA);
     mo += snprintf(mega + mo, sizeof(mega) - mo, " troPA=%#llx havePA=%d",
                    (unsigned long long)troPA, (int)havePA);
+    int segA = mo;  // chunk A = header+irg+phys+zones+troPA
 
     struct IrgSample {
         const char *label; uint64_t raw; uint64_t elemCanon; uint64_t pa;
@@ -4893,6 +4894,7 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                        sp->label, (unsigned long long)sp->raw, sp->want,
                        sp->plain, (unsigned long long)sp->pa);
     }
+    int segB = mo;  // chunk B = samples+combos (appended above)
     int matchCnt[2][3] = {{0}};
     for (int form = 0; form < 2; form++)
         for (int rule = 0; rule < 3; rule++)
@@ -4946,7 +4948,15 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                    " heldRaw=%#llx heldWant=%u heldPred=%u held=%d/%d",
                    (unsigned long long)heldRaw, heldWant, heldPred,
                    heldMatch, heldAvail);
-    printf("%s\n", mega);
+    // Device logger drops whole lines past ~470 bytes (mega-line
+    // lost on three consecutive runs while a 470B zoneprobe line
+    // survived): emit in three short chunks, flushed individually
+    // so a later panic cannot take the earlier chunks with it.
+    printf("%.*s\n", segA, mega);
+    fflush(stdout);
+    printf("[RC] trotagB %.*s\n", segB - segA, mega + segA);
+    fflush(stdout);
+    printf("[RC] trotagC %.*s\n", mo - segB, mega + segB);
     fflush(stdout);
 
     bool confirm = (nPlain >= 2) || (heldAvail && heldMatch);
