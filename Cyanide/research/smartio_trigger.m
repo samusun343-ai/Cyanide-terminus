@@ -70,7 +70,7 @@ int smartio_trigger_standalone(void) {
     unsigned int selfPort = taskSelf ? taskSelf() : 0;
     trig_log("begin taskSelf=0x%x (selector 0 skipped: _extForcePanic)", selfPort);
 
-    static const char *classes[] = { "AppleSmartIO", "AppleSmartIO2" };
+    static const char *classes[] = { "AppleSmartIO", "AppleSmartIO2", "RTBuddy" };
     int opened = 0;
     for (size_t c = 0; c < sizeof(classes) / sizeof(classes[0]); c++) {
         CFMutableDictionaryRef match = matching(classes[c]);
@@ -79,7 +79,7 @@ int smartio_trigger_standalone(void) {
         sio2_kern_return_t kr = getMatching(0 /* MACH_PORT_NULL */, match, &iter);
         // IOServiceGetMatchingServices consumes the matching dictionary; releasing it again is a double-free (crash 11:20).
         if (kr != 0 || iter == 0) {
-            trig_log("class=%s matching failed kr=0x%x", classes[c], kr);
+            trig_log("class=%s no services (kr=0x%x iter=0x%x)", classes[c], kr, (unsigned)iter);
             continue;
         }
         int perClass = 0;
