@@ -4952,7 +4952,16 @@ static void rc_controlled_panic_on_wedge(void)
 #define RC_AUTOPSY_MAX_LR      8
 #define RC_AUTOPSY_STACK_BYTES 0x4000   // arm64 kernel stack is 16 KB
 
-static void rc_autopsy_task_threads(const char *label, uint64_t taskAddr)
+// Autopsy time budget: the dump runs AFTER the watchdog abort while a
+// launchd thread is wedged; an unbounded dump (16 threads x 16 KB stack
+// scan x 2 tasks through a ~48B-window backend) left the app silent for
+// ~49 s in device logs (17:45:54 -> 17:46:43) with every printf buffered
+// (no fflush). Cap total dump time, scan only the top 4 KB of each
+// stack (saved-LR density is highest at the top), and flush per line.
+#define RC_AUTOPSY_DEADLINE_NS (8ULL * 1000000000ULL)
+#define RC_AUTOPSY_STACK_SCAN 0x1000ULL
+
+static void rc_autopsy_task_threads(const char *label, uint64_t taskAddr, uint64_t deadlineNs)
 {
     if (!taskAddr || !kaddr_is_mapped(taskAddr, 8)) {
         printf("[AUTOPSY] %s: task address unavailable/unmapped — skipped\n", label);
@@ -4964,9 +4973,15 @@ static void rc_autopsy_task_threads(const char *label, uint64_t taskAddr)
     uint64_t lo = g_kernel_base, hi = g_kernel_base + 0x4000000ULL;
     printf("[AUTOPSY] %s task=0x%llx (kernel base 0x%llx)\n",
            label, (unsigned long long)taskAddr, (unsigned long long)g_kernel_base);
+    fflush(stdout);
     uint64_t first = rc_thread_from_task_entry(kread64(taskAddr + off_task_threads_next), taskAddr);
     uint64_t th = first;
     for (int i = 0; i < RC_AUTOPSY_MAX_THREADS && th && kaddr_is_mapped(th, 8); i++) {
+        if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) > deadlineNs) {
+            printf("[AUTOPSY] %s: deadline reached at thread[%d] — dump truncated\n", label, i);
+            fflush(stdout);
+            return;
+        }
         uint32_t ctid = kread32(th + off_thread_ctid);
         uint64_t kstack = thread_get_kstackptr(th);
         uint64_t ctx = kread_ptr(th + off_thread_machine_contextdata);
@@ -4976,11 +4991,15 @@ static void rc_autopsy_task_threads(const char *label, uint64_t taskAddr)
         printf("[AUTOPSY] %s thread[%d] kaddr=0x%llx ctid=%u kstack=0x%llx entryPC=0x%llx\n",
                label, i, (unsigned long long)th, ctid,
                (unsigned long long)kstack, (unsigned long long)entrypc);
+        fflush(stdout);
         if (kstack && kaddr_is_mapped(kstack, 8)) {
             uint64_t stop = (kstack & ~(uint64_t)(RC_AUTOPSY_STACK_BYTES - 1))
                             + RC_AUTOPSY_STACK_BYTES;
+            if (stop > kstack + RC_AUTOPSY_STACK_SCAN) stop = kstack + RC_AUTOPSY_STACK_SCAN;
             int found = 0;
             for (uint64_t p = kstack; p + 8 <= stop && found < RC_AUTOPSY_MAX_LR; p += 8) {
+                if (((p - kstack) & 0x7fULL) == 0 &&
+                    clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) > deadlineNs) break;
                 uint64_t v = kread64(p);
                 if (v >= lo && v < hi) {
                     printf("[AUTOPSY]   lr[%d] abs=0x%llx (base+0x%llx)\n",
@@ -5002,8 +5021,11 @@ static void rc_wedge_autopsy(uint64_t targetTaskAddr)
 {
     printf("[AUTOPSY] wedge autopsy: dumping threads on both sides of the "
            "hijack (target = the 'Found <name> in kernel' line above)\n");
-    rc_autopsy_task_threads("self", task_self());
-    rc_autopsy_task_threads("target", targetTaskAddr);
+    fflush(stdout);
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + RC_AUTOPSY_DEADLINE_NS;
+    rc_autopsy_task_threads("self", task_self(), deadline);
+    rc_autopsy_task_threads("target", targetTaskAddr, deadline);
+    fflush(stdout);
     log_session_flush();
     printf("[AUTOPSY] wedge autopsy done\n");
 }
