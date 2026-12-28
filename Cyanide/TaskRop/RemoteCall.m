@@ -71,7 +71,7 @@ extern kern_return_t mach_vm_deallocate(task_t task, mach_vm_address_t address, 
 
 static uint64_t rc_plain_kernel_ptr(uint64_t v);  // defined below (canonical projection)
 static uint64_t rc_canonical_from_raw44(uint64_t v);  // defined below (PAC'd stored ptr -> canonical VA)
-static uint64_t rc_tro_tagged_from_raw(uint64_t v);  // defined below (thread_ro tagged deref form)
+uint64_t rc_tro_tagged_from_raw(uint64_t v);  // defined below (thread_ro tagged deref form; exported: single source)
 static uint64_t rc_retag_thread_entry(uint64_t v);  // defined below (queue-entry IRG retag)
 
 uint64_t g_RC_targetProcOverride = 0;
@@ -4753,12 +4753,11 @@ static bool rc_tro_tag_for_canon(uint64_t canon, uint8_t *tagOut) {
                          krw_tro_zone_epp, tagOut);
 }
 
-static uint64_t rc_tro_tagged_from_raw(uint64_t v) {
+uint64_t rc_tro_tagged_from_raw(uint64_t v) {
     uint64_t canon = rc_canonical_from_raw44(v);
     if (!canon)
         return 0;
     uint64_t topByte = v >> 56;
-    uint64_t tag;
     // NOTE: no keep-stored-tag branch. Device 2026-12-29-075246:
     // stored t_tro matched the tagged-form pattern (tag bits d)
     // yet the granule tag was c -- the stored nibble is PAC bits,
@@ -4778,20 +4777,19 @@ static uint64_t rc_tro_tagged_from_raw(uint64_t v) {
             }
             return 0;
         }
-        if (!krw_tro_tag_known) {
-            static int loggedUnknown = 0;
-            if (!loggedUnknown) {
-                loggedUnknown = 1;
-                printf("[RC] tro tag unknown: refusing PAC-signed t_tro deref (fail-closed; no fallback tag)\n");
-                fflush(stdout);
-            }
-            return 0;
+        // Unarmed = refuse unconditionally. The former single-tag
+        // legacy path (krw_tro_tag_learned) was dead (known is only
+        // ever set together with armed) and correct for exactly one
+        // element -- a mis-grant waiting to happen (#21, removed).
+        static int loggedUnknown = 0;
+        if (!loggedUnknown) {
+            loggedUnknown = 1;
+            printf("[RC] tro tag unknown: refusing PAC-signed t_tro deref (fail-closed; no fallback tag)\n");
+            fflush(stdout);
         }
-        tag = krw_tro_tag_learned;
-    } else {
-        return canon;            // already canonical
+        return 0;
     }
-    return (canon & ~0x0f00000000000000ULL) | (tag << 56);
+    return canon;            // already canonical
 }
 
 // Establish zone IRG tags for this boot: validate (addr-form,

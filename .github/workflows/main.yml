@@ -21,6 +21,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Fence-constant consistency guard
+        run: |
+          set -e
+          # Aperture-hole fence bound duplicated in 4 transports; a
+          # drifted copy split-brain-refused legit zone VAs on one
+          # transport (device run 085417). Fail build on divergence.
+          files="Cyanide/kexploit/krw.m Cyanide/kexploit/kexploit_opa334.m Cyanide/terminus/sources/krw/krw.m Cyanide/terminus/sources/krw/krw_api.m"
+          vals=$(for f in $files; do grep -o "m > 0x0000fe[0-9a-f]*ULL" "$f"; done | sort -u)
+          echo "fence bounds: $vals"
+          [ "$(printf '%s' "$vals" | wc -l | tr -d ' ')" = "0" ] || [ "$(printf '%s\n' "$vals" | wc -l | tr -d ' ')" = "1" ] || { echo "DIVERGED aperture-hole fence bounds"; exit 1; }
+          for f in $files; do grep -q "fe8000000000ULL" "$f" || { echo "missing zone-window fence bound in $f"; exit 1; }; done
+
       - name: Select newest Xcode
         run: |
           set -e
