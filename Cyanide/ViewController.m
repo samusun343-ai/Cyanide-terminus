@@ -25,6 +25,7 @@
 #import "research/amfi_research.h"
 #import "research/vnode_research.h"
 #import "research/sandbox_research.h"
+#import "research/smartio_research.h"
 
 
 #import <sys/mount.h>
@@ -256,6 +257,7 @@ int escape_sbx_demo3(void) {
     borrow_sandbox_ext("sysdiagnosed");
 //    escape_sbx_demo2();
     research_sandbox(proc_self());
+    research_smartio();
     
 //    research_amfi(proc_self());
 //    research_amfi(proc_find_by_name("misd"));
