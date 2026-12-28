@@ -4678,8 +4678,12 @@ static uint64_t rc_canonical_from_raw44(uint64_t v) {
 // 0xfffffe15d40945f0 are exception actions, a different zone).
 // Stored tagged logical VAs keep their own tag; canonical stores
 // pass through; PAC-signed stores (bits55:48 != 0xff) get the
-// panic-confirmed zone tag. The canonical page is separately
-// seeded via kread_note_ro_object at the call sites for the gate.
+// runtime-learned zone tag -- and REFUSE (return 0) while it is
+// unknown. No hardcoded fallback tag: zone tags vary per boot
+// (tasks fe->f9 across boots; latest device FAR expected tag
+// 0xf0), so guessing 0x5 converts a soft failure into a kernel
+// tag-check panic. The canonical page is separately seeded via
+// kread_note_ro_object at the call sites for the gate.
 static uint64_t rc_tro_tagged_from_raw(uint64_t v) {
     uint64_t canon = rc_canonical_from_raw44(v);
     if (!canon)
@@ -4690,23 +4694,34 @@ static uint64_t rc_tro_tagged_from_raw(uint64_t v) {
         (v & 0x00ff000000000000ULL) == 0x00ff000000000000ULL) {
         tag = topByte & 0xfULL;  // stored tagged VA: keep its zone tag
     } else if (topByte != 0xffULL) {
-        tag = krw_tro_tag_learned ? krw_tro_tag_learned : 0x5ULL;  // learned below; panic-confirmed default (24A446)
+        if (!krw_tro_tag_known) {
+            static int loggedUnknown = 0;
+            if (!loggedUnknown) {
+                loggedUnknown = 1;
+                printf("[RC] tro tag unknown: refusing PAC-signed t_tro deref (fail-closed; no fallback tag)\n");
+                fflush(stdout);
+            }
+            return 0;
+        }
+        tag = krw_tro_tag_learned;
     } else {
         return canon;            // already canonical
     }
     return (canon & ~0x0f00000000000000ULL) | (tag << 56);
 }
 
-// Learn the thread_ro zone tag for this boot/arena instead of
-// trusting the panic-confirmed default (0x5 on 24A446 today): task
-// zone tags demonstrably vary per boot (fe -> f9 across boots), so
-// zone tags are assigned dynamically. Method: PT-walk the dummy
-// tro canonical VA to its PA (krw_va_to_pa_pub), read the page via
-// the physical aperture (krw_aperture_read_pa — no tag check on
-// aperture mappings), and tally tag nibbles of same-page tagged
-// pointers (zone freelist links live in free elements on the page).
-// Best-effort: any failure keeps the default. Sets
-// krw_tro_tag_learned, which rc_/kutils_ tro helpers then prefer.
+// Establish the thread_ro zone tag for this boot -- currently by
+// collecting the diagnostics that identify it deterministically:
+// PT-walk dummy tro VA -> PA (logged), SPTM slot dump
+// (krw_tag_probe, slots only), and zone struct dumps
+// (krw_zone_probe). The previous freelist-tally method read the
+// tro page through the physical aperture assuming no tag check;
+// device evidence (tag fault FAR 0xfffffdf0548b8000, expected tag
+// 0xf0) shows aperture VAs are tag-checked too, so that read
+// panics on tagged heap pages and has been removed. Until the
+// zone tag field/derivation is identified from the dumps and
+// wired in here (setting krw_tro_tag_known), PAC-signed t_tro
+// derefs refuse softly instead of guessing a tag.
 static uint32_t rc_learn_tro_tag(uint64_t canonTro)
 {
     static int tried = 0;
@@ -4716,47 +4731,18 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
     uint64_t pageCanon = canonTro & ~0x3fffULL;
     uint64_t pa = 0;
     if (!krw_va_to_pa_pub(pageCanon, &pa)) {
-        printf("[RC] tro tag learn: va_to_pa failed for %#llx (keeping default tag 5)\n",
+        printf("[RC] tro tag learn: va_to_pa failed for %#llx (tag unknown; collecting zone/slot diagnostics)\n",
                (unsigned long long)pageCanon);
         fflush(stdout);
+        krw_tag_probe(0);
+        krw_zone_probe();
         return 0;
     }
-    uint8_t *buf = (uint8_t *)malloc(0x4000);
-    if (!buf) return 0;
-    if (!krw_aperture_read_pa(pa, buf, 0x4000)) {
-        printf("[RC] tro tag learn: aperture read failed pa=%#llx (keeping default 5)\n",
-               (unsigned long long)pa);
-        fflush(stdout);
-        free(buf);
-        return 0;
-    }
-    int tally[16] = {0};
-    int hits = 0;
-    for (size_t off = 0; off + 8 <= 0x4000; off += 8) {
-        uint64_t v;
-        memcpy(&v, buf + off, 8);
-        if (((v >> 56) & 0xffULL) == 0xffULL) continue;
-        if ((v >> 60) != 0xfULL) continue;
-        if ((v & 0x00ff000000000000ULL) != 0x00ff000000000000ULL) continue;
-        if ((rc_canonical_from_raw44(v) & ~0x3fffULL) != pageCanon) continue;
-        tally[(v >> 56) & 0xfULL]++;
-        hits++;
-    }
-    free(buf);
-    int best = -1, bestN = 0;
-    for (int t = 0; t < 16; t++) {
-        if (tally[t] > bestN) { bestN = tally[t]; best = t; }
-    }
-    printf("[RC] tro tag learn: pa=%#llx hits=%d best=%d count=%d (f1=%d f2=%d f5=%d f7=%d f9=%d fe=%d)\n",
-           (unsigned long long)pa, hits, best, bestN,
-           tally[1], tally[2], tally[5], tally[7], tally[9], tally[0xe]);
+    printf("[RC] tro tag learn: tro PA=%#llx (tag unknown until zone tag field identified; collecting diagnostics)\n",
+           (unsigned long long)pa);
     fflush(stdout);
-    krw_tag_probe(pa, best);  // one-shot: identify tag table slot for deterministic learning
-    krw_zone_probe();         // one-shot: dump zone structs to identify the tag field
-    if (best >= 0 && bestN >= 1) {
-        krw_tro_tag_learned = (uint32_t)best;
-        return krw_tro_tag_learned;
-    }
+    krw_tag_probe(pa);  // one-shot: SPTM slots (no candidate PA reads)
+    krw_zone_probe();   // one-shot: zone structs (idx-first, RO-seeded)
     return 0;
 }
 
