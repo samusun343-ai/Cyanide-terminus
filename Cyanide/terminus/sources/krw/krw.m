@@ -20,6 +20,7 @@
 #import <sys/mman.h>
 #import <sys/sysctl.h>
 #import <sys/time.h>
+#import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
 #import <unistd.h>
@@ -4524,6 +4525,13 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     // bulkReadAtAddress aligns windowStart down, so an address just above
     // VM_MIN can still produce value==VM_MIN here.
     if ((value & 0x0000ffffffffffffULL) == 0x0000fe0000000000ULL) {
+        // Unbuffered: emit() lines are journal-buffered during a bulk
+        // session and can be lost on panic; stderr lands in the chain log.
+        fprintf(stderr, "[KBULK-GUARD] bulk data pointer refused VM_MIN aperture hole value=0x%016llx prev=0x%016llx phase=%s (panic-082943 discriminator)\n",
+                (unsigned long long)value,
+                (unsigned long long)_bulkReadCurrentData,
+                phase.UTF8String ?: "retarget");
+        fflush(stderr);
         return [self fail:[NSString stringWithFormat:
             @"bulk data pointer refused at VM_MIN aperture hole (value=%@)",
             Hex64(value)] code:85 error:error];
