@@ -136,11 +136,11 @@ static BOOL KRWIsApertureHole(uint64_t address) {
     // Physical-aperture holes in masked (low-48) kernel space, 44-bit
     // layout only (band gate excludes 39-bit and HWASAN-shadow forms):
     // below the kernel image (static base 0xfe000700c000; VM_MIN itself)
-    // or above the metadata region end (0xfe49eee0c000; panic-090406
+    // or above the metadata region end (0xfe8000000000 zone-window end; panic-090406
     // far=0xfffffed000000000). A kernel copyout from either faults at L1.
     uint64_t m = address & 0x0000ffffffffffffULL;
     if (m < 0x0000fe0000000000ULL || m >= 0x0000ff8000000000ULL) return NO; // panic-143927 band-cap escape
-    return m < 0x0000fe000700c000ULL || m > 0x0000fe49eee0c000ULL;
+    return m < 0x0000fe000700c000ULL || m > 0x0000fe8000000000ULL;
 }
 
 static BOOL IsCanonicalKernelAddress(uint64_t address) {
