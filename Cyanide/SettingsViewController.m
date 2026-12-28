@@ -11109,6 +11109,10 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
 
 void settings_run_actions(void)
 {
+    // Read-only SmartIO/RTBuddy probe, pre-exploit (the ViewController
+    // call site sits after an unconditional return and never runs).
+    static dispatch_once_t smartioOnceToken;
+    dispatch_once(&smartioOnceToken, ^{ research_smartio(); });
     settings_run_actions_internal(NO, nil, YES);
 }
 

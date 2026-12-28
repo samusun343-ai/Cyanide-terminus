@@ -8,6 +8,7 @@
 extern void kread_learn_tagged_ptr_pub(uint64_t p);
 extern void kread_try_retag_pub(uint64_t *Tp);
 extern bool kread_canonical_refused_pub(uint64_t T, const char *op);
+extern bool kread_tag_present_ok_pub(uint64_t T);
 
 static KRWContext *gContext;
 static krw_log_block_t gLogger;
@@ -332,7 +333,6 @@ int krw_kreadbuf(uint64_t address, void *output, size_t size) {
         if (status != KRWStatusOK || size == 0) return status;
         {
             uint64_t a = address;
-            kread_learn_tagged_ptr_pub(a);
             kread_try_retag_pub(&a);
             // Guard every 4K page boundary in the range, not just
             // first/last: a bulk range can cross into a tagged element
@@ -349,6 +349,7 @@ int krw_kreadbuf(uint64_t address, void *output, size_t size) {
                 uint64_t discovered = probe;
                 kread_try_retag_pub(&discovered);
                 if (kread_canonical_refused_pub(baseTag == 0xffULL ? probe : g, "duo-read")) { refuse = true; break; }
+                if (baseTag != 0xffULL && g == (a & ~0xfffULL) && !kread_tag_present_ok_pub(g)) { refuse = true; break; }
                 uint64_t granuleTag = (discovered >> 56) & 0xffULL;
                 if (granuleTag != 0xffULL && baseTag != 0xffULL && granuleTag != baseTag) { refuse = true; break; }
                 if (g >= lastPage) break;
@@ -370,6 +371,8 @@ int krw_kreadbuf(uint64_t address, void *output, size_t size) {
                 return SetError(KRWStatusPrimitiveFailed,
                     socketError.localizedDescription ?: @"socket read failed");
             }
+            kread_learn_tagged_ptr_pub(address);
+            if (size >= 8) { uint64_t v0 = 0; memcpy(&v0, output, 8); kread_learn_tagged_ptr_pub(v0); }
             gLastError = @"";
             [gContext recordAPIEvent:[NSString stringWithFormat:
                 @"KRW_API kreadbuf PASS address=%@ size=0x%zx route=socket ane_per_operation=0 elapsed_ms=%llu",
@@ -395,6 +398,8 @@ int krw_kreadbuf(uint64_t address, void *output, size_t size) {
                     Hex64(address),
                     error.localizedDescription ?: gContext.lastError]);
         }
+        if (bulkRoute) kread_learn_tagged_ptr_pub(address);
+        if (size >= 8) { uint64_t v0 = 0; memcpy(&v0, output, 8); kread_learn_tagged_ptr_pub(v0); }
         gLastError = @"";
         [gContext recordAPIEvent:[NSString stringWithFormat:
             @"KRW_API kreadbuf PASS address=%@ size=0x%zx route=%@ elapsed_ms=%llu",
@@ -481,11 +486,15 @@ int krw_kmax64(uint64_t address, uint64_t value) {
             // retag with the learned/shadow tag or refuse cleanly instead
             // of letting the carrier fault in the kernel tag check.
             uint64_t a = address;
-            kread_learn_tagged_ptr_pub(a);
             kread_try_retag_pub(&a);
             if (kread_canonical_refused_pub(a, "duo-kmax") ||
                 kread_canonical_refused_pub(a + 7, "duo-kmax")) {
                 return SetError(KRWStatusInvalidArgument, @"canonical zone-map write refused");
+            }
+            if (!kread_tag_present_ok_pub(a)) {
+                fprintf(stderr, "[KBULK-GUARD] tagged write refused uncorroborated tag addr=0x%016llx (panic-102705)\n", (unsigned long long)a);
+                fflush(stderr);
+                return SetError(KRWStatusInvalidArgument, @"uncorroborated tagged address refused");
             }
             // The H18 max-write program side-reads target+0x40/+0x50 with
             // the target's tag (lara PR #29 panic 025402): refuse when a
@@ -544,11 +553,15 @@ int krw_kzero64(uint64_t address) {
             // retag with the learned/shadow tag or refuse cleanly instead
             // of letting the carrier fault in the kernel tag check.
             uint64_t a = address;
-            kread_learn_tagged_ptr_pub(a);
             kread_try_retag_pub(&a);
             if (kread_canonical_refused_pub(a, "duo-kzero") ||
                 kread_canonical_refused_pub(a + 7, "duo-kzero")) {
                 return SetError(KRWStatusInvalidArgument, @"canonical zone-map write refused");
+            }
+            if (!kread_tag_present_ok_pub(a)) {
+                fprintf(stderr, "[KBULK-GUARD] tagged write refused uncorroborated tag addr=0x%016llx (panic-102705)\n", (unsigned long long)a);
+                fflush(stderr);
+                return SetError(KRWStatusInvalidArgument, @"uncorroborated tagged address refused");
             }
             address = a;
         }
@@ -589,11 +602,15 @@ int krw_kwrite64_exact(uint64_t address, uint64_t value) {
             // retag with the learned/shadow tag or refuse cleanly instead
             // of letting the carrier fault in the kernel tag check.
             uint64_t a = address;
-            kread_learn_tagged_ptr_pub(a);
             kread_try_retag_pub(&a);
             if (kread_canonical_refused_pub(a, "duo-exact") ||
                 kread_canonical_refused_pub(a + 7, "duo-exact")) {
                 return SetError(KRWStatusInvalidArgument, @"canonical zone-map write refused");
+            }
+            if (!kread_tag_present_ok_pub(a)) {
+                fprintf(stderr, "[KBULK-GUARD] tagged write refused uncorroborated tag addr=0x%016llx (panic-102705)\n", (unsigned long long)a);
+                fflush(stderr);
+                return SetError(KRWStatusInvalidArgument, @"uncorroborated tagged address refused");
             }
             address = a;
         }
@@ -652,11 +669,15 @@ int krw_kwrite64_observed(uint64_t address, uint64_t value) {
             // retag with the learned/shadow tag or refuse cleanly instead
             // of letting the carrier fault in the kernel tag check.
             uint64_t a = address;
-            kread_learn_tagged_ptr_pub(a);
             kread_try_retag_pub(&a);
             if (kread_canonical_refused_pub(a, "duo-observed") ||
                 kread_canonical_refused_pub(a + 7, "duo-observed")) {
                 return SetError(KRWStatusInvalidArgument, @"canonical zone-map write refused");
+            }
+            if (!kread_tag_present_ok_pub(a)) {
+                fprintf(stderr, "[KBULK-GUARD] tagged write refused uncorroborated tag addr=0x%016llx (panic-102705)\n", (unsigned long long)a);
+                fflush(stderr);
+                return SetError(KRWStatusInvalidArgument, @"uncorroborated tagged address refused");
             }
             address = a;
         }
@@ -691,7 +712,6 @@ int krw_kwritebuf(uint64_t address, const void *input, size_t size) {
         if (status != KRWStatusOK || size == 0) return status;
         {
             uint64_t a = address;
-            kread_learn_tagged_ptr_pub(a);
             kread_try_retag_pub(&a);
             // Guard every 4K page boundary in the range, not just
             // first/last: a bulk range can cross into a tagged element
@@ -708,6 +728,7 @@ int krw_kwritebuf(uint64_t address, const void *input, size_t size) {
                 uint64_t discovered = probe;
                 kread_try_retag_pub(&discovered);
                 if (kread_canonical_refused_pub(baseTag == 0xffULL ? probe : g, "duo-write")) { refuse = true; break; }
+                if (baseTag != 0xffULL && g == (a & ~0xfffULL) && !kread_tag_present_ok_pub(g)) { refuse = true; break; }
                 uint64_t granuleTag = (discovered >> 56) & 0xffULL;
                 if (granuleTag != 0xffULL && baseTag != 0xffULL && granuleTag != baseTag) { refuse = true; break; }
                 if (g >= lastPage) break;
