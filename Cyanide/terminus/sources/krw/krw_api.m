@@ -24,13 +24,24 @@ static NSRecursiveLock *GlobalLock(void) {
     return lock;
 }
 
+static BOOL KRWIsApertureHole(uint64_t address) {
+    // Physical-aperture holes in masked (low-48) kernel space, 44-bit
+    // layout only (band gate excludes 39-bit and HWASAN-shadow forms):
+    // below the kernel image (static base 0xfe000700c000; VM_MIN itself)
+    // or above the metadata region end (0xfe49eee0c000; panic-090406
+    // far=0xfffffed000000000). A kernel copyout from either faults at L1.
+    uint64_t m = address & 0x0000ffffffffffffULL;
+    if (m < 0x0000fe0000000000ULL || m >= 0x0000ff0000000000ULL) return NO;
+    return m < 0x0000fe000700c000ULL || m > 0x0000fe49eee0c000ULL;
+}
+
 static BOOL IsCanonicalKernelAddress(uint64_t address) {
     // Accept real kernel logical addresses carrying an MTE tag in bits 59:56.
     // The unmodified tagged address is passed to the primitive.
     // VM_MIN aperture hole (panic-082943): krw_kreadbuf is reachable
     // directly (duo reads, terminus_backend_read), bypassing the opa334
     // funnel -- refuse the exact VM_MIN page in every tag/top form.
-    if ((address & 0x0000ffffffffffffULL) == 0x0000fe0000000000ULL) return NO;
+    if (KRWIsApertureHole(address)) return NO;
     uint64_t normalized = address | 0x0f00000000000000ULL;
     return (normalized & 0xffff800000000000ULL) ==
         0xffff800000000000ULL;

@@ -132,6 +132,17 @@ static const NSUInteger kMaxWriteValueLowOffsets[3] = {
 _Static_assert(HOST_EXTMOD_INFO64_COUNT == 0x0c,
                "HOST_EXTMOD_INFO64 count changed");
 
+static BOOL KRWIsApertureHole(uint64_t address) {
+    // Physical-aperture holes in masked (low-48) kernel space, 44-bit
+    // layout only (band gate excludes 39-bit and HWASAN-shadow forms):
+    // below the kernel image (static base 0xfe000700c000; VM_MIN itself)
+    // or above the metadata region end (0xfe49eee0c000; panic-090406
+    // far=0xfffffed000000000). A kernel copyout from either faults at L1.
+    uint64_t m = address & 0x0000ffffffffffffULL;
+    if (m < 0x0000fe0000000000ULL || m >= 0x0000ff0000000000ULL) return NO;
+    return m < 0x0000fe000700c000ULL || m > 0x0000fe49eee0c000ULL;
+}
+
 static BOOL IsCanonicalKernelAddress(uint64_t address) {
     // Kernel MTE logical tags occupy bits 59:56. Normalize only that nibble
     // for the range check while retaining the original tagged address for IO.
@@ -140,7 +151,7 @@ static BOOL IsCanonicalKernelAddress(uint64_t address) {
     // (panic-075648/082943, far=VM_MIN). Refuse here too -- this layer is
     // reachable directly via krw_kreadbuf/bulkReadAtAddress, bypassing
     // the opa334 funnel guarded in 563d01b.
-    if ((address & 0x0000ffffffffffffULL) == 0x0000fe0000000000ULL) return NO;
+    if (KRWIsApertureHole(address)) return NO;
     uint64_t normalized = address | 0x0f00000000000000ULL;
     return (normalized & 0xffff800000000000ULL) ==
         0xffff800000000000ULL;
@@ -4524,7 +4535,7 @@ static void KSLideLogToContext(void *opaque, const char *message) {
     // dereferences it (panic-082943: [control+0x18]==VM_MIN, memmove fault).
     // bulkReadAtAddress aligns windowStart down, so an address just above
     // VM_MIN can still produce value==VM_MIN here.
-    if ((value & 0x0000ffffffffffffULL) == 0x0000fe0000000000ULL) {
+    if (KRWIsApertureHole(value)) {
         // Unbuffered: emit() lines are journal-buffered during a bulk
         // session and can be lost on panic; stderr lands in the chain log.
         fprintf(stderr, "[KBULK-GUARD] bulk data pointer refused VM_MIN aperture hole value=0x%016llx prev=0x%016llx phase=%s (panic-082943 discriminator)\n",
