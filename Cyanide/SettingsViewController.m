@@ -19,6 +19,7 @@
 #import <sys/xattr.h>
 #import "AppDelegate.h"   // round 31: cyanide_launch_trace
 #import "research/smartio_research.h"
+#import "research/smartio_trigger.h"
 #import "VPhoneDebug.h"
 #import "kexploit/kexploit_opa334.h"
 #import "kexploit/offsets.h"
@@ -11114,6 +11115,8 @@ void settings_run_actions(void)
     // call site sits after an unconditional return and never runs).
     static dispatch_once_t smartioOnceToken;
     dispatch_once(&smartioOnceToken, ^{ research_smartio(); });
+    static dispatch_once_t smartioTrigOnceToken;
+    dispatch_once(&smartioTrigOnceToken, ^{ smartio_trigger_standalone(); });
     settings_run_actions_internal(NO, nil, YES);
 }
 
