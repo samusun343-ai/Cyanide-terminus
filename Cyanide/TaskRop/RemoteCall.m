@@ -4690,10 +4690,12 @@ static uint64_t rc_tro_tagged_from_raw(uint64_t v) {
         return 0;
     uint64_t topByte = v >> 56;
     uint64_t tag;
-    if ((topByte & 0xf0ULL) == 0xf0ULL && topByte != 0xffULL &&
-        (v & 0x00ff000000000000ULL) == 0x00ff000000000000ULL) {
-        tag = topByte & 0xfULL;  // stored tagged VA: keep its zone tag
-    } else if (topByte != 0xffULL) {
+    // NOTE: no keep-stored-tag branch. Device 2026-12-29-075246:
+    // stored t_tro matched the tagged-form pattern (tag bits d)
+    // yet the granule tag was c -- the stored nibble is PAC bits,
+    // not the MTE tag (kernel transforms on deref). Trusting it
+    // panics; only the learned zone tag (or canonical) is safe.
+    if (topByte != 0xffULL) {
         if (!krw_tro_tag_known) {
             static int loggedUnknown = 0;
             if (!loggedUnknown) {
