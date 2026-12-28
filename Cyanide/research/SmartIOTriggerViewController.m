@@ -43,7 +43,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
 {
-    return 11;
+    return 12;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
@@ -103,6 +103,11 @@
         cell.detailTextLabel.text = @"SpringBoard pid locate -> Wasm ready -> fault-guard ready (RemoteCall not fired)";
         cell.accessoryType = _running ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
         cell.selectionStyle = _running ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
+    } else if (indexPath.row == 10) {
+        cell.textLabel.text = _running ? @"Gravity Lite running…" : @"Gravity Lite (Wasm) probe";
+        cell.detailTextLabel.text = @"WebAssembly Gravity Lite core: instantiate + 360 ticks; SB delivery staged (not fired)";
+        cell.accessoryType = _running ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = _running ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
     } else {
         cell.textLabel.text = _lastStatus;
         cell.textLabel.numberOfLines = 0;
@@ -117,20 +122,20 @@
 {
     if (_running) return;
     _running = YES;
-    _lastStatus = action == 0 ? @"Probe running…" : action == 1 ? @"Trigger running…" : action == 2 ? @"Dekker stress running…" : action == 3 ? @"CG PDF probe running…" : action == 4 ? @"Wasm probe running…" : action == 6 ? @"Runner probe running…" : action == 7 ? @"Syshost probe running…" : action == 8 ? @"Chain build running…" : action == 9 ? @"SB tweak probe running…" : @"Persist probe running…";
+    _lastStatus = action == 0 ? @"Probe running…" : action == 1 ? @"Trigger running…" : action == 2 ? @"Dekker stress running…" : action == 3 ? @"CG PDF probe running…" : action == 4 ? @"Wasm probe running…" : action == 6 ? @"Runner probe running…" : action == 7 ? @"Syshost probe running…" : action == 8 ? @"Chain build running…" : action == 9 ? @"SB tweak probe running…" : action == 10 ? @"Gravity Lite running…" : @"Persist probe running…";
     [self.tableView reloadData];
-    printf("[SMARTIO-PAGE] manual %s fired from SmartIO page\n", action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : action == 3 ? "cgpdf" : action == 4 ? "wasm" : action == 6 ? "runner" : action == 7 ? "syshost" : action == 8 ? "chain" : action == 9 ? "sbtweak" : "persist");
+    printf("[SMARTIO-PAGE] manual %s fired from SmartIO page\n", action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : action == 3 ? "cgpdf" : action == 4 ? "wasm" : action == 6 ? "runner" : action == 7 ? "syshost" : action == 8 ? "chain" : action == 9 ? "sbtweak" : action == 10 ? "gravity" : "persist");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int result = action == 0 ? research_smartio() : action == 1 ? smartio_trigger_standalone() : action == 2 ? dekker_stress_run() : action == 3 ? cgpdf_shading_probe_run() : action == 4 ? wasm_probe_run() : action == 6 ? runner_probe_run() : action == 7 ? syshost_probe_run() : action == 8 ? chain_build_run() : action == 9 ? sbtweak_probe_run() : persist_probe_run();
+        int result = action == 0 ? research_smartio() : action == 1 ? smartio_trigger_standalone() : action == 2 ? dekker_stress_run() : action == 3 ? cgpdf_shading_probe_run() : action == 4 ? wasm_probe_run() : action == 6 ? runner_probe_run() : action == 7 ? syshost_probe_run() : action == 8 ? chain_build_run() : action == 9 ? sbtweak_probe_run() : action == 10 ? gravitylite_run() : persist_probe_run();
         dispatch_async(dispatch_get_main_queue(), ^{
             _running = NO;
             _runs++;
             _lastStatus = [NSString stringWithFormat:@"%@ done (run %ld, result=%d). See live.log for [%@] lines.",
-                                                   action == 0 ? @"Probe" : action == 1 ? @"Trigger" : action == 2 ? @"Dekker" : action == 3 ? @"CGPDF" : action == 4 ? @"WASM" : action == 6 ? @"RUNNER" : action == 7 ? @"SYSHOST" : action == 8 ? @"CHAIN" : action == 9 ? @"SBTWEAK" : @"PERSIST",
+                                                   action == 0 ? @"Probe" : action == 1 ? @"Trigger" : action == 2 ? @"Dekker" : action == 3 ? @"CGPDF" : action == 4 ? @"WASM" : action == 6 ? @"RUNNER" : action == 7 ? @"SYSHOST" : action == 8 ? @"CHAIN" : action == 9 ? @"SBTWEAK" : action == 10 ? @"GRAVITY" : @"PERSIST",
                                                    (long)_runs, result,
                                                    action == 0 ? @"SMARTIO-PROBE" : action == 1 ? @"SMARTIO-TRIG" : action == 2 ? @"DEKKER" : @"SMARTIO-TRIG"];
             printf("[SMARTIO-PAGE] manual %s done result=%d (run %ld)\n",
-                   action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : action == 3 ? "cgpdf" : action == 4 ? "wasm" : action == 6 ? "runner" : action == 7 ? "syshost" : action == 8 ? "chain" : action == 9 ? "sbtweak" : "persist", result, (long)_runs);
+                   action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : action == 3 ? "cgpdf" : action == 4 ? "wasm" : action == 6 ? "runner" : action == 7 ? "syshost" : action == 8 ? "chain" : action == 9 ? "sbtweak" : action == 10 ? "gravity" : "persist", result, (long)_runs);
             [self.tableView reloadData];
         });
     });
@@ -149,6 +154,7 @@
     else if (indexPath.row == 7) [self runAction:7];
     else if (indexPath.row == 8) [self runAction:8];
     else if (indexPath.row == 9) [self runAction:9];
+    else if (indexPath.row == 10) [self runAction:10];
 }
 
 @end
