@@ -1016,16 +1016,7 @@ int sbtweak_probe_run(void) {
 #include "../tweaks/gravitylite.h"
 #include "../TaskRop/RemoteCall.h"
 
-int gravitylite_run(void) {
-    int mask = 0;
-    trig_log("gravity: begin wasm bytes=%u (Gravity Lite physics core)", (unsigned)sizeof(kGravityLiteWasm));
-    int sbpid = sbtweak_find_sb();
-    if (sbpid > 0) {
-        mask |= 2;
-        trig_log("gravity: [SB] SpringBoard pid=%d - delivery evaluated after GL-OK (session-gated apply)", sbpid);
-    } else {
-        trig_log("gravity: [SB] SpringBoard not located (delivery stage pending)");
-    }
+int gravitylite_wasm_verify(void) {
     void *handle = dlopen("/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore", RTLD_NOW);
     void *scope = handle ? handle : RTLD_DEFAULT;
     wasm_ctx_create_fn ctxCreate = (wasm_ctx_create_fn)dlsym(scope, "JSGlobalContextCreate");
@@ -1037,7 +1028,7 @@ int gravitylite_run(void) {
     wasm_release_ref_fn ctxRelease = (wasm_release_ref_fn)dlsym(scope, "JSGlobalContextRelease");
     if (!ctxCreate || !strCreate || !evalFn || !toStr || !getUtf8 || !strRelease || !ctxRelease) {
         trig_log("gravity: JSC dlsym incomplete - module not instantiated");
-        return mask;
+        return 0;
     }
     NSMutableString *byteList = [NSMutableString stringWithCapacity:4096];
     for (size_t i = 0; i < sizeof(kGravityLiteWasm); i++) {
@@ -1052,7 +1043,7 @@ int gravitylite_run(void) {
         "for(var k=0;k<e.gl_count();k++){s+=' p'+k+'='+e.gl_pos(k).toFixed(1)+'/'+e.gl_vel(k).toFixed(1);}"
         "return s;}catch(err){return 'GL-ERR '+err;}})()", byteList];
     wasm_ref_t ctx = ctxCreate(NULL, NULL);
-    if (!ctx) { trig_log("gravity: JSGlobalContextCreate failed"); return mask; }
+    if (!ctx) { trig_log("gravity: JSGlobalContextCreate failed"); return 0; }
     wasm_ref_t jsStr = strCreate([script UTF8String]);
     wasm_ref_t exc = NULL;
     wasm_ref_t val = evalFn(ctx, jsStr, NULL, NULL, 1, &exc);
@@ -1062,18 +1053,31 @@ int gravitylite_run(void) {
         wasm_ref_to_cstr(ctxCreate, toStr, getUtf8, strRelease, ctx, exc, buf, sizeof(buf));
         trig_log("gravity: JS exception: %s", buf);
         ctxRelease(ctx);
-        return mask;
+        return 0;
     }
     if (!val) {
         trig_log("gravity: evaluate returned NULL without exception");
         ctxRelease(ctx);
-        return mask;
+        return 0;
     }
     wasm_ref_to_cstr(ctxCreate, toStr, getUtf8, strRelease, ctx, val, buf, sizeof(buf));
     trig_log("gravity: result=%s", buf);
     ctxRelease(ctx);
-    if (strncmp(buf, "GL-OK", 5) == 0) mask |= 1;
-    if (mask & 1) {
+    return strncmp(buf, "GL-OK", 5) == 0 ? 1 : 0;
+}
+
+int gravitylite_run(void) {
+    int mask = 0;
+    trig_log("gravity: begin wasm bytes=%u (Gravity Lite physics core)", (unsigned)sizeof(kGravityLiteWasm));
+    int sbpid = sbtweak_find_sb();
+    if (sbpid > 0) {
+        mask |= 2;
+        trig_log("gravity: [SB] SpringBoard pid=%d - delivery evaluated after GL-OK (session-gated apply)", sbpid);
+    } else {
+        trig_log("gravity: [SB] SpringBoard not located (delivery stage pending)");
+    }
+    if (gravitylite_wasm_verify()) {
+        mask |= 1;
         // G2/G3 session-gated apply: execution enters SpringBoard only
         // through a live RemoteCall session (terminus kRW + duo session).
         if (remote_call_duo_session_active()) {

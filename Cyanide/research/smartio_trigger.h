@@ -27,6 +27,7 @@ int syshost_probe_run(void);  // system-surfaces + signed-host census (SB auto-l
 int chain_build_run(void);  // clean full-sequence build (S0 voip eligibility -> S3 wasm hosting -> S4 stores; mask bit0/1/2)
 int sbtweak_probe_run(void);  // SB-tweak target stage (T0 SB pid -> T2 wasm ready -> T3 fault guard; mask bit0/1/2)
 int gravitylite_run(void);  // Wasm Gravity Lite payload host check + session-gated SB apply (mask bit0 GL-OK bit1 SB located bit2 SB applied)
+int gravitylite_wasm_verify(void);  // 1 iff WebAssembly Gravity Lite core instantiates + 360 ticks clean (GL-OK); formal-tweak apply gate
 #ifdef __cplusplus
 }
 #endif

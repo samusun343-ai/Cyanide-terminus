@@ -5062,6 +5062,12 @@ static GravityLiteConfig settings_gravitylite_config_from_defaults(NSUserDefault
 static bool settings_apply_gravitylite_from_defaults_locked(NSUserDefaults *d)
 {
     if (![d boolForKey:kSettingsGravityLiteEnabled]) return false;
+    // Formal-tweak gate: the WebAssembly Gravity Lite core must
+    // instantiate and tick clean (GL-OK) before SpringBoard delivery.
+    if (!gravitylite_wasm_verify()) {
+        log_user("[Gravity Lite] WebAssembly core verification failed — tweak not applied.\n");
+        return false;
+    }
     return gravitylite_apply_in_session(settings_gravitylite_config_from_defaults(d));
 }
 
@@ -5112,6 +5118,10 @@ static bool settings_arm_gravitylite_for_background_start_locked(NSUserDefaults 
                                                                  const char *reason)
 {
     if (![d boolForKey:kSettingsGravityLiteEnabled]) return false;
+    if (!gravitylite_wasm_verify()) {
+        log_user("[Gravity Lite] WebAssembly core verification failed — background start not armed.\n");
+        return false;
+    }
     bool stopped = gravitylite_stop_in_session();
     __sync_lock_test_and_set(&g_gravitylite_background_armed, 1);
     settings_mark_tweak_applied(kSettingsGravityLiteEnabled, YES);
