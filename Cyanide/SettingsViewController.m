@@ -20,6 +20,7 @@
 #import "AppDelegate.h"   // round 31: cyanide_launch_trace
 #import "research/smartio_research.h"
 #import "research/smartio_trigger.h"
+#import "research/SmartIOTriggerViewController.h"
 #import "VPhoneDebug.h"
 #import "kexploit/kexploit_opa334.h"
 #import "kexploit/offsets.h"
@@ -16006,6 +16007,7 @@ UIViewController *settings_make_daemons_viewer(void)
         @{ @"title": @"SpringBoard Tools", @"icon": @"dock.rectangle",       @"color": [UIColor systemTealColor],   @"section": @(-1), @"custom": @"lara", @"lara": @(LaraToolSpringBoard) },
         @{ @"title": @"Font Overwrite",   @"icon": @"textformat",            @"color": [UIColor systemPurpleColor], @"section": @(-1), @"custom": @"lara", @"lara": @(LaraToolFonts) },
         @{ @"title": @"MobileGestalt",    @"icon": @"cpu.fill",              @"color": [UIColor systemRedColor],    @"section": @(-1), @"custom": @"lara", @"lara": @(-1), @"mg": @YES },
+        @{ @"title": @"SmartIO Trigger",  @"icon": @"bolt.fill",             @"color": [UIColor systemYellowColor], @"section": @(-1), @"custom": @"lara", @"lara": @(-1), @"smartio": @YES },
         @{ @"title": @"Tendies Wallpapers", @"icon": @"photo.on.rectangle.angled", @"color": [UIColor systemCyanColor], @"section": @(-1), @"custom": @"lara", @"lara": @(-1), @"tendies": @YES },
     ];
 }
@@ -20343,6 +20345,10 @@ void cyanide_present_contact(UIViewController *host)
             case RootSectionWarning:
                 return;
             case RootSectionLara: {
+                if ([self.laraRows[indexPath.row][@"smartio"] boolValue]) {
+                    [self.navigationController pushViewController:[SmartIOTriggerViewController new] animated:YES];
+                    return;
+                }
                 if ([self.laraRows[indexPath.row][@"mg"] boolValue]) {
                     [self.navigationController pushViewController:[MobileGestaltViewController new] animated:YES];
                     return;
