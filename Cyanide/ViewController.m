@@ -251,13 +251,13 @@ int escape_sbx_demo3(void) {
 //    kexploit_opa334();
 //    escape_sbx_demo2();
 //    return;
+    research_smartio(); // pre-exploit: read-only, must log even if the chain panics later
     kexploit_opa334();
 //    escape_sbx_demo3();
 //    research_sandbox(proc_find_by_name("calaccessd"));
     borrow_sandbox_ext("sysdiagnosed");
 //    escape_sbx_demo2();
     research_sandbox(proc_self());
-    research_smartio();
     
 //    research_amfi(proc_self());
 //    research_amfi(proc_find_by_name("misd"));
