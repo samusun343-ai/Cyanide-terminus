@@ -28,6 +28,15 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks | sed -n '1,40p'
 
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Developer/Xcode/DerivedData
+            build
+          key: ${{ runner.os }}-xcode-${{ hashFiles('**/*.xcodeproj/**', 'build.sh', 'scripts/build.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-xcode-
+
       - name: Build unsigned ipa
         run: |
           set -e
