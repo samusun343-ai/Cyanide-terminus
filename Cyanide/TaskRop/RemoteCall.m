@@ -5455,6 +5455,16 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
         return -1;
     }
 
+    // One-shot diagnostics for deterministic tro-tag learning. Run
+    // them HERE, before dummy-kobject resolution: that stage can
+    // fail soft (return -1) before rc_learn_tro_tag is reached, and
+    // the zone/slot dumps must still be collected on such a run.
+    // Both probes are internally one-shot and read only static
+    // kernel data (zones[] RO-seeded; SPTM slots) -- no heap-page
+    // or candidate-PA reads.
+    krw_zone_probe();
+    krw_tag_probe(0);
+
     // Round 24 (142628): never START a hijack while the lifecycle gate is
     // closed. Arming and every sign are refused deterministically while
     // backgrounded/terminating, so an init started in that state can only
