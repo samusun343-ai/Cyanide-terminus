@@ -419,6 +419,11 @@ static uint64_t gl_snapshot_for_view(uint64_t view,
     if (!r_is_objc_ptr(snapshot)) {
         snapshot = gl_safe_msg(view, "snapshotViewAfterScreenUpdates:", afterUpdates ? 1 : 0, 0, 0, 0);
     }
+    if (!r_is_objc_ptr(snapshot)) {
+        // iOS 27 can refuse a non-updating snapshot for a freshly laid out
+        // icon; retry once with afterScreenUpdates:YES (upstream Lara CHGravityLite).
+        snapshot = gl_safe_msg(view, "snapshotViewAfterScreenUpdates:", 1, 0, 0, 0);
+    }
     if (!r_is_objc_ptr(snapshot)) return 0;
     gl_set_rect(snapshot, "setFrame:", frame);
     return snapshot;
