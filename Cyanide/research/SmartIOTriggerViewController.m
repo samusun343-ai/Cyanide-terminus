@@ -43,7 +43,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
 {
-    return 7;
+    return 8;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
@@ -83,6 +83,11 @@
         cell.detailTextLabel.text = @"Writable-location map (sentinel write+unlink) + LaunchDaemons list";
         cell.accessoryType = _running ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
         cell.selectionStyle = _running ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
+    } else if (indexPath.row == 6) {
+        cell.textLabel.text = _running ? @"Runner probe running…" : @"Runner trigger-store probe";
+        cell.detailTextLabel.text = @"E5 census: Shortcuts/MDM/persona-prefs stores (read-only + sentinel)";
+        cell.accessoryType = _running ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = _running ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
     } else {
         cell.textLabel.text = _lastStatus;
         cell.textLabel.numberOfLines = 0;
@@ -97,20 +102,20 @@
 {
     if (_running) return;
     _running = YES;
-    _lastStatus = action == 0 ? @"Probe running…" : action == 1 ? @"Trigger running…" : action == 2 ? @"Dekker stress running…" : action == 3 ? @"CG PDF probe running…" : action == 4 ? @"Wasm probe running…" : @"Persist probe running…";
+    _lastStatus = action == 0 ? @"Probe running…" : action == 1 ? @"Trigger running…" : action == 2 ? @"Dekker stress running…" : action == 3 ? @"CG PDF probe running…" : action == 4 ? @"Wasm probe running…" : action == 6 ? @"Runner probe running…" : @"Persist probe running…";
     [self.tableView reloadData];
-    printf("[SMARTIO-PAGE] manual %s fired from SmartIO page\n", action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : action == 3 ? "cgpdf" : action == 4 ? "wasm" : "persist");
+    printf("[SMARTIO-PAGE] manual %s fired from SmartIO page\n", action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : action == 3 ? "cgpdf" : action == 4 ? "wasm" : action == 6 ? "runner" : "persist");
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int result = action == 0 ? research_smartio() : action == 1 ? smartio_trigger_standalone() : action == 2 ? dekker_stress_run() : action == 3 ? cgpdf_shading_probe_run() : action == 4 ? wasm_probe_run() : persist_probe_run();
+        int result = action == 0 ? research_smartio() : action == 1 ? smartio_trigger_standalone() : action == 2 ? dekker_stress_run() : action == 3 ? cgpdf_shading_probe_run() : action == 4 ? wasm_probe_run() : action == 6 ? runner_probe_run() : persist_probe_run();
         dispatch_async(dispatch_get_main_queue(), ^{
             _running = NO;
             _runs++;
             _lastStatus = [NSString stringWithFormat:@"%@ done (run %ld, result=%d). See live.log for [%@] lines.",
-                                                   action == 0 ? @"Probe" : action == 1 ? @"Trigger" : action == 2 ? @"Dekker" : action == 3 ? @"CGPDF" : action == 4 ? @"WASM" : @"PERSIST",
+                                                   action == 0 ? @"Probe" : action == 1 ? @"Trigger" : action == 2 ? @"Dekker" : action == 3 ? @"CGPDF" : action == 4 ? @"WASM" : action == 6 ? @"RUNNER" : @"PERSIST",
                                                    (long)_runs, result,
                                                    action == 0 ? @"SMARTIO-PROBE" : action == 1 ? @"SMARTIO-TRIG" : action == 2 ? @"DEKKER" : @"SMARTIO-TRIG"];
             printf("[SMARTIO-PAGE] manual %s done result=%d (run %ld)\n",
-                   action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : action == 3 ? "cgpdf" : action == 4 ? "wasm" : "persist", result, (long)_runs);
+                   action == 0 ? "probe" : action == 1 ? "trigger" : action == 2 ? "dekker" : action == 3 ? "cgpdf" : action == 4 ? "wasm" : action == 6 ? "runner" : "persist", result, (long)_runs);
             [self.tableView reloadData];
         });
     });
@@ -125,6 +130,7 @@
     else if (indexPath.row == 3) [self runAction:3];
     else if (indexPath.row == 4) [self runAction:4];
     else if (indexPath.row == 5) [self runAction:5];
+    else if (indexPath.row == 6) [self runAction:6];
 }
 
 @end
