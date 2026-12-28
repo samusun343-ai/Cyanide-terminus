@@ -105,7 +105,7 @@
         cell.selectionStyle = _running ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
     } else if (indexPath.row == 10) {
         cell.textLabel.text = _running ? @"Gravity Lite running…" : @"Gravity Lite (Wasm) probe";
-        cell.detailTextLabel.text = @"WebAssembly Gravity Lite core: instantiate + 360 ticks; SB delivery staged (not fired)";
+        cell.detailTextLabel.text = @"WebAssembly Gravity Lite core: instantiate + 360 ticks; session-gated SB apply after GL-OK";
         cell.accessoryType = _running ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
         cell.selectionStyle = _running ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
     } else {

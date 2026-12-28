@@ -1005,11 +1005,16 @@ int sbtweak_probe_run(void) {
 // tweaks/gravitylite.h GravityLiteConfig (magnitude/bounce/friction/
 // resistance, plus floorY/restEps) for 8 falling items. SB side: the
 // existing tweaks/gravitylite.m RemoteCall session applies icon physics
-// inside SpringBoard; this Wasm payload is staged for delivery through
-// the signed-JavaScriptCore path (sbtweak stage) — the probe fires NO
-// injection. Returns mask bit0=module GL-OK, bit1=SpringBoard located.
+// inside SpringBoard; execution path (v2): after GL-OK, if remote_call_duo_session_active(),
+// gravitylite_apply_in_session() applies Gravity Lite inside the live
+// SpringBoard RemoteCall session (native defaults for magnitude/
+// explosionForce, Wasm cfg defaults for bounce/friction/resistance).
+// Without a session the probe refuses and leaves SpringBoard untouched.
+// Returns mask bit0=GL-OK, bit1=SB located, bit2=SB applied.
 // ---------------------------------------------------------------------------
 #include "gravity_lite_wasm.h"
+#include "../tweaks/gravitylite.h"
+#include "../TaskRop/RemoteCall.h"
 
 int gravitylite_run(void) {
     int mask = 0;
@@ -1017,7 +1022,7 @@ int gravitylite_run(void) {
     int sbpid = sbtweak_find_sb();
     if (sbpid > 0) {
         mask |= 2;
-        trig_log("gravity: [SB] SpringBoard pid=%d - payload staged for RemoteCall/dlsym-JSC delivery (NOT fired)", sbpid);
+        trig_log("gravity: [SB] SpringBoard pid=%d - delivery evaluated after GL-OK (session-gated apply)", sbpid);
     } else {
         trig_log("gravity: [SB] SpringBoard not located (delivery stage pending)");
     }
@@ -1068,6 +1073,28 @@ int gravitylite_run(void) {
     trig_log("gravity: result=%s", buf);
     ctxRelease(ctx);
     if (strncmp(buf, "GL-OK", 5) == 0) mask |= 1;
-    trig_log("gravity: done mask=%d (bit0=GL-OK bit1=SB-located; SB delivery staged, not fired)", mask);
+    if (mask & 1) {
+        // G2/G3 session-gated apply: execution enters SpringBoard only
+        // through a live RemoteCall session (terminus kRW + duo session).
+        if (remote_call_duo_session_active()) {
+            GravityLiteConfig cfg;
+            memset(&cfg, 0, sizeof(cfg));
+            cfg.includeDock = true;
+            cfg.allowsRotation = true;
+            cfg.magnitude = 100.0 / 45.0;   // SettingsVC default (magnitudePct 100 / 45)
+            cfg.bounce = 0.55;              // Wasm cfg[1] default
+            cfg.friction = 0.9;             // Wasm cfg[2] default
+            cfg.resistance = 0.05;          // Wasm cfg[3] default
+            cfg.angularResistance = 0.0;
+            cfg.explosionForce = 7.0;       // SettingsVC default
+            bool ok = gravitylite_apply_in_session(cfg);
+            trig_log("gravity: [SB-apply] session active -> gravitylite_apply_in_session %s (mag=%.2f bounce=%.2f fric=%.2f resist=%.2f)",
+                     ok ? "APPLIED into SpringBoard" : "returned false", cfg.magnitude, cfg.bounce, cfg.friction, cfg.resistance);
+            if (ok) mask |= 4;
+        } else {
+            trig_log("gravity: [SB-apply] REFUSED - RemoteCall session not alive (run terminus exploit first); Wasm verified, SpringBoard untouched");
+        }
+    }
+    trig_log("gravity: done mask=%d (bit0=GL-OK bit1=SB-located bit2=SB-applied)", mask);
     return mask;
 }
