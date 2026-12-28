@@ -9,6 +9,7 @@
 //
 
 #import "smartio_research.h"
+#import "../LogTextView.h"   // printf macro -> live.log mirror (stderr/stdout alone never reach exported logs)
 
 #import <dlfcn.h>
 #import <string.h>

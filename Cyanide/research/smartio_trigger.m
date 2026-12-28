@@ -14,6 +14,7 @@
 //
 
 #import "smartio_trigger.h"
+#import "../LogTextView.h"   // printf macro -> live.log mirror
 
 #import <dlfcn.h>
 #import <string.h>
@@ -36,13 +37,14 @@ typedef unsigned int (*sio2_mach_task_self_fn)(void);
 
 static void trig_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void trig_log(const char *fmt, ...) {
+    char buf[1024];
     va_list ap;
     va_start(ap, fmt);
-    fprintf(stderr, "[SMARTIO-TRIG] ");
-    vfprintf(stderr, fmt, ap);
-    fprintf(stderr, "\n");
+    vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
+    fprintf(stderr, "[SMARTIO-TRIG] %s\n", buf);
     fflush(stderr);
+    printf("[SMARTIO-TRIG] %s\n", buf);  // LogTextView.h macro: mirrors to live.log/chain log
 }
 
 int smartio_trigger_standalone(void) {
