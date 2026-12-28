@@ -4752,6 +4752,7 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
            tally[1], tally[2], tally[5], tally[7], tally[9], tally[0xe]);
     fflush(stdout);
     krw_tag_probe(pa, best);  // one-shot: identify tag table slot for deterministic learning
+    krw_zone_probe();         // one-shot: dump zone structs to identify the tag field
     if (best >= 0 && bestN >= 1) {
         krw_tro_tag_learned = (uint32_t)best;
         return krw_tro_tag_learned;
