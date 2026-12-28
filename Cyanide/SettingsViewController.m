@@ -18,6 +18,7 @@
 #import <sys/stat.h>
 #import <sys/xattr.h>
 #import "AppDelegate.h"   // round 31: cyanide_launch_trace
+#import "research/smartio_research.h"
 #import "VPhoneDebug.h"
 #import "kexploit/kexploit_opa334.h"
 #import "kexploit/offsets.h"
