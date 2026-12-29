@@ -640,13 +640,23 @@ static uint64_t gl_current_root_list_view(uint64_t ctrl, uint64_t mgr)
     // -rootFolderController (SpringBoardHome 24A446 headers). The old
     // candidate list never asked the manager for currentRootIconList,
     // the one selector that actually exists there.
-    if (gl_safe_msg(mgr, "hasOpenFolder", 0, 0, 0, 0) & 0xff) {
-        list = gl_safe_msg(mgr, "currentFolderIconList", 0, 0, 0, 0);
-    }
-    if (!r_is_objc_ptr(list) &&
+    if ((gl_safe_msg(mgr, "hasOpenFolder", 0, 0, 0, 0) & 0xff) ||
         (gl_safe_msg(ctrl, "hasOpenFolder", 0, 0, 0, 0) & 0xff)) {
-        list = gl_safe_msg(ctrl, "currentFolderIconList", 0, 0, 0, 0);
+        list = gl_safe_msg(mgr, "currentFolderIconList", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(list)) list = gl_safe_msg(ctrl, "currentFolderIconList", 0, 0, 0, 0);
         if (!r_is_objc_ptr(list)) list = gl_safe_msg(ctrl, "currentFolderIconListView", 0, 0, 0, 0);
+        // iOS 27 successor: the open folder's list is reached through
+        // -_currentFolderController (SBHIconManager/SBIconController)
+        // -> SBFolderController.currentIconListView (both declared in
+        // the 24A446 headers). Without this, applying Gravity with a
+        // folder open fell through to the root list behind it.
+        if (!r_is_objc_ptr(list)) {
+            uint64_t folderFC = gl_safe_msg(mgr, "_currentFolderController", 0, 0, 0, 0);
+            if (!r_is_objc_ptr(folderFC)) {
+                folderFC = gl_safe_msg(ctrl, "_currentFolderController", 0, 0, 0, 0);
+            }
+            list = gl_safe_msg(folderFC, "currentIconListView", 0, 0, 0, 0);
+        }
     }
 
     uint64_t rootFC = gl_root_folder_controller(ctrl, mgr);
