@@ -271,6 +271,10 @@ static dispatch_source_t g_sigterm_source;
     // its own card -- the card is gone either way. First, so it lands even if
     // the cleanup below hangs.
     scene_forget_switcher_card(nil, "app terminated");
+    // Safe-mode bookkeeping: a clean termination clears the flag that
+    // settings_register_defaults checks after a reboot/panic.
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"CyanideLastShutdownClean"];
+    [NSUserDefaults.standardUserDefaults synchronize];
     settings_best_effort_termination_cleanup("applicationWillTerminate");
     // Round 31: if this line is missing from the log while the entry line is
     // present, the cleanup hung AFTER its own last log line — the wedge that

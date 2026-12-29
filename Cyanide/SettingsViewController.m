@@ -866,6 +866,24 @@ static BOOL settings_gravity_motion_can_remote_call(uint64_t generation,
            !settings_cleanup_in_progress();
 }
 
+// Tilt feed budget: at most ~12 updates/s, and only when the gravity vector
+// actually moved. Each update is a RemoteCall round trip into SpringBoard;
+// sending 20/s unconditionally is needless session/carrier load.
+static BOOL settings_gravity_motion_should_send(double angle, double magnitude)
+{
+    static double lastAngle = 1e9, lastMagnitude = -1, lastSent = 0;
+    double now = NSDate.date.timeIntervalSince1970;
+    double dAngle = fabs(angle - lastAngle);
+    if (dAngle > M_PI) dAngle = 2 * M_PI - dAngle;
+    BOOL moved = dAngle > 0.02 || fabs(magnitude - lastMagnitude) > magnitude * 0.05;
+    if (!moved && now - lastSent < 0.5) return NO;
+    if (now - lastSent < 0.08) return NO;
+    lastAngle = angle;
+    lastMagnitude = magnitude;
+    lastSent = now;
+    return YES;
+}
+
 static void settings_start_gravity_motion(double magnitude, double explosionForce)
 {
     (void)explosionForce;
@@ -882,7 +900,7 @@ static void settings_start_gravity_motion(double magnitude, double explosionForc
     q.maxConcurrentOperationCount = 1;
 
     if (mm.deviceMotionAvailable) {
-        mm.deviceMotionUpdateInterval = 0.05;
+        mm.deviceMotionUpdateInterval = 0.08;
         [mm startDeviceMotionUpdatesToQueue:q withHandler:^(CMDeviceMotion *motion, NSError *err) {
             if (!motion || err || !settings_gravity_motion_can_remote_call(generation, mm)) return;
             // gravity.x/y are already isolated from user movement.
@@ -892,13 +910,14 @@ static void settings_start_gravity_motion(double magnitude, double explosionForc
                                                      ? 0.65
                                                      : (0.90 + fmin(tilt, 1.0) * 0.60));
 
+            if (!settings_gravity_motion_should_send(angle, effectiveMagnitude)) return;
             @synchronized (settings_rc_lock()) {
                 if (!settings_gravity_motion_can_remote_call(generation, mm)) return;
                 gravitylite_update_gravity_angle_in_session(angle, effectiveMagnitude);
             }
         }];
     } else {
-        mm.accelerometerUpdateInterval = 0.05;
+        mm.accelerometerUpdateInterval = 0.08;
         [mm startAccelerometerUpdatesToQueue:q withHandler:^(CMAccelerometerData *data, NSError *err) {
             if (!data || err || !settings_gravity_motion_can_remote_call(generation, mm)) return;
             double tilt = hypot(data.acceleration.x, data.acceleration.y);
@@ -906,6 +925,7 @@ static void settings_start_gravity_motion(double magnitude, double explosionForc
             double effectiveMagnitude = magnitude * ((tilt < 0.14)
                                                      ? 0.65
                                                      : (0.90 + fmin(tilt, 1.2) * 0.50));
+            if (!settings_gravity_motion_should_send(angle, effectiveMagnitude)) return;
             @synchronized (settings_rc_lock()) {
                 if (!settings_gravity_motion_can_remote_call(generation, mm)) return;
                 gravitylite_update_gravity_angle_in_session(angle, effectiveMagnitude);
@@ -1726,6 +1746,94 @@ static NSMutableSet<NSString *> *settings_reapply_requested_set(void)
     return set;
 }
 
+// ---------------------------------------------------------------------------
+// Stability guardrails (panic/heaviness follow-up, 2026-12-29):
+//  - Circuit breaker: a tweak whose apply keeps failing while enabled is
+//    retried with exponential backoff and then stopped for a while, instead
+//    of hammering SpringBoard/session open-close in a tight loop (the
+//    22:13 Gravity retry storm shape). Success or toggling off resets it.
+//  - Safe mode: if the previous launch ended without a clean shutdown and
+//    the boot changed (panic/reboot), automatic live re-apply is held for
+//    this launch. Manual Apply Tweaks still works.
+// ---------------------------------------------------------------------------
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *settings_breaker_table(void)
+{
+    static NSMutableDictionary *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ table = [NSMutableDictionary dictionary]; });
+    return table;
+}
+
+static BOOL settings_breaker_allows(NSString *key)
+{
+    if (!key) return YES;
+    NSMutableDictionary *table = settings_breaker_table();
+    @synchronized (table) {
+        NSMutableDictionary *entry = table[key];
+        if (!entry) return YES;
+        NSInteger failures = [entry[@"failures"] integerValue];
+        if (failures < 3) return YES;
+        NSTimeInterval since = NSDate.date.timeIntervalSince1970 -
+                               [entry[@"lastAttempt"] doubleValue];
+        NSTimeInterval backoff = MIN(120.0, 5.0 * (1 << MIN(failures - 3, 5)));
+        if (failures >= 8) backoff = 600.0;
+        if (since < backoff) {
+            printf("[SETTINGS] circuit breaker: %s held (failures=%ld, retry in %.0fs)\n",
+                   key.UTF8String, (long)failures, backoff - since);
+            return NO;
+        }
+        return YES;
+    }
+}
+
+static void settings_breaker_note_attempt(NSString *key)
+{
+    if (!key) return;
+    NSMutableDictionary *table = settings_breaker_table();
+    @synchronized (table) {
+        NSMutableDictionary *entry = table[key];
+        if (!entry) {
+            entry = [NSMutableDictionary dictionary];
+            table[key] = entry;
+        }
+        entry[@"lastAttempt"] = @(NSDate.date.timeIntervalSince1970);
+    }
+}
+
+static void settings_breaker_note_result(NSString *key, BOOL applied)
+{
+    if (!key) return;
+    NSMutableDictionary *table = settings_breaker_table();
+    @synchronized (table) {
+        if (applied) {
+            [table removeObjectForKey:key];
+            return;
+        }
+        // Only count failures while the tweak is still enabled; a toggle-off
+        // marking not-applied is not a failure.
+        if (![NSUserDefaults.standardUserDefaults boolForKey:key]) {
+            [table removeObjectForKey:key];
+            return;
+        }
+        NSMutableDictionary *entry = table[key];
+        if (!entry) {
+            entry = [NSMutableDictionary dictionary];
+            table[key] = entry;
+        }
+        entry[@"failures"] = @([entry[@"failures"] integerValue] + 1);
+        entry[@"lastAttempt"] = @(NSDate.date.timeIntervalSince1970);
+        printf("[SETTINGS] circuit breaker: %s failure count=%ld\n",
+               key.UTF8String, (long)[entry[@"failures"] integerValue]);
+    }
+}
+
+static volatile int g_settings_safe_mode = 0;
+
+static BOOL settings_safe_mode_active(void)
+{
+    return g_settings_safe_mode != 0;
+}
+
 static void settings_mark_tweak_applied(NSString *key, BOOL applied)
 {
     if (!key) return;
@@ -1737,6 +1845,7 @@ static void settings_mark_tweak_applied(NSString *key, BOOL applied)
     NSMutableSet *requested = settings_reapply_requested_set();
     @synchronized (requested) { [requested removeObject:key]; }
     settings_set_persisted_applied(key, applied);
+    settings_breaker_note_result(key, applied);
 }
 
 BOOL settings_tweak_is_applied(NSString *key)
@@ -9716,6 +9825,14 @@ static void settings_repo_sources_enabled_changed(BOOL enabled)
 
 static void settings_schedule_live_apply_for_key(NSString *key)
 {
+    if (settings_safe_mode_active()) {
+        printf("[SETTINGS] safe mode: automatic live apply held for %s "
+               "(previous launch ended uncleanly across a reboot; use Apply Tweaks manually)\n",
+               key.UTF8String);
+        return;
+    }
+    if (!settings_breaker_allows(key)) return;
+    settings_breaker_note_attempt(key);
     if (settings_cleanup_in_progress()) {
         printf("[SETTINGS] live apply skipped during cleanup for %s\n", key.UTF8String);
         return;
@@ -10307,6 +10424,26 @@ static NSString * const kSettingsVerboseLoggingEnabled = @"VerboseLoggingEnabled
 void settings_register_defaults(void)
 {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    {
+        // Safe-mode detection: previous launch did not shut down cleanly and
+        // the boot session changed since (panic/reboot while tweaks were up).
+        char buf[64] = {0};
+        size_t size = sizeof(buf);
+        NSString *boot = nil;
+        if (sysctlbyname("kern.bootsessionuuid", buf, &size, NULL, 0) == 0 && buf[0]) {
+            boot = [NSString stringWithUTF8String:buf];
+        }
+        NSString *lastBoot = [defaults stringForKey:@"CyanideLastBootSession"];
+        BOOL lastClean = [defaults boolForKey:@"CyanideLastShutdownClean"];
+        if (boot.length && lastBoot.length && ![boot isEqualToString:lastBoot] && !lastClean) {
+            g_settings_safe_mode = 1;
+            printf("[SETTINGS] safe mode ON: previous launch ended uncleanly across a reboot; "
+                   "automatic live re-apply held this launch\n");
+        }
+        if (boot.length) [defaults setObject:boot forKey:@"CyanideLastBootSession"];
+        [defaults setBool:NO forKey:@"CyanideLastShutdownClean"];
+        [defaults synchronize];
+    }
     [defaults registerDefaults:@{
         // pe_v1 (stored as 1) stays the default. pe_v2 looked better over 44
         // fresh chain runs on iPhone17,2 / iOS 18.5 22F76 — 12/21 acquired
