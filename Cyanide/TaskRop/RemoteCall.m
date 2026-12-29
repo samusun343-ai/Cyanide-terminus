@@ -4814,25 +4814,26 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
     krw_zone_probe();   // one-shot: captures tro/proc/thread zone params
     krw_tag_probe(0);   // one-shot: SPTM slots
 
-    char mega[1600];
-    int mo = snprintf(mega, sizeof(mega), "[RC] trotag canonTro=%#llx",
-                      (unsigned long long)canonTro);
     uint8_t probeTag = 0;
     bool irgOk = krw_irg_compute(0x12345000ULL, 0xaaabULL, &probeTag);
     bool physOk = krw_physmap_ensure();
-    mo += snprintf(mega + mo, sizeof(mega) - mo,
-                   " irg=%s%u physbase=%#llx zones tro=%u/%u/%u proc=%u/%u/%u thr=%u/%u/%u",
-                   irgOk ? "ok" : "FAIL", probeTag,
-                   (unsigned long long)krw_physmap_base(),
-                   krw_tro_zone_elemsize, krw_tro_zone_hdr, krw_tro_zone_epp,
-                   krw_proc_zone_elemsize, krw_proc_zone_hdr, krw_proc_zone_epp,
-                   krw_thread_zone_elemsize, krw_thread_zone_hdr,
-                   krw_thread_zone_epp);
     uint64_t troPA = 0;
     bool havePA = canonTro && physOk && rc_pa_for_canon(canonTro, &troPA);
-    mo += snprintf(mega + mo, sizeof(mega) - mo, " troPA=%#llx havePA=%d",
-                   (unsigned long long)troPA, (int)havePA);
-    int segA = mo;  // chunk A = header+irg+phys+zones+troPA
+    // Short single-purpose printf lines ONLY: compound diagnostics
+    // from this function were repeatedly lost by the device logger
+    // (single mega-line, then 3 %.*s chunks; the verdict printf
+    // right after survived every run). Plain short lines in the
+    // surviving style, each flushed.
+    printf("[RC] td0 canon=%#llx irg=%s%u phys=%#llx havePA=%d troPA=%#llx\n",
+           (unsigned long long)canonTro, irgOk ? "ok" : "FAIL", probeTag,
+           (unsigned long long)krw_physmap_base(), (int)havePA,
+           (unsigned long long)troPA);
+    fflush(stdout);
+    printf("[RC] td1 zones tro=%u/%u/%u proc=%u/%u/%u thr=%u/%u/%u\n",
+           krw_tro_zone_elemsize, krw_tro_zone_hdr, krw_tro_zone_epp,
+           krw_proc_zone_elemsize, krw_proc_zone_hdr, krw_proc_zone_epp,
+           krw_thread_zone_elemsize, krw_thread_zone_hdr, krw_thread_zone_epp);
+    fflush(stdout);
 
     struct IrgSample {
         const char *label; uint64_t raw; uint64_t elemCanon; uint64_t pa;
@@ -4887,12 +4888,11 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                      sp->elemCanon != 0);
         if (sp->plain && rc_pa_for_canon(sp->elemCanon, &sp->pa)) nPlain++;
         else sp->plain = 0;
-        mo += snprintf(mega + mo, sizeof(mega) - mo,
-                       " | %s raw=%#llx want=%u plain=%d pa=%#llx",
-                       sp->label, (unsigned long long)sp->raw, sp->want,
-                       sp->plain, (unsigned long long)sp->pa);
+        printf("[RC] td2 %s raw=%#llx want=%u plain=%d pa=%#llx\n",
+               sp->label, (unsigned long long)sp->raw, sp->want,
+               sp->plain, (unsigned long long)sp->pa);
+        fflush(stdout);
     }
-    int segB = mo;  // chunk B = samples+combos (appended above)
     int matchCnt[2][3] = {{0}};
     for (int form = 0; form < 2; form++)
         for (int rule = 0; rule < 3; rule++)
@@ -4905,11 +4905,11 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                     t == samples[i].want)
                     matchCnt[form][rule]++;
             }
-    mo += snprintf(mega + mo, sizeof(mega) - mo,
-                   " | plain=%d combos phys[%d %d %d] wide[%d %d %d]",
-                   nPlain,
-                   matchCnt[0][0], matchCnt[0][1], matchCnt[0][2],
-                   matchCnt[1][0], matchCnt[1][1], matchCnt[1][2]);
+    printf("[RC] td3 plain=%d combos phys[%d %d %d] wide[%d %d %d]\n",
+           nPlain,
+           matchCnt[0][0], matchCnt[0][1], matchCnt[0][2],
+           matchCnt[1][0], matchCnt[1][1], matchCnt[1][2]);
+    fflush(stdout);
     int bestForm = -1, bestRule = -1, nMatch = 0;
     for (int form = 0; form < 2; form++)
         for (int rule = 0; rule < 3; rule++)
@@ -4941,20 +4941,9 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
             heldMatch = (heldPred == heldWant);
         }
     }
-    mo += snprintf(mega + mo, sizeof(mega) - mo, " unanimous=%d", nMatch);
-    mo += snprintf(mega + mo, sizeof(mega) - mo,
-                   " heldRaw=%#llx heldWant=%u heldPred=%u held=%d/%d",
-                   (unsigned long long)heldRaw, heldWant, heldPred,
-                   heldMatch, heldAvail);
-    // Device logger drops whole lines past ~470 bytes (mega-line
-    // lost on three consecutive runs while a 470B zoneprobe line
-    // survived): emit in three short chunks, flushed individually
-    // so a later panic cannot take the earlier chunks with it.
-    printf("%.*s\n", segA, mega);
-    fflush(stdout);
-    printf("[RC] trotagB %.*s\n", segB - segA, mega + segA);
-    fflush(stdout);
-    printf("[RC] trotagC %.*s\n", mo - segB, mega + segB);
+    printf("[RC] td4 unan=%d heldRaw=%#llx heldWant=%u heldPred=%u held=%d/%d\n",
+           nMatch, (unsigned long long)heldRaw, heldWant, heldPred,
+           heldMatch, heldAvail);
     fflush(stdout);
 
     bool confirm = (nPlain >= 2) || (heldAvail && heldMatch);
