@@ -1,0 +1,6 @@
+== learn canon=fffffe14dbe67b60 irg=1/0 phys=fffffe0026000000 havePA=1 troPA=5ae9bb60
+zones tro=64/0/256 proc=112/32/146 thr=2016/256/8
+sample kp-global raw=0 want=0 plain=0 pa=0 elemCanon=0
+sample kp-leprev raw=0 want=0 plain=0 pa=0 elemCanon=0
+sample thr-queue raw=f5fffe2ea5a3a860 want=5 plain=1 pa=54bd2860 elemCanon=fffffe2ea5a3a860
+plain=1 combos phys 0 0 0 wide 0 0 0 unan=0 heldRaw=0 heldWant=0 heldPred=255 held=0/0
