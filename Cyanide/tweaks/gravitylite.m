@@ -775,6 +775,39 @@ static void gl_log_group_diag(const char *path, bool isDock,
            after.x - before.x, after.y - before.y);
 }
 
+// Custom collision boundary (reference-view coordinates) replacing the
+// reference bounds. The dock needs this: its list view is only ~84pt
+// tall, so reference-bounds collision pins dock icons inside the dock
+// strip where they can barely fall and pile up clipped -- the "dock
+// looks wrong" symptom. Expanding the boundary upward lets dock icons
+// bounce up into the home-screen area and settle back onto the dock
+// floor, like the original Gravity. Returns true if installed.
+static bool gl_add_custom_boundary(uint64_t collision, GL_CGRect boundaryRect)
+{
+    if (!gl_rect_valid(boundaryRect) ||
+        !r_responds_main(collision, "addBoundaryWithIdentifier:forPath:")) {
+        return false;
+    }
+    uint64_t pathCls = r_class("UIBezierPath");
+    uint64_t path = 0;
+    if (r_is_objc_ptr(pathCls) && r_responds_main(pathCls, "bezierPathWithRect:")) {
+        path = r_msg2_main_raw(pathCls, "bezierPathWithRect:",
+                               &boundaryRect, sizeof(boundaryRect),
+                               NULL, 0, NULL, 0, NULL, 0);
+    }
+    uint64_t ident = gl_key("cyanideGravityBoundary");
+    bool ok = false;
+    if (r_is_objc_ptr(path) && r_is_objc_ptr(ident)) {
+        r_msg2_main(collision, "addBoundaryWithIdentifier:forPath:",
+                    ident, path, 0, 0);
+        ok = true;
+        printf("[GRAVITY] custom collision boundary %.0f,%.0f %.0fx%.0f\n",
+               boundaryRect.x, boundaryRect.y, boundaryRect.w, boundaryRect.h);
+    }
+    if (ident) gl_release(ident);
+    return ok;
+}
+
 // Snapshot group build: the safe fallback when the live in-place path
 // (below) cannot be established. Still used on every iOS version.
 //
@@ -923,7 +956,13 @@ static bool gl_build_group_snapshot(uint64_t groups,
         gl_release(liveFrames);
         return false;
     }
-    gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", true);
+    GL_CGRect snapBoundary = isDock
+        ? (GL_CGRect){overlayBounds.x, overlayBounds.y - 720.0,
+                      overlayBounds.w, overlayBounds.h + 720.0}
+        : (GL_CGRect){0, 0, 0, 0};
+    if (isDock) gl_set_bool(overlay, "setClipsToBounds:", false);
+    gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:",
+                !gl_add_custom_boundary(collision, snapBoundary));
     if (r_responds_main(collision, "setCollisionMode:")) {
         r_msg2_main(collision, "setCollisionMode:", 3, 0, 0, 0);
     }
@@ -1055,8 +1094,10 @@ static bool gl_build_group_snapshot(uint64_t groups,
 // layout) and the caller falls back to the snapshot group. Stop does
 // the same restore, so Deactivate/Restore returns the exact layout
 // SpringBoard itself recomputes from its untouched model.
+// boundaryRect: see gl_add_custom_boundary (dock upward expansion).
 static bool gl_install_behaviors(uint64_t animator, uint64_t items,
                                  GravityLiteConfig config,
+                                 GL_CGRect boundaryRect,
                                  uint64_t *collisionOut,
                                  uint64_t *itemBehaviorOut,
                                  uint64_t *gravityOut)
@@ -1074,7 +1115,8 @@ static bool gl_install_behaviors(uint64_t animator, uint64_t items,
         if (gravity) gl_release(gravity);
         return false;
     }
-    gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:", true);
+    gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:",
+                !gl_add_custom_boundary(collision, boundaryRect));
     if (r_responds_main(collision, "setCollisionMode:")) {
         r_msg2_main(collision, "setCollisionMode:", 3, 0, 0, 0); // Everything
     }
@@ -1234,6 +1276,9 @@ static bool gl_build_group_live(uint64_t groups,
     uint64_t collision = 0, itemBehavior = 0, gravity = 0;
     if (!r_is_objc_ptr(animator) ||
         !gl_install_behaviors(animator, icons, config,
+                              isDock ? (GL_CGRect){listBounds.x, listBounds.y - 720.0,
+                                                   listBounds.w, listBounds.h + 720.0}
+                                     : (GL_CGRect){0, 0, 0, 0},
                               &collision, &itemBehavior, &gravity)) {
         printf("[GRAVITY] live physics install failed for %s; snapshot fallback.\n",
                isDock ? "dock" : "home screen");
@@ -1267,6 +1312,31 @@ static bool gl_build_group_live(uint64_t groups,
             (r_msg2_main(listView, "allowsReordering", 0, 0, 0, 0) & 0xff) ? 1.0 : 0.0;
         gl_set_bool(listView, "setAllowsReordering:", false);
     }
+    // Dock icons bouncing above the dock strip must not be clipped by
+    // the dock list view (or its container). Save and clear clipsToBounds
+    // on both; stop restores the exact originals.
+    uint64_t clipViews = 0, clipValues = 0;
+    if (isDock) {
+        clipViews = gl_new_remote("NSMutableArray");
+        clipValues = gl_new_remote("NSMutableArray");
+        uint64_t chain[2] = { listView,
+                              gl_safe_msg(listView, "superview", 0, 0, 0, 0) };
+        for (int ci = 0; ci < 2; ci++) {
+            uint64_t v = chain[ci];
+            if (!r_is_objc_ptr(v) || !r_responds_main(v, "clipsToBounds")) continue;
+            double was = (r_msg2_main(v, "clipsToBounds", 0, 0, 0, 0) & 0xff) ? 1.0 : 0.0;
+            uint64_t num = gl_number_with_double(was);
+            if (r_is_objc_ptr(clipViews) && r_is_objc_ptr(clipValues) &&
+                r_is_objc_ptr(num)) {
+                gl_array_add(clipViews, v);
+                gl_array_add(clipValues, num);
+                gl_set_bool(v, "setClipsToBounds:", false);
+                printf("[GRAVITY] dock clipsToBounds cleared on 0x%llx (was %.0f)\n",
+                       (unsigned long long)v, was);
+            }
+            if (num) gl_release(num);
+        }
+    }
     uint64_t mode = gl_number_with_double(1.0); // 1 = live in-place
     uint64_t reordering = gl_number_with_double(originalAllowsReordering);
     gl_dict_set(group, "animator", animator);
@@ -1279,10 +1349,14 @@ static bool gl_build_group_live(uint64_t groups,
     gl_dict_set(group, "listView", listView);
     if (mode) gl_dict_set(group, "mode", mode);
     if (reordering) gl_dict_set(group, "originalAllowsReordering", reordering);
+    if (r_is_objc_ptr(clipViews)) gl_dict_set(group, "clipViews", clipViews);
+    if (r_is_objc_ptr(clipValues)) gl_dict_set(group, "clipValues", clipValues);
     gl_array_add(groups, group);
     gl_release(group);
     if (mode) gl_release(mode);
     if (reordering) gl_release(reordering);
+    if (clipViews) gl_release(clipViews);
+    if (clipValues) gl_release(clipValues);
 
     int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
     if (n < 8) {
@@ -1403,6 +1477,19 @@ bool gravitylite_stop_in_session(void)
                 double stored = 1.0;
                 if (gl_get_double(reordering, "doubleValue", &stored)) {
                     gl_set_bool(listView, "setAllowsReordering:", stored > 0.5);
+                }
+            }
+            uint64_t clipViews = gl_dict_get(group, "clipViews");
+            uint64_t clipValues = gl_dict_get(group, "clipValues");
+            uint64_t cn = gl_array_count(clipViews);
+            if (cn > 8) cn = 8;
+            for (uint64_t j = 0; j < cn; j++) {
+                uint64_t v = gl_array_object(clipViews, j);
+                double stored = 0.0;
+                if (r_is_objc_ptr(v) &&
+                    gl_get_double(gl_array_object(clipValues, j),
+                                  "doubleValue", &stored)) {
+                    gl_set_bool(v, "setClipsToBounds:", stored > 0.5);
                 }
             }
         }
