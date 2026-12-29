@@ -29,11 +29,20 @@ typedef struct {
     char bundle[128];
 } ThemerIconBundleEntry;
 
-static const int    kThemerMaxCache    = 512;
-static const int    kThemerMaxIconBundleCache = 512;
+// Cache caps bound the app-side mirror only. There is deliberately no bulk
+// model-graft cap: on iOS 27 the apply is one-shot (no app-side repair loop
+// may be assumed), so every theme entry must be grafted + cache-seeded at
+// apply time or it would stay stock until its page happened to be visible
+// during a repair. Themes larger than kThemerMaxCache are reported loudly at
+// apply (entries vs cap) instead of silently leaving the tail unthemed.
+static const int    kThemerMaxCache    = 2048;
+static const int    kThemerMaxIconBundleCache = 2048;
 static const size_t kThemerMaxPngBytes = THEMER_MAX_ICON_BYTES;   // 256 KB hard cap per icon
-static const NSUInteger kThemerBulkModelGraftCap = 128;
 static const uint32_t kThemerApplySettleUS = 0;
+// SB-autonomous safety-net period (iOS 27+). The class-level graft is the
+// persistence mechanism; this timer only re-asserts reloadIconImage on
+// grafted icons and z-order on fallback overlays.
+static const double kThemerSBRepairInterval = 30.0;
 static const bool kThemerDetailedIconLogs = false;
 
 // Debug focus: when non-empty, only apply to this single bundle. Keeps the
@@ -51,6 +60,66 @@ static bool        gThemerModelProbeLogged = false;
 static bool        gThemerIconServicesProbeLogged = false;
 static int         gThemerHostIOSMajor = -1;
 static bool        gThemerVisiblePolicyLogged = false;
+
+// App-side mirror of the SB-autonomous repair registry. The authoritative
+// copy lives in SpringBoard (state dictionary associated with UIApplication,
+// see themer_install_sb_repair_in_session) so stop still works after the app
+// session detaches; this mirror is what install/stop in this session build
+// from. Reset at every apply commit and at stop/forget.
+enum {
+    kThemerRepairIconCap = 2048,
+    kThemerRepairViewCap = 512,
+};
+static uint64_t gThemerRepairIcons[kThemerRepairIconCap];
+static int      gThemerRepairIconCount = 0;
+static uint64_t gThemerRepairIconViews[kThemerRepairViewCap];
+static int      gThemerRepairIconViewCount = 0;
+static uint64_t gThemerRepairOverlays[kThemerRepairViewCap];
+static uint64_t gThemerRepairOverlayParents[kThemerRepairViewCap];
+static int      gThemerRepairOverlayCount = 0;
+// Overlays pinned by the current apply only: these are the SB repair
+// program's bringSubviewToFront: targets. The registry above accumulates
+// across applies so stop can clear overlays from earlier themes too, but
+// re-asserting an old theme's overlay z-order would be wrong.
+static uint64_t gThemerProgramOverlays[kThemerRepairViewCap];
+static uint64_t gThemerProgramOverlayParents[kThemerRepairViewCap];
+static int      gThemerProgramOverlayCount = 0;
+static uint64_t gThemerSharedIconImageCache = 0;
+// -1 = bundle not in the applied theme, 0 = neutralization failed (overlay
+// fallback in use), 1 = class-level neutralization installed. Reported in
+// the [THEMER] sb-autonomous log line; C1/C2 device checks read these.
+static int      gThemerClockNeutralized = -1;
+static int      gThemerCalendarNeutralized = -1;
+
+static void themer_track_unique(uint64_t *items, int *count, int cap,
+                                uint64_t item)
+{
+    if (!items || !count || *count >= cap || !r_is_objc_ptr(item)) return;
+    for (int i = 0; i < *count; i++) {
+        if (items[i] == item) return;
+    }
+    items[(*count)++] = item;
+}
+
+// Per-apply reset: program targets and neutralization flags only. The
+// icon/view/overlay registry accumulates across applies (bounded by its
+// caps) so stop can unthem grafts from earlier themes whose bundle lookup
+// misses; reloadIconImage on a since-unthemed icon in the program is a
+// harmless stock reload.
+static void themer_reset_repair_registry(void)
+{
+    gThemerProgramOverlayCount = 0;
+    gThemerClockNeutralized = -1;
+    gThemerCalendarNeutralized = -1;
+}
+
+static void themer_clear_repair_registry(void)
+{
+    themer_reset_repair_registry();
+    gThemerRepairIconCount = 0;
+    gThemerRepairIconViewCount = 0;
+    gThemerRepairOverlayCount = 0;
+}
 
 // -1 unprobed, 0 nothing works, 1/2/3/4 chosen rung.
 static int  gThemerRung              = -1;
@@ -346,16 +415,6 @@ static bool themer_add_method(uint64_t cls, const char *selName,
     return (ok & 0xff) != 0;
 }
 
-static bool themer_add_methods(uint64_t cls, const char **sels, int count,
-                               uint64_t imp, const char *types)
-{
-    if (!r_is_objc_ptr(cls) || !sels || count <= 0 || !imp || !types) return false;
-    bool ok = true;
-    for (int i = 0; i < count; i++) {
-        ok = themer_add_method(cls, sels[i], imp, types) && ok;
-    }
-    return ok;
-}
 
 static uint64_t themer_remote_symbol_addr(const char *name)
 {
@@ -366,6 +425,46 @@ static uint64_t themer_remote_symbol_addr(const char *name)
                                 (uint64_t)-2, remoteName, 0, 0, 0, 0, 0, 0);
     r_free(remoteName);
     return sym;
+}
+
+// IMP currently dispatching for selName on cls (own or inherited), or 0.
+static uint64_t themer_method_imp(uint64_t cls, const char *selName)
+{
+    if (!r_is_objc_ptr(cls) || !selName) return 0;
+    uint64_t sel = r_sel(selName);
+    if (!sel) return 0;
+    uint64_t method = r_dlsym_call(R_TIMEOUT, "class_getInstanceMethod",
+                                   cls, sel, 0, 0, 0, 0, 0, 0);
+    if (!method) return 0;
+    return r_dlsym_call(R_TIMEOUT, "method_getImplementation",
+                        method, 0, 0, 0, 0, 0, 0, 0);
+}
+
+// Add selName->imp to cls, or confirm a previous apply already added exactly
+// that IMP. class_addMethod refuses duplicates on the class itself, so on
+// re-apply the IMP comparison is the success test; an inherited stock IMP
+// never equals our donor IMP, so a failed add cannot pass as success.
+static bool themer_ensure_method(uint64_t cls, const char *selName,
+                                 uint64_t imp, const char *types)
+{
+    if (!r_is_objc_ptr(cls) || !selName || !imp || !types) return false;
+    if (themer_add_method(cls, selName, imp, types)) return true;
+    return themer_method_imp(cls, selName) == imp;
+}
+
+static bool themer_is_clock_bundle(const char *bundle)
+{
+    return bundle && strcmp(bundle, "com.apple.mobiletimer") == 0;
+}
+
+static bool themer_is_calendar_bundle(const char *bundle)
+{
+    return bundle && strcmp(bundle, "com.apple.mobilecal") == 0;
+}
+
+static bool themer_is_dynamic_bundle(const char *bundle)
+{
+    return themer_is_clock_bundle(bundle) || themer_is_calendar_bundle(bundle);
 }
 
 static bool themer_ensure_iconservices_loaded(void)
@@ -648,6 +747,75 @@ static int themer_seed_iconservices_cache(const char *bundle,
     return seeded;
 }
 
+// Best-effort inverse of themer_seed_iconservices_cache for stop. IconServices
+// is not in the extracted 27.0.1 headers, so no removal selector is confirmed:
+// only send a removal whose name unambiguously means it AND that the cache
+// object actually responds to. Returns 1 when a removal path was taken, 0
+// when none exists (seed may persist; stop logs the count, C5). Deliberately
+// never sends setImage:nil forDescriptor: — nil-image semantics are unknown
+// and could assert inside SpringBoard.
+static int themer_unseed_iconservices_cache(const char *bundle)
+{
+    if (!bundle || !bundle[0]) return 0;
+    if (!themer_ensure_iconservices_loaded()) return 0;
+
+    uint64_t bid = r_nsstr_retained(bundle);
+    uint64_t iconCls = themer_lookup_class("ISBundleIdentifierIcon");
+    uint64_t mgrCls = themer_lookup_class("ISIconManager");
+    if (!r_is_objc_ptr(bid) || !r_is_objc_ptr(iconCls) || !r_is_objc_ptr(mgrCls)) {
+        if (r_is_objc_ptr(bid)) r_msg2(bid, "release", 0, 0, 0, 0);
+        return 0;
+    }
+    uint64_t iconAlloc = r_msg2(iconCls, "alloc", 0, 0, 0, 0);
+    uint64_t icon = r_is_objc_ptr(iconAlloc)
+        ? r_msg2_main(iconAlloc, "initWithBundleIdentifier:", bid, 0, 0, 0)
+        : 0;
+    r_msg2(bid, "release", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(icon)) return 0;
+
+    uint64_t mgr = r_msg2(mgrCls, "sharedInstance", 0, 0, 0, 0);
+    uint64_t createdIcon = icon;
+    uint64_t registered = (r_is_objc_ptr(mgr) &&
+                           r_responds_main(mgr, "findOrRegisterIcon:"))
+        ? r_msg2_main(mgr, "findOrRegisterIcon:", icon, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(registered) && registered != icon) {
+        r_msg2(icon, "release", 0, 0, 0, 0);
+        icon = registered;
+    }
+
+    uint64_t imageCache = r_responds_main(icon, "imageCache")
+        ? r_msg2_main(icon, "imageCache", 0, 0, 0, 0) : 0;
+    int removed = 0;
+    if (r_is_objc_ptr(imageCache)) {
+        if (r_responds_main(imageCache, "removeAllImages")) {
+            r_msg2_main(imageCache, "removeAllImages", 0, 0, 0, 0);
+            removed = 1;
+        } else if (r_responds_main(imageCache, "removeImageForDescriptor:")) {
+            // Same descriptor matrix the seed wrote (sizes x appearances x
+            // variants), so every seeded slot is addressed.
+            double scale = themer_screen_scale();
+            double sizes[4] = { 60.0, 38.0, 40.0, 56.0 };
+            for (int s = 0; s < 4; s++) {
+                for (int appearance = 0; appearance <= 1; appearance++) {
+                    for (int variant = 0; variant < (s < 1 ? 2 : 1); variant++) {
+                        uint64_t desc = themer_make_is_descriptor(sizes[s], scale,
+                                                                  appearance,
+                                                                  (uint64_t)variant,
+                                                                  variant != 0);
+                        if (!r_is_objc_ptr(desc)) continue;
+                        r_msg2_main(imageCache, "removeImageForDescriptor:",
+                                    desc, 0, 0, 0);
+                        r_msg2(desc, "release", 0, 0, 0, 0);
+                        removed = 1;
+                    }
+                }
+            }
+        }
+    }
+    if (icon == createdIcon) r_msg2(icon, "release", 0, 0, 0, 0);
+    return removed;
+}
+
 // Ships PNG bytes into SB and returns a retained SB UIImage* (+1 owned by
 // caller). `label` is just for log output (e.g. "com.apple.mobilesafari").
 static uint64_t themer_build_remote_uiimage_from_data(NSData *bytes, const char *label)
@@ -759,28 +927,6 @@ static uint64_t themer_application_icon_for_iconview(uint64_t iconView)
     return themer_icon_is_application_icon(icon) ? icon : 0;
 }
 
-static bool themer_should_pin_dynamic_overlay(const char *bundle, uint64_t iconView)
-{
-    int major = themer_host_ios_major();
-    if (major > 0 && major < 26) return false;
-
-    if (!r_is_objc_ptr(themer_application_icon_for_iconview(iconView))) return false;
-
-    if (!bundle ||
-        (strcmp(bundle, "com.apple.mobiletimer") != 0 &&
-         strcmp(bundle, "com.apple.mobilecal") != 0)) {
-        return false;
-    }
-
-    // Clock/Calendar use live renderers; only pin over their real app icon.
-    // Widget icons can share nearby image-view classes and must never receive
-    // these overlays.
-    uint64_t iiv = themer_icon_image_view_for_iconview(iconView);
-    char cls[128] = {0};
-    themer_read_class_name(iiv, cls, sizeof(cls));
-    return strstr(cls, "Clock") != NULL ||
-           strstr(cls, "Calendar") != NULL;
-}
 
 static bool themer_prefers_view_level_overlay(const char *bundle)
 {
@@ -884,7 +1030,11 @@ static bool themer_clear_dynamic_overlay(uint64_t iconView)
     return cleared;
 }
 
-static bool themer_clear_visible_override(uint64_t iconView)
+// force=YES (stop): clear even when overrideImage already reads nil — the
+// override appearance / showsSquareCorners state push_image set can outlive
+// the image slot, and stop must restore the stock render path, not just the
+// pixels. Returns whether an override image was actually present.
+static bool themer_clear_visible_override_ex(uint64_t iconView, bool force)
 {
     if (!r_is_objc_ptr(iconView) ||
         !r_responds_main(iconView, "setOverrideImage:")) {
@@ -893,11 +1043,22 @@ static bool themer_clear_visible_override(uint64_t iconView)
 
     uint64_t cur = r_responds_main(iconView, "overrideImage")
         ? r_msg2_main(iconView, "overrideImage", 0, 0, 0, 0) : 0;
-    if (!r_is_objc_ptr(cur)) return false;
+    if (!r_is_objc_ptr(cur) && !force) return false;
 
     r_msg2_main(iconView, "setOverrideImage:", 0, 0, 0, 0);
     if (r_responds_main(iconView, "setOverrideIconImageAppearance:")) {
         r_msg2_main(iconView, "setOverrideIconImageAppearance:", 0, 0, 0, 0);
+    }
+    if (force) {
+        // push_image set showsSquareCorners=YES to force the flat contents
+        // path; hand the corner treatment back to SpringBoard. The layer
+        // cornerRadius/masksToBounds push_image also set are left alone:
+        // their stock values are not recorded anywhere and SB reconfigures
+        // the layer on the _updateIconImageViewAnimated: below (C5 check).
+        uint64_t iiv = themer_icon_image_view_for_iconview(iconView);
+        if (r_is_objc_ptr(iiv) && r_responds_main(iiv, "setShowsSquareCorners:")) {
+            r_msg2_main(iiv, "setShowsSquareCorners:", 0, 0, 0, 0);
+        }
     }
     if (r_responds_main(iconView, "_updateIconImageViewAnimated:")) {
         r_msg2_main(iconView, "_updateIconImageViewAnimated:", 0, 0, 0, 0);
@@ -907,7 +1068,12 @@ static bool themer_clear_visible_override(uint64_t iconView)
                     "_updateAfterManualIconImageInfoChangeInvalidatingLayout:",
                     0, 0, 0, 0);
     }
-    return true;
+    return r_is_objc_ptr(cur);
+}
+
+static bool themer_clear_visible_override(uint64_t iconView)
+{
+    return themer_clear_visible_override_ex(iconView, false);
 }
 
 static bool themer_pin_dynamic_overlay(uint64_t iconView, uint64_t image,
@@ -1046,8 +1212,25 @@ static bool themer_pin_dynamic_overlay(uint64_t iconView, uint64_t image,
     return true;
 }
 
-static uint64_t themer_ensure_model_class(uint64_t currentClass)
+// CNDThemedV8_<base> subclass carrying the graft. V8 (not V7) because the
+// method set changed: Clock/Calendar live renderers are neutralized at class
+// level so no app-side re-pin loop is needed on iOS 27 (audit C1/C2). A V7
+// subclass left in a running SpringBoard by an older build must not be
+// reused — it lacks the neutralization methods and class_addMethod on it
+// would also work, but the version bump makes the method set unambiguous
+// and unthem's CNDThemed prefix walk covers both.
+//
+// Neutralization is added ONLY when the bundle is Clock/Calendar AND the
+// base class is the dedicated Clock/Calendar icon class. If the base were a
+// shared application-icon class, the subclass would be shared by every
+// grafted app and iconImageViewClassForLocation: would return nil (no
+// associated class) for all of them. In that case neutralizedOut stays
+// false and the caller keeps the pinned-overlay fallback.
+static uint64_t themer_ensure_model_class(uint64_t currentClass,
+                                          const char *bundle,
+                                          bool *neutralizedOut)
 {
+    if (neutralizedOut) *neutralizedOut = false;
     if (!r_is_objc_ptr(currentClass)) return 0;
 
     uint64_t baseClass = currentClass;
@@ -1063,55 +1246,133 @@ static uint64_t themer_ensure_model_class(uint64_t currentClass)
     if (!clsName[0]) return 0;
 
     char subName[192] = {0};
-    snprintf(subName, sizeof(subName), "CNDThemedV7_%s", clsName);
+    snprintf(subName, sizeof(subName), "CNDThemedV8_%s", clsName);
 
     uint64_t sub = themer_lookup_class(subName);
-    if (r_is_objc_ptr(sub)) return sub;
+    if (!r_is_objc_ptr(sub)) {
+        uint64_t name = r_alloc_str(subName);
+        if (!name) return 0;
+        sub = r_dlsym_call(R_TIMEOUT, "objc_allocateClassPair",
+                           baseClass, name, 0, 0, 0, 0, 0, 0);
+        r_free(name);
+        if (!r_is_objc_ptr(sub)) return 0;
+        r_dlsym_call(R_TIMEOUT, "objc_registerClassPair",
+                     sub, 0, 0, 0, 0, 0, 0, 0);
+    }
 
-    uint64_t name = r_alloc_str(subName);
-    if (!name) return 0;
-    sub = r_dlsym_call(R_TIMEOUT, "objc_allocateClassPair",
-                       baseClass, name, 0, 0, 0, 0, 0, 0);
-    r_free(name);
-    if (!r_is_objc_ptr(sub)) return 0;
-
+    // Methods are (re)ensured on every call, not only at creation:
+    // class_addMethod works on a registered class, and a subclass created
+    // by a partially-failed earlier apply gets completed instead of being
+    // trusted. themer_ensure_method treats "already ours" as success.
     uint64_t getAssocImp = themer_remote_symbol_addr("objc_getAssociatedObject");
-
-    static const char *imageSels[] = {
-        "makeIconImageWithInfo:traitCollection:context:options:",
-        "iconImageWithInfo:traitCollection:context:options:",
-    };
-    static const char *imageSels3[] = {
-        "iconImageWithInfo:traitCollection:options:",
-    };
-
     bool ok = getAssocImp &&
-        themer_add_methods(sub, imageSels, 2, getAssocImp, "@@:@@@Q") &&
-        themer_add_methods(sub, imageSels3, 1, getAssocImp, "@@:@@Q");
-
-    r_dlsym_call(R_TIMEOUT, "objc_registerClassPair",
-                 sub, 0, 0, 0, 0, 0, 0, 0);
-
+        themer_ensure_method(sub,
+            "makeIconImageWithInfo:traitCollection:context:options:",
+            getAssocImp, "@@:@@@Q") &&
+        themer_ensure_method(sub,
+            "iconImageWithInfo:traitCollection:context:options:",
+            getAssocImp, "@@:@@@Q") &&
+        themer_ensure_method(sub,
+            "iconImageWithInfo:traitCollection:options:",
+            getAssocImp, "@@:@@Q");
     if (!ok) {
         printf("[THEMER] model graft: subclass incomplete %s getAssoc=0x%llx\n",
                subName,
                (unsigned long long)getAssocImp);
         return 0;
     }
+
+    // Dynamic-icon neutralization is an iOS 26+ render-path change; below
+    // that the stock paths the old code relied on are left untouched.
+    if (themer_host_ios_major() >= 26 && themer_is_dynamic_bundle(bundle)) {
+        if (themer_is_clock_bundle(bundle)) {
+            // SBHClockApplicationIcon.iconImageViewClassForLocation:
+            // (27.0.1 headers) returns the live-hands view class. Returning
+            // the generic SBIconImageView instead means the hands view is
+            // never created and the grafted model image is what renders.
+            // IMP is objc_getAssociatedObject(self, _cmd); graft stores the
+            // SBIconImageView class under this selector on the icon.
+            if (strstr(clsName, "Clock") != NULL &&
+                r_is_objc_ptr(themer_lookup_class("SBIconImageView"))) {
+                bool added = themer_ensure_method(sub,
+                    "iconImageViewClassForLocation:", getAssocImp, "#@:@");
+                if (neutralizedOut) *neutralizedOut = added;
+            } else {
+                static bool logged = false;
+                if (!logged) {
+                    logged = true;
+                    printf("[THEMER] clock base class %s is not Clock-specific "
+                           "or SBIconImageView missing; overlay fallback\n",
+                           clsName);
+                }
+            }
+        } else if (themer_is_calendar_bundle(bundle)) {
+            // SBHCalendarApplicationIcon.makeIconLayerWithInfo:... draws
+            // from SBCalendarIconImageProvider. Replacing it with
+            // SBLeafIcon's implementation bypasses the provider and takes
+            // the leaf path, which renders through the grafted
+            // makeIconImage... getter. calendarIconImageProviderHasChanged:
+            // is neutralized so a date/locale change cannot repaint stock
+            // over the theme. Both selectors are in the 27.0.1 headers
+            // (SBHCalendarApplicationIcon.h, SBLeafIcon.h).
+            if (strstr(clsName, "Calendar") != NULL) {
+                uint64_t leafCls = themer_lookup_class("SBLeafIcon");
+                uint64_t leafImp = themer_method_imp(leafCls,
+                    "makeIconLayerWithInfo:traitCollection:context:options:");
+                uint64_t nsobjectCls = themer_lookup_class("NSObject");
+                uint64_t isProxyImp = themer_method_imp(nsobjectCls, "isProxy");
+                bool layerOK = leafImp &&
+                    themer_ensure_method(sub,
+                        "makeIconLayerWithInfo:traitCollection:context:options:",
+                        leafImp,
+                        "@@:{SBIconImageInfo={CGSize=dd}dd}@@Q");
+                bool providerOK = isProxyImp &&
+                    themer_ensure_method(sub,
+                        "calendarIconImageProviderHasChanged:",
+                        isProxyImp, "v@:@");
+                if (neutralizedOut) *neutralizedOut = layerOK && providerOK;
+                if (!layerOK || !providerOK) {
+                    printf("[THEMER] calendar neutralization incomplete "
+                           "layer=%d provider=%d leafImp=0x%llx isProxyImp=0x%llx; "
+                           "overlay fallback\n",
+                           layerOK, providerOK,
+                           (unsigned long long)leafImp,
+                           (unsigned long long)isProxyImp);
+                }
+            } else {
+                static bool logged = false;
+                if (!logged) {
+                    logged = true;
+                    printf("[THEMER] calendar base class %s is not "
+                           "Calendar-specific; overlay fallback\n", clsName);
+                }
+            }
+        }
+    }
     return sub;
 }
 
 static bool themer_graft_icon_model(uint64_t icon, uint64_t image,
                                     ThemerEntry *entry, uint64_t iconView,
-                                    bool *changedOut)
+                                    bool *changedOut, bool *neutralizedOut)
 {
     if (changedOut) *changedOut = false;
+    if (neutralizedOut) *neutralizedOut = false;
     if (!r_is_objc_ptr(icon) || !r_is_objc_ptr(image) || !entry) return false;
 
     uint64_t currentClass = r_dlsym_call(R_TIMEOUT, "object_getClass",
                                          icon, 0, 0, 0, 0, 0, 0, 0);
-    uint64_t themedClass = themer_ensure_model_class(currentClass);
+    bool neutralized = false;
+    uint64_t themedClass = themer_ensure_model_class(currentClass,
+                                                     entry->bundle,
+                                                     &neutralized);
     if (!r_is_objc_ptr(themedClass)) return false;
+    if (neutralizedOut) *neutralizedOut = neutralized;
+    if (themer_is_clock_bundle(entry->bundle)) {
+        gThemerClockNeutralized = neutralized ? 1 : 0;
+    } else if (themer_is_calendar_bundle(entry->bundle)) {
+        gThemerCalendarNeutralized = neutralized ? 1 : 0;
+    }
 
     static const char *imageSels[] = {
         "makeIconImageWithInfo:traitCollection:context:options:",
@@ -1124,6 +1385,20 @@ static bool themer_graft_icon_model(uint64_t icon, uint64_t image,
         r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
                      icon, sel, image, 1, 0, 0, 0, 0);
     }
+    if (themer_is_clock_bundle(entry->bundle)) {
+        // Associated value for the iconImageViewClassForLocation: getter.
+        // ASSIGN (policy 0): the value is a class object, immortal for the
+        // life of the process. Cleared when neutralization is unavailable
+        // so a stale generic class can never leak into a later state where
+        // the subclass method exists but should not be answering.
+        uint64_t sel = r_sel("iconImageViewClassForLocation:");
+        if (sel) {
+            uint64_t genericCls = neutralized
+                ? themer_lookup_class("SBIconImageView") : 0;
+            r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                         icon, sel, genericCls, 0, 0, 0, 0, 0);
+        }
+    }
     (void)iconView;
 
     if (themedClass != currentClass) {
@@ -1131,6 +1406,9 @@ static bool themer_graft_icon_model(uint64_t icon, uint64_t image,
                      icon, themedClass, 0, 0, 0, 0, 0, 0);
         if (changedOut) *changedOut = true;
     }
+
+    themer_track_unique(gThemerRepairIcons, &gThemerRepairIconCount,
+                        kThemerRepairIconCap, icon);
 
     if (!gThemerModelProbeLogged) {
         gThemerModelProbeLogged = true;
@@ -1461,6 +1739,140 @@ static int themer_push_image(uint64_t iconView, uint64_t image)
     return rung;
 }
 
+// Register a fallback pinned overlay (and its parent) for the SB repair
+// safety net's bringSubviewToFront: re-assertion and for stop.
+static void themer_track_pinned_overlay(uint64_t iconView, const char *bundle)
+{
+    uint64_t key = r_sel("cnd_themer_pinned_overlay");
+    if (!key || !r_is_objc_ptr(iconView)) return;
+    uint64_t overlay = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
+                                    iconView, key, 0, 0, 0, 0, 0, 0);
+    if (!r_is_objc_ptr(overlay)) return;
+    uint64_t parent = themer_prefers_view_level_overlay(bundle)
+        ? iconView : themer_icon_image_view_for_iconview(iconView);
+    if (!r_is_objc_ptr(parent)) parent = iconView;
+    bool tracked = false;
+    for (int i = 0; i < gThemerRepairOverlayCount; i++) {
+        if (gThemerRepairOverlays[i] == overlay) {
+            gThemerRepairOverlayParents[i] = parent;
+            tracked = true;
+            break;
+        }
+    }
+    if (!tracked && gThemerRepairOverlayCount < kThemerRepairViewCap) {
+        gThemerRepairOverlays[gThemerRepairOverlayCount] = overlay;
+        gThemerRepairOverlayParents[gThemerRepairOverlayCount] = parent;
+        gThemerRepairOverlayCount++;
+    }
+    for (int i = 0; i < gThemerProgramOverlayCount; i++) {
+        if (gThemerProgramOverlays[i] == overlay) {
+            gThemerProgramOverlayParents[i] = parent;
+            return;
+        }
+    }
+    if (gThemerProgramOverlayCount >= kThemerRepairViewCap) return;
+    gThemerProgramOverlays[gThemerProgramOverlayCount] = overlay;
+    gThemerProgramOverlayParents[gThemerProgramOverlayCount] = parent;
+    gThemerProgramOverlayCount++;
+}
+
+// Apply the theme to a mounted Clock/Calendar icon view. Preferred path is
+// class-level neutralization (see themer_ensure_model_class): graft the
+// model, rebuild the mounted image view so a live hands/date view is
+// replaced by the generic one, then push the visible contents once. The
+// pinned overlay remains only as a fallback for when neutralization is
+// unavailable or the mounted live view survives the rebuild (C1) — it is
+// not the persistence mechanism on iOS 27.
+static int themer_apply_dynamic_icon_view(uint64_t iconView,
+                                          const char *bundle,
+                                          uint64_t image,
+                                          bool force)
+{
+    if (!r_is_objc_ptr(iconView) || !r_is_objc_ptr(image) || !bundle) return 0;
+    themer_track_unique(gThemerRepairIconViews, &gThemerRepairIconViewCount,
+                        kThemerRepairViewCap, iconView);
+    uint64_t icon = themer_application_icon_for_iconview(iconView);
+    if (r_is_objc_ptr(icon)) {
+        themer_track_unique(gThemerRepairIcons, &gThemerRepairIconCount,
+                            kThemerRepairIconCap, icon);
+    }
+
+    // Fast path for repair ticks: already grafted (V8), generic image view,
+    // override already our image. Rebuilding the image view every repair
+    // tick would churn SpringBoard for no visual change.
+    uint64_t iiv = themer_icon_image_view_for_iconview(iconView);
+    char iivCls[128] = {0};
+    themer_read_class_name(iiv, iivCls, sizeof(iivCls));
+    bool liveViewMounted = strstr(iivCls, "Clock") != NULL ||
+                           strstr(iivCls, "Calendar") != NULL;
+    if (!force && !liveViewMounted && r_is_objc_ptr(icon)) {
+        char iconCls[160] = {0};
+        themer_read_class_name(icon, iconCls, sizeof(iconCls));
+        uint64_t overrideRead = r_responds_main(iconView, "overrideImage")
+            ? r_msg2_main(iconView, "overrideImage", 0, 0, 0, 0) : 0;
+        uint64_t displayedRead = (r_is_objc_ptr(iiv) &&
+                                  r_responds_main(iiv, "displayedImage"))
+            ? r_msg2_main(iiv, "displayedImage", 0, 0, 0, 0) : 0;
+        if (strncmp(iconCls, "CNDThemedV8_", 12) == 0 &&
+            overrideRead == image &&
+            (!r_is_objc_ptr(displayedRead) || displayedRead == image)) {
+            return 1;
+        }
+    }
+
+    ThemerEntry *entry = themer_lookup_entry(bundle);
+    bool changed = false;
+    bool neutralized = false;
+    bool grafted = entry && r_is_objc_ptr(icon) &&
+        themer_graft_icon_model(icon, image, entry, iconView,
+                                &changed, &neutralized);
+    if (grafted) (void)themer_notify_icon_image_changed(icon);
+
+    if (grafted && neutralized) {
+        themer_clear_dynamic_overlay(iconView);
+        if (r_responds_main(iconView, "_updateIconImageViewAnimated:")) {
+            r_msg2_main(iconView, "_updateIconImageViewAnimated:", 0, 0, 0, 0);
+        }
+        if (themer_is_clock_bundle(bundle)) {
+            // C1 runtime check: if the hands view is still mounted after
+            // the rebuild, the class swap did not take effect for this
+            // view; keep the theme visible with the overlay fallback
+            // instead of showing live hands over/under the theme.
+            uint64_t newIIV = themer_icon_image_view_for_iconview(iconView);
+            char newCls[128] = {0};
+            themer_read_class_name(newIIV, newCls, sizeof(newCls));
+            if (strstr(newCls, "Clock") != NULL) {
+                static bool logged = false;
+                if (!logged) {
+                    logged = true;
+                    printf("[THEMER] clock live view %s survived rebuild; "
+                           "overlay fallback (C1)\n", newCls);
+                }
+                if (themer_pin_dynamic_overlay(iconView, image, bundle)) {
+                    themer_track_pinned_overlay(iconView, bundle);
+                    return 1;
+                }
+                return 0;
+            }
+        }
+        int rung = themer_push_image(iconView, image);
+        // The graft + cache seed carry persistence even if the visible
+        // push rung is unavailable; count it as applied.
+        return rung > 0 ? rung : 1;
+    }
+
+    // Neutralization unavailable: pre-27 behavior, pinned overlay.
+    if (themer_pin_dynamic_overlay(iconView, image, bundle)) {
+        themer_track_pinned_overlay(iconView, bundle);
+        return 1;
+    }
+    if (grafted) {
+        int rung = themer_push_image(iconView, image);
+        return rung > 0 ? rung : 1;
+    }
+    return 0;
+}
+
 static int themer_iter_iconviews(uint64_t listView,
                                  NSDictionary<NSString *, NSData *> *dataByBundle,
                                  uint64_t iconViewCls,
@@ -1471,7 +1883,7 @@ static int themer_iter_iconviews(uint64_t listView,
 
     // BFS the list view so we pick up SBIconViews regardless of how iOS 26
     // wraps them (AMUIInfographIconListLayout adds intermediate containers).
-    enum { IV_CAP = 64 };
+    enum { IV_CAP = 256 };
     uint64_t ivs[IV_CAP];
     int n = sb_collect_views_main(listView, iconViewCls, ivs, IV_CAP);
 
@@ -1528,9 +1940,13 @@ static int themer_iter_iconviews(uint64_t listView,
             continue;
         }
 
-        bool dynamicOverlay = themer_should_pin_dynamic_overlay(bundle, v);
+        // Clock/Calendar on iOS 26+ go through the neutralization path
+        // (themer_apply_dynamic_icon_view); the helper owns override/overlay
+        // state for them. Everything else keeps the graft+push path.
+        bool dynamicIcon = themer_is_dynamic_bundle(bundle) &&
+                           themer_host_ios_major() >= 26;
         bool visiblePush = themer_should_push_visible_theme_icon(bundle);
-        if (!dynamicOverlay) themer_clear_visible_override(v);
+        if (!dynamicIcon) themer_clear_visible_override(v);
 
         uint64_t image = themer_lookup_cached(bundle);
         if (!image) {
@@ -1567,13 +1983,34 @@ static int themer_iter_iconviews(uint64_t listView,
                 gThemerLogBudget--;
             }
         }
-        if (!dynamicOverlay) {
-            themer_clear_dynamic_overlay(v);
+        themer_track_unique(gThemerRepairIconViews,
+                            &gThemerRepairIconViewCount,
+                            kThemerRepairViewCap, v);
+        if (dynamicIcon) {
+            int rung = themer_apply_dynamic_icon_view(v, bundle, image, false);
+            ThemerEntry *dynEntry = themer_lookup_entry(bundle);
+            if (dynEntry && !dynEntry->iconServicesSeeded) {
+                double iconWidth = themer_icon_width_for_view(v);
+                dynEntry->iconServicesSeeded =
+                    themer_seed_iconservices_cache(bundle, image, iconWidth) > 0;
+            }
+            if (rung > 0) {
+                applied++;
+                if (rungHits && rung >= 1 && rung <= 4) rungHits[rung - 1]++;
+            } else if (misses) {
+                (*misses)++;
+            }
+            continue;
+        }
+
+        themer_clear_dynamic_overlay(v);
+        {
             uint64_t icon = themer_application_icon_for_iconview(v);
             ThemerEntry *entry = themer_lookup_entry(bundle);
             if (entry && r_is_objc_ptr(icon)) {
                 bool changed = false;
-                if (themer_graft_icon_model(icon, image, entry, v, &changed)) {
+                if (themer_graft_icon_model(icon, image, entry, v, &changed,
+                                            NULL)) {
                     (void)themer_notify_icon_image_changed(icon);
                     if (!entry->iconServicesSeeded) {
                         double iconWidth = themer_icon_width_for_view(v);
@@ -1588,16 +2025,8 @@ static int themer_iter_iconviews(uint64_t listView,
             }
         }
 
-        // Most icons persist through the model/cache pass. Dynamic/special
-        // icons keep a pinned overlay because their mounted image views can
-        // redraw from private live renderers.
-        bool viewLevelOverlay = themer_prefers_view_level_overlay(bundle);
-        (void)viewLevelOverlay;
         int rung = 0;
-        if (dynamicOverlay && themer_pin_dynamic_overlay(v, image, bundle)) {
-            rung = 1;
-        } else if (!dynamicOverlay &&
-                   (visiblePush || themer_needs_visible_push(bundle))) {
+        if (visiblePush || themer_needs_visible_push(bundle)) {
             rung = themer_push_image(v, image);
         }
 
@@ -1650,7 +2079,7 @@ static int themer_repaint_cached_iconviews(uint64_t listView,
 {
     if (!r_is_objc_ptr(listView) || !r_is_objc_ptr(iconViewCls)) return 0;
 
-    enum { IV_CAP = 64 };
+    enum { IV_CAP = 256 };
     uint64_t ivs[IV_CAP];
     int n = sb_collect_views_main(listView, iconViewCls, ivs, IV_CAP);
     int applied = 0;
@@ -1684,28 +2113,36 @@ static int themer_repaint_cached_iconviews(uint64_t listView,
         uint64_t displayedRead = (r_is_objc_ptr(iiv) &&
                                   r_responds_main(iiv, "displayedImage"))
             ? r_msg2_main(iiv, "displayedImage", 0, 0, 0, 0) : 0;
-        bool dynamicOverlay = themer_should_pin_dynamic_overlay(bundle, v);
+        bool dynamicIcon = themer_is_dynamic_bundle(bundle) &&
+                           themer_host_ios_major() >= 26;
         bool visiblePush = themer_should_push_visible_theme_icon(bundle);
-        if (!dynamicOverlay) themer_clear_visible_override(v);
-        if (!force && !dynamicOverlay &&
+        if (dynamicIcon) {
+            // Neutralization path; its fast path makes repair ticks cheap
+            // once the generic image view + override are in place.
+            int rung = themer_apply_dynamic_icon_view(v, bundle, image, force);
+            if (rung > 0) {
+                applied++;
+                if (rungHits && rung >= 1 && rung <= 4) rungHits[rung - 1]++;
+            } else if (misses) {
+                (*misses)++;
+            }
+            continue;
+        }
+        themer_clear_visible_override(v);
+        if (!force &&
             overrideRead == image && displayedRead == image) {
             themer_clear_dynamic_overlay(v);
             if (skips) (*skips)++;
             continue;
         }
-        if (!dynamicOverlay) {
-            themer_clear_dynamic_overlay(v);
-            if (!visiblePush && !themer_needs_visible_push(bundle)) {
-                if (skips) (*skips)++;
-                continue;
-            }
+        themer_clear_dynamic_overlay(v);
+        if (!visiblePush && !themer_needs_visible_push(bundle)) {
+            if (skips) (*skips)++;
+            continue;
         }
 
         int rung = 0;
-        if (dynamicOverlay && themer_pin_dynamic_overlay(v, image, bundle)) {
-            rung = 1;
-        } else if (!dynamicOverlay &&
-                   (visiblePush || themer_needs_visible_push(bundle))) {
+        if (visiblePush || themer_needs_visible_push(bundle)) {
             rung = themer_push_image(v, image);
         }
         if (rung > 0) {
@@ -1726,7 +2163,7 @@ static int themer_repaint_dynamic_iconviews(uint64_t listView,
 {
     if (!r_is_objc_ptr(listView) || !r_is_objc_ptr(iconViewCls)) return 0;
 
-    enum { IV_CAP = 64 };
+    enum { IV_CAP = 256 };
     uint64_t ivs[IV_CAP];
     int n = sb_collect_views_main(listView, iconViewCls, ivs, IV_CAP);
     int applied = 0;
@@ -1740,7 +2177,14 @@ static int themer_repaint_dynamic_iconviews(uint64_t listView,
             if (misses) (*misses)++;
             continue;
         }
-        if (!themer_should_pin_dynamic_overlay(bundle, v)) continue;
+        // Clock/Calendar only. Unlike the old pin-only repair this also
+        // covers views whose live renderer is already neutralized (generic
+        // image view): the helper's fast path confirms state, and a view
+        // that lost its override gets it pushed again.
+        if (!themer_is_dynamic_bundle(bundle) ||
+            themer_host_ios_major() < 26) {
+            continue;
+        }
 
         uint64_t image = themer_lookup_cached(bundle);
         if (!r_is_objc_ptr(image)) {
@@ -1748,7 +2192,7 @@ static int themer_repaint_dynamic_iconviews(uint64_t listView,
             continue;
         }
 
-        int rung = themer_pin_dynamic_overlay(v, image, bundle) ? 1 : 0;
+        int rung = themer_apply_dynamic_icon_view(v, bundle, image, false);
         if (rung > 0) {
             applied++;
             if (rungHits) rungHits[0]++;
@@ -1762,11 +2206,7 @@ static int themer_repaint_dynamic_iconviews(uint64_t listView,
 
 static void themer_add_unique(uint64_t *items, int *count, int cap, uint64_t item)
 {
-    if (!r_is_objc_ptr(item) || !items || !count || *count >= cap) return;
-    for (int i = 0; i < *count; i++) {
-        if (items[i] == item) return;
-    }
-    items[(*count)++] = item;
+    themer_track_unique(items, count, cap, item);
 }
 
 static int themer_collect_model_lookup_roots(uint64_t *roots, int cap)
@@ -1913,10 +2353,16 @@ static uint64_t themer_shared_icon_image_cache(uint64_t *lvs, int nlv)
     return 0;
 }
 
+// appearances: SBHIconImageAppearance objects to seed in the shared cache
+// (light/dark plus clear/tintable when the class offers them, C4). Seeding
+// every appearance with the same theme PNG means an appearance switch hits
+// the themed cache entry instead of generating a stock variant; the visible
+// push still pins override appearance to light (glass contents path), which
+// only affects mounted views, not the cache/model persistence.
 static int themer_graft_icon_models_for_theme(NSDictionary<NSString *, NSData *> *dataByBundle,
                                               uint64_t sharedCache,
-                                              uint64_t lightAppearance,
-                                              uint64_t darkAppearance,
+                                              const uint64_t *appearances,
+                                              int appearanceCount,
                                               int *misses)
 {
     int grafted = 0;
@@ -1965,19 +2411,19 @@ static int themer_graft_icon_models_for_theme(NSDictionary<NSString *, NSData *>
         }
 
         bool changed = false;
-        if (entry && themer_graft_icon_model(icon, image, entry, 0, &changed)) {
+        if (entry && themer_graft_icon_model(icon, image, entry, 0, &changed,
+                                             NULL)) {
             (void)themer_notify_icon_image_changed(icon);
             grafted++;
-            // Populate the shared SBHIconImageCache for this icon (both
-            // appearances) so off-screen pages render themed on first display,
-            // not the stale cached image (issue #8).
+            // Populate the shared SBHIconImageCache for this icon (every
+            // seeded appearance) so off-screen pages render themed on first
+            // display, not the stale cached image (issue #8).
             if (canCache) {
-                if (r_is_objc_ptr(lightAppearance))
+                for (int a = 0; a < appearanceCount; a++) {
+                    if (!r_is_objc_ptr(appearances[a])) continue;
                     r_msg2_main(sharedCache, "cacheImage:forIcon:imageAppearance:",
-                                image, icon, lightAppearance, 0);
-                if (r_is_objc_ptr(darkAppearance))
-                    r_msg2_main(sharedCache, "cacheImage:forIcon:imageAppearance:",
-                                image, icon, darkAppearance, 0);
+                                image, icon, appearances[a], 0);
+                }
                 cached++;
             }
         } else {
@@ -1986,9 +2432,327 @@ static int themer_graft_icon_models_for_theme(NSDictionary<NSString *, NSData *>
     }
 
     if (misses) *misses += modelMisses;
-    printf("[THEMER] model pass grafted=%d cached=%d misses=%d cache=%d\n",
-           grafted, cached, modelMisses, gThemerCacheCount);
+    printf("[THEMER] model pass grafted=%d/%lu cached=%d misses=%d cache=%d "
+           "appearances=%d\n",
+           grafted, (unsigned long)dataByBundle.count, cached, modelMisses,
+           gThemerCacheCount, appearanceCount);
     return grafted;
+}
+
+// ============================================================================
+// MARK: - SpringBoard-autonomous repair + state (iOS 27)
+//
+// Persistence is the model graft + cache seed; this is only a safety net for
+// stale mounted contents. A frozen program of NSInvocations (reloadIconImage
+// on every grafted icon, bringSubviewToFront: on fallback overlays) lives in
+// SpringBoard, fired by a 30 s NSTimer and by SBLockScreenUndimmedNotification
+// (present in the 27.0.1 SpringBoard binary; same mechanism LiveWP/LockGlyph
+// use). No app-side loop, no pinned session.
+//
+// Deliberately NOT in the program:
+//  - setOverrideImage: re-sends to icon views: a reused view may now show a
+//    different app, and the frozen program cannot check. reloadIconImage on
+//    the model icon is reuse-safe.
+//  - setHidden:NO on overlays: same reuse concern; z-order re-assertion is
+//    enough for the stale-contents case and cannot resurrect a hidden
+//    overlay onto the wrong icon.
+//
+// The state dictionary (associated with UIApplication) also carries the
+// bundle list, grafted icons, themed icon views, overlays and the shared
+// image cache so themer_stop_in_session can fully unthem after the app
+// session has detached and app-side globals are gone. Arrays retain their
+// elements, so the pointers stay valid until stop clears the dictionary.
+// ============================================================================
+
+static uint64_t themer_state_owner(void)
+{
+    uint64_t appCls = r_class("UIApplication");
+    if (!r_is_objc_ptr(appCls)) return 0;
+    uint64_t app = r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0);
+    return r_is_objc_ptr(app) ? app : 0;
+}
+
+static uint64_t themer_state_dict(void)
+{
+    uint64_t owner = themer_state_owner();
+    uint64_t key = r_sel("cyanideThemerState");
+    if (!owner || !key) return 0;
+    uint64_t dict = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
+                                 owner, key, 0, 0, 0, 0, 0, 0);
+    return r_is_objc_ptr(dict) ? dict : 0;
+}
+
+static uint64_t themer_dict_get(uint64_t dict, const char *keyName)
+{
+    if (!r_is_objc_ptr(dict) || !keyName) return 0;
+    uint64_t key = r_nsstr_retained(keyName);
+    if (!r_is_objc_ptr(key)) return 0;
+    uint64_t value = r_msg2_main(dict, "objectForKey:", key, 0, 0, 0);
+    r_msg2(key, "release", 0, 0, 0, 0);
+    return r_is_objc_ptr(value) ? value : 0;
+}
+
+static void themer_dict_set(uint64_t dict, const char *keyName, uint64_t value)
+{
+    if (!r_is_objc_ptr(dict) || !keyName) return;
+    uint64_t key = r_nsstr_retained(keyName);
+    if (!r_is_objc_ptr(key)) return;
+    if (r_is_objc_ptr(value)) {
+        r_msg2_main(dict, "setObject:forKey:", value, key, 0, 0);
+    } else {
+        r_msg2_main(dict, "removeObjectForKey:", key, 0, 0, 0);
+    }
+    r_msg2(key, "release", 0, 0, 0, 0);
+}
+
+// Retained (+1) NSInvocation of selName on target, with an optional single
+// argument copied in at index 2. Caller releases.
+static uint64_t themer_invocation(uint64_t target, const char *selName,
+                                  const void *arg, size_t argSize)
+{
+    if (!r_is_objc_ptr(target) || !selName || !r_responds(target, selName)) {
+        return 0;
+    }
+    uint64_t sel = r_sel(selName);
+    if (!sel) return 0;
+    uint64_t signature = r_msg2_main(target, "methodSignatureForSelector:",
+                                     sel, 0, 0, 0);
+    if (!r_is_objc_ptr(signature)) return 0;
+    uint64_t invCls = r_class("NSInvocation");
+    uint64_t invocation = r_is_objc_ptr(invCls)
+        ? r_msg2_main(invCls, "invocationWithMethodSignature:", signature, 0, 0, 0)
+        : 0;
+    if (!r_is_objc_ptr(invocation)) return 0;
+    uint64_t retained = r_msg2_main(invocation, "retain", 0, 0, 0, 0);
+    if (r_is_objc_ptr(retained)) invocation = retained;
+    r_msg2_main(invocation, "setTarget:", target, 0, 0, 0);
+    r_msg2_main(invocation, "setSelector:", sel, 0, 0, 0);
+    if (arg && argSize > 0) {
+        uint64_t argBuf = r_dlsym_call(R_TIMEOUT, "malloc",
+                                       argSize < 8 ? 8 : argSize,
+                                       0, 0, 0, 0, 0, 0, 0);
+        if (!argBuf) {
+            r_msg2(invocation, "release", 0, 0, 0, 0);
+            return 0;
+        }
+        bool wrote = argSize <= 8
+            ? remote_write64(argBuf, *(const uint64_t *)arg)
+            : remote_write(argBuf, arg, argSize);
+        if (!wrote) {
+            r_free(argBuf);
+            r_msg2(invocation, "release", 0, 0, 0, 0);
+            return 0;
+        }
+        r_msg2_main(invocation, "setArgument:atIndex:", argBuf, 2, 0, 0);
+        r_free(argBuf);
+    }
+    r_msg2_main(invocation, "retainArguments", 0, 0, 0, 0);
+    return invocation;
+}
+
+// Retained (+1) NSMutableArray holding the given remote objects.
+static uint64_t themer_remote_array(const uint64_t *items, int count)
+{
+    uint64_t arrayCls = r_class("NSMutableArray");
+    uint64_t array = r_is_objc_ptr(arrayCls)
+        ? r_msg2_main(arrayCls, "array", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(array)) return 0;
+    uint64_t retained = r_msg2_main(array, "retain", 0, 0, 0, 0);
+    if (r_is_objc_ptr(retained)) array = retained;
+    for (int i = 0; i < count; i++) {
+        if (r_is_objc_ptr(items[i])) {
+            r_msg2_main(array, "addObject:", items[i], 0, 0, 0);
+        }
+    }
+    return array;
+}
+
+// Invalidate the repair timer, drop the undim observer and clear the state
+// dictionary. Safe to call when nothing is installed.
+static void themer_remove_sb_repair(void)
+{
+    uint64_t dict = themer_state_dict();
+    if (dict) {
+        uint64_t timer = themer_dict_get(dict, "timer");
+        if (r_is_objc_ptr(timer) && r_responds(timer, "invalidate")) {
+            r_msg2_main(timer, "invalidate", 0, 0, 0, 0);
+        }
+        uint64_t programInv = themer_dict_get(dict, "programInv");
+        if (r_is_objc_ptr(programInv)) {
+            uint64_t centerCls = r_class("NSNotificationCenter");
+            uint64_t center = r_is_objc_ptr(centerCls)
+                ? r_msg2_main(centerCls, "defaultCenter", 0, 0, 0, 0) : 0;
+            if (r_is_objc_ptr(center)) {
+                r_msg2_main(center, "removeObserver:", programInv, 0, 0, 0);
+            }
+        }
+    }
+    uint64_t owner = themer_state_owner();
+    uint64_t key = r_sel("cyanideThemerState");
+    if (owner && key) {
+        r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                     owner, key, 0, 1 /* RETAIN_NONATOMIC */, 0, 0, 0, 0);
+    }
+}
+
+// Install the safety net + state dictionary after a successful apply.
+// iOS 27+ only: below that the app-side loop still exists and owns repair.
+static void themer_install_sb_repair_in_session(NSDictionary<NSString *, NSData *> *themeData,
+                                                int grafted, int misses)
+{
+    int major = themer_host_ios_major();
+    if (major < 27) {
+        printf("[THEMER] sb-autonomous skipped iosMajor=%d (app loop owns repair)\n",
+               major);
+        return;
+    }
+
+    themer_remove_sb_repair();
+
+    // Frozen program: reloadIconImage per grafted icon + overlay z-order.
+    uint64_t program = themer_remote_array(NULL, 0);
+    int repairTargets = 0;
+    if (r_is_objc_ptr(program)) {
+        for (int i = 0; i < gThemerRepairIconCount; i++) {
+            uint64_t inv = themer_invocation(gThemerRepairIcons[i],
+                                             "reloadIconImage", NULL, 0);
+            if (!r_is_objc_ptr(inv)) continue;
+            r_msg2_main(program, "addObject:", inv, 0, 0, 0);
+            r_msg2(inv, "release", 0, 0, 0, 0);
+            repairTargets++;
+        }
+        for (int i = 0; i < gThemerProgramOverlayCount; i++) {
+            uint64_t overlay = gThemerProgramOverlays[i];
+            uint64_t inv = themer_invocation(gThemerProgramOverlayParents[i],
+                                             "bringSubviewToFront:",
+                                             &overlay, sizeof(overlay));
+            if (!r_is_objc_ptr(inv)) continue;
+            r_msg2_main(program, "addObject:", inv, 0, 0, 0);
+            r_msg2(inv, "release", 0, 0, 0, 0);
+            repairTargets++;
+        }
+    }
+
+    uint64_t invokeSel = r_sel("invoke");
+    uint64_t programInv = (r_is_objc_ptr(program) && repairTargets > 0 && invokeSel)
+        ? themer_invocation(program, "makeObjectsPerformSelector:",
+                            &invokeSel, sizeof(invokeSel))
+        : 0;
+
+    bool timerOK = false;
+    bool observerOK = false;
+    uint64_t timer = 0;
+    if (r_is_objc_ptr(programInv)) {
+        uint64_t timerCls = r_class("NSTimer");
+        if (r_is_objc_ptr(timerCls) &&
+            r_responds(timerCls, "scheduledTimerWithTimeInterval:invocation:repeats:")) {
+            double interval = kThemerSBRepairInterval;
+            uint8_t repeats = 1;
+            timer = r_msg2_main_raw(timerCls,
+                "scheduledTimerWithTimeInterval:invocation:repeats:",
+                &interval, sizeof(interval),
+                &programInv, sizeof(programInv),
+                &repeats, sizeof(repeats),
+                NULL, 0);
+            if (r_is_objc_ptr(timer)) {
+                timerOK = true;
+                // Tolerance lets SpringBoard coalesce the wakeup; this is a
+                // safety net, not a metronome (heaviness guard).
+                if (r_responds(timer, "setTolerance:")) {
+                    double tolerance = 5.0;
+                    r_msg2_main_raw(timer, "setTolerance:",
+                                    &tolerance, sizeof(tolerance),
+                                    NULL, 0, NULL, 0, NULL, 0);
+                }
+                uint64_t loopCls = r_class("NSRunLoop");
+                uint64_t loop = (r_is_objc_ptr(loopCls) &&
+                                 r_responds(loopCls, "mainRunLoop"))
+                    ? r_msg2_main(loopCls, "mainRunLoop", 0, 0, 0, 0) : 0;
+                uint64_t commonMode = r_nsstr_retained("kCFRunLoopCommonModes");
+                if (r_is_objc_ptr(loop) && r_is_objc_ptr(commonMode) &&
+                    r_responds(loop, "addTimer:forMode:")) {
+                    r_msg2_main(loop, "addTimer:forMode:", timer, commonMode, 0, 0);
+                }
+                if (r_is_objc_ptr(commonMode)) {
+                    r_msg2(commonMode, "release", 0, 0, 0, 0);
+                }
+            }
+        }
+        uint64_t centerCls = r_class("NSNotificationCenter");
+        uint64_t center = r_is_objc_ptr(centerCls)
+            ? r_msg2_main(centerCls, "defaultCenter", 0, 0, 0, 0) : 0;
+        uint64_t nameStr = r_nsstr_retained("SBLockScreenUndimmedNotification");
+        if (r_is_objc_ptr(center) && invokeSel && r_is_objc_ptr(nameStr)) {
+            r_msg2_main(center, "addObserver:selector:name:object:",
+                        programInv, invokeSel, nameStr, 0);
+            observerOK = true;
+        }
+        if (r_is_objc_ptr(nameStr)) r_msg2(nameStr, "release", 0, 0, 0, 0);
+    }
+
+    // State dictionary for detach-proof stop.
+    uint64_t owner = themer_state_owner();
+    uint64_t stateKey = r_sel("cyanideThemerState");
+    uint64_t dictCls = r_class("NSMutableDictionary");
+    uint64_t dict = r_is_objc_ptr(dictCls)
+        ? r_msg2_main(dictCls, "dictionary", 0, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(dict)) {
+        uint64_t retained = r_msg2_main(dict, "retain", 0, 0, 0, 0);
+        if (r_is_objc_ptr(retained)) dict = retained;
+    }
+    if (owner && stateKey && r_is_objc_ptr(dict)) {
+        themer_dict_set(dict, "program", program);
+        themer_dict_set(dict, "programInv", programInv);
+        themer_dict_set(dict, "timer", timer);
+        themer_dict_set(dict, "sharedCache", gThemerSharedIconImageCache);
+
+        uint64_t bundles = themer_remote_array(NULL, 0);
+        if (r_is_objc_ptr(bundles)) {
+            for (NSString *key in themeData) {
+                if (![key isKindOfClass:NSString.class] || key.length == 0) continue;
+                uint64_t bid = r_nsstr_retained(key.UTF8String);
+                if (!r_is_objc_ptr(bid)) continue;
+                r_msg2_main(bundles, "addObject:", bid, 0, 0, 0);
+                r_msg2(bid, "release", 0, 0, 0, 0);
+            }
+            themer_dict_set(dict, "bundles", bundles);
+            r_msg2(bundles, "release", 0, 0, 0, 0);
+        }
+        uint64_t icons = themer_remote_array(gThemerRepairIcons,
+                                             gThemerRepairIconCount);
+        themer_dict_set(dict, "icons", icons);
+        if (r_is_objc_ptr(icons)) r_msg2(icons, "release", 0, 0, 0, 0);
+        uint64_t views = themer_remote_array(gThemerRepairIconViews,
+                                             gThemerRepairIconViewCount);
+        themer_dict_set(dict, "iconViews", views);
+        if (r_is_objc_ptr(views)) r_msg2(views, "release", 0, 0, 0, 0);
+        uint64_t overlays = themer_remote_array(gThemerRepairOverlays,
+                                                gThemerRepairOverlayCount);
+        themer_dict_set(dict, "overlays", overlays);
+        if (r_is_objc_ptr(overlays)) r_msg2(overlays, "release", 0, 0, 0, 0);
+
+        r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                     owner, stateKey, dict, 1 /* RETAIN_NONATOMIC */,
+                     0, 0, 0, 0);
+        r_msg2(dict, "release", 0, 0, 0, 0);
+    } else {
+        printf("[THEMER] sb-autonomous state publish failed owner=0x%llx dict=0x%llx\n",
+               (unsigned long long)owner, (unsigned long long)dict);
+    }
+    if (r_is_objc_ptr(program)) r_msg2(program, "release", 0, 0, 0, 0);
+    if (r_is_objc_ptr(programInv)) r_msg2(programInv, "release", 0, 0, 0, 0);
+
+    if (gThemerClockNeutralized < 0 && themeData[@"com.apple.mobiletimer"]) {
+        gThemerClockNeutralized = 0;
+    }
+    if (gThemerCalendarNeutralized < 0 && themeData[@"com.apple.mobilecal"]) {
+        gThemerCalendarNeutralized = 0;
+    }
+    printf("[THEMER] sb-autonomous clockClass=%d calendarLayer=%d "
+           "grafted=%d/%lu misses=%d repairTargets=%d timer=%d observer=%d\n",
+           gThemerClockNeutralized, gThemerCalendarNeutralized,
+           grafted, (unsigned long)themeData.count, misses,
+           repairTargets, timerOK, observerOK);
 }
 
 static bool themer_repaint_cached_views_internal(bool force)
@@ -2182,10 +2946,19 @@ static int themer_drop_stale_cache_entries(NSDictionary<NSString *, NSData *> *p
 
 // Revert a model icon grafted by themer_graft_icon_model back to its original
 // class and drop the associated theme images. Only touches icons whose class is
-// one of our CNDThemed* subclasses.
-static bool themer_unthem_model_icon(const char *bundle)
+// one of our CNDThemed* subclasses. The pointer form matters for stop: an
+// icon grafted from a visible view after a model-lookup miss is not findable
+// by bundle, but its pointer is in the repair registry / state dictionary.
+static bool themer_icon_is_themed(uint64_t icon)
 {
-    uint64_t icon = themer_lookup_model_icon_for_bundle(bundle);
+    if (!r_is_objc_ptr(icon)) return false;
+    char clsName[160] = {0};
+    themer_read_class_name(icon, clsName, sizeof(clsName));
+    return strncmp(clsName, "CNDThemed", 9) == 0;
+}
+
+static bool themer_unthem_model_icon_ptr(uint64_t icon, const char *bundle)
+{
     if (!r_is_objc_ptr(icon)) return false;
 
     uint64_t themedClass = r_dlsym_call(R_TIMEOUT, "object_getClass",
@@ -2223,19 +2996,28 @@ static bool themer_unthem_model_icon(const char *bundle)
                bundle ?: "?");
         return false;
     }
-    static const char *imageSels[] = {
+    static const char *assocSels[] = {
         "makeIconImageWithInfo:traitCollection:context:options:",
         "iconImageWithInfo:traitCollection:context:options:",
         "iconImageWithInfo:traitCollection:options:",
+        // Clock neutralization associated class (V8); harmless when absent.
+        "iconImageViewClassForLocation:",
     };
-    for (int i = 0; i < 3; i++) {
-        uint64_t sel = r_sel(imageSels[i]);
+    for (int i = 0; i < 4; i++) {
+        uint64_t sel = r_sel(assocSels[i]);
         if (!sel) continue;
         r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
                      icon, sel, 0, 1, 0, 0, 0, 0);
     }
     (void)themer_notify_icon_image_changed(icon);
     return true;
+}
+
+static bool themer_unthem_model_icon(const char *bundle)
+{
+    uint64_t icon = themer_lookup_model_icon_for_bundle(bundle);
+    if (!r_is_objc_ptr(icon)) return false;
+    return themer_unthem_model_icon_ptr(icon, bundle);
 }
 
 // Bundles themed by the previous theme but absent from the new one.
@@ -2248,7 +3030,6 @@ static void themer_unthem_removed_bundles(NSDictionary<NSString *, NSData *> *pr
     for (NSString *key in previous) {
         if (next[key]) continue;
         removed++;
-        if (reverted >= kThemerBulkModelGraftCap) continue;
         const char *bundle = key.UTF8String;
         if (bundle && bundle[0] && themer_unthem_model_icon(bundle)) reverted++;
     }
@@ -2315,49 +3096,79 @@ bool themer_apply_data_in_session(NSDictionary<NSString *, NSData *> *imageDataB
     }
     themer_unthem_removed_bundles(previousData, imageDataByBundle);
     themer_reset_icon_bundle_cache();
+    // Per-apply program targets/flags reset; the stop registry itself
+    // accumulates (see themer_reset_repair_registry).
+    themer_reset_repair_registry();
+    if (imageDataByBundle.count > (NSUInteger)kThemerMaxCache) {
+        // C6: never silently theme only the first kThemerMaxCache entries.
+        printf("[THEMER] theme entries=%lu exceed image cache cap=%d; "
+               "%lu icons cannot be themed this apply\n",
+               (unsigned long)imageDataByBundle.count, kThemerMaxCache,
+               (unsigned long)(imageDataByBundle.count -
+                               (NSUInteger)kThemerMaxCache));
+    }
 
     // Resolve the shared icon-image cache + appearances once so the model pass
     // can cache every themed icon (all pages), fixing off-screen pages showing
     // the old icon until a lock/unlock or app-cycle (issue #8).
     uint64_t sharedCache = themer_shared_icon_image_cache(lvs, nlv);
+    gThemerSharedIconImageCache = sharedCache;
+    // Seed every appearance the class offers (27.0.1
+    // SBHIconImageAppearance.h: light/dark/clearLight/clearDark/tintable),
+    // each guarded by responds, so an appearance switch does not generate
+    // a stock variant over the theme (C4). Tinted-with-color appearances
+    // need the user's tint color and are not seeded; a tinted switch falls
+    // back to the grafted model image.
     uint64_t appearanceCls2 = r_class("SBHIconImageAppearance");
-    uint64_t lightAppearance2 = (r_is_objc_ptr(appearanceCls2) &&
-                                 r_responds(appearanceCls2, "lightAppearance"))
-        ? r_msg2(appearanceCls2, "lightAppearance", 0, 0, 0, 0) : 0;
-    uint64_t darkAppearance2 = (r_is_objc_ptr(appearanceCls2) &&
-                                r_responds(appearanceCls2, "darkAppearance"))
-        ? r_msg2(appearanceCls2, "darkAppearance", 0, 0, 0, 0) : 0;
+    static const char *appearanceSels[] = {
+        "lightAppearance", "darkAppearance",
+        "clearLightAppearance", "clearDarkAppearance",
+        "tintableAppearance",
+    };
+    uint64_t appearances[5] = {0};
+    int appearanceCount = 0;
+    for (size_t a = 0; a < sizeof(appearanceSels) / sizeof(appearanceSels[0]); a++) {
+        if (!r_is_objc_ptr(appearanceCls2) ||
+            !r_responds(appearanceCls2, appearanceSels[a])) {
+            continue;
+        }
+        uint64_t appearance = r_msg2(appearanceCls2, appearanceSels[a],
+                                     0, 0, 0, 0);
+        if (r_is_objc_ptr(appearance)) appearances[appearanceCount++] = appearance;
+    }
 
     int rungHits[4] = {0};
     int misses = 0;
-    int modelGrafted = 0;
-    if (imageDataByBundle.count <= kThemerBulkModelGraftCap) {
-        modelGrafted = themer_graft_icon_models_for_theme(imageDataByBundle,
+    // No bulk cap: graft + seed every entry now. On iOS 27 there is no
+    // app-side loop to lazy-graft the tail when its page becomes visible,
+    // so deferring large themes would leave them partly stock (C6). The
+    // cost is apply time and SB memory, both one-shot.
+    int modelGrafted = themer_graft_icon_models_for_theme(imageDataByBundle,
                                                           sharedCache,
-                                                          lightAppearance2,
-                                                          darkAppearance2,
+                                                          appearances,
+                                                          appearanceCount,
                                                           &misses);
-    } else {
-        printf("[THEMER] model pass deferred for large theme entries=%lu cap=%lu; "
-               "visible icons will lazy-graft during apply/repair\n",
-               (unsigned long)imageDataByBundle.count,
-               (unsigned long)kThemerBulkModelGraftCap);
-    }
     int applied = 0;
     for (int i = 0; i < nlv; i++) {
         applied += themer_iter_iconviews(lvs[i], imageDataByBundle, iconViewCls,
                                          rungHits, &misses);
     }
 
+    // SB-autonomous safety net + detach-proof stop state (iOS 27+; no-op
+    // below, where the app loop still owns repair).
+    themer_install_sb_repair_in_session(imageDataByBundle, modelGrafted,
+                                        misses);
+
     r_settle_us(prevSettle);
     uint64_t elapsedUS = themer_now_us() - startUS;
-    printf("[THEMER] done lists=%d model=%d applied=%d misses=%d rungs={1:%d,2:%d,3:%d,4:%d} cache=%d elapsed=%llums settle=%uus\n",
-           nlv, modelGrafted, applied, misses,
+    printf("[THEMER] done lists=%d model=%d/%lu applied=%d misses=%d rungs={1:%d,2:%d,3:%d,4:%d} cache=%d elapsed=%llums settle=%uus\n",
+           nlv, modelGrafted, (unsigned long)imageDataByBundle.count,
+           applied, misses,
            rungHits[0], rungHits[1], rungHits[2], rungHits[3],
            gThemerCacheCount,
            (unsigned long long)(elapsedUS / 1000ULL),
            kThemerApplySettleUS);
-    return applied > 0;
+    return applied > 0 || modelGrafted > 0;
 }
 
 bool themer_apply_in_session(const char *themePath)
@@ -2501,8 +3312,225 @@ bool themer_apply_in_session(const char *themePath)
     return themer_apply_data_in_session(dict);
 }
 
+// Full unthem. The old stop only released the app-side image cache and
+// claimed SpringBoard would re-render stock icons on its next layout pass;
+// with model grafts that was false — the CNDThemed subclass, associated
+// images, cache seeds, overlays and overrides all stayed. Stop now:
+//   1. reads the SB state dictionary (detach-proof bundle/icon/view lists),
+//   2. removes the SB-autonomous repair timer/observer,
+//   3. unthems every themed model icon found (bundle lookup + registry +
+//      state + visible views), verifying each class swap,
+//   4. purges the shared SBHIconImageCache entries for those icons
+//      (purgeCachedImagesForIcons:/updateImageForIcon:, 27.0.1 headers),
+//   5. clears pinned overlays and visible overrides (force, including
+//      showsSquareCorners) on stored + currently visible icon views,
+//   6. best-effort IconServices unseed (guarded removal selectors only),
+//   7. releases the app-side cache.
+// Returns false when a themed icon could not be reverted, so cleanup does
+// not report a restoration that did not happen. SnowBoard Lite shares this
+// stop: turning either tweak off unthems everything, as before.
 bool themer_stop_in_session(void)
 {
+    uint32_t prevSettle = r_settle_us(kThemerApplySettleUS);
+
+    NSMutableOrderedSet<NSString *> *bundles = [NSMutableOrderedSet orderedSet];
+    for (NSString *key in gThemerActiveThemeDataByBundle) {
+        if ([key isKindOfClass:NSString.class] && key.length > 0) {
+            [bundles addObject:key];
+        }
+    }
+    for (int i = 0; i < gThemerCacheCount; i++) {
+        if (!gThemerCache[i].bundle[0]) continue;
+        NSString *key = [NSString stringWithUTF8String:gThemerCache[i].bundle];
+        if (key.length > 0) [bundles addObject:key];
+    }
+
+    static uint64_t icons[kThemerRepairIconCap];
+    static uint64_t views[1024];
+    static uint64_t overlays[kThemerRepairViewCap];
+    int iconCount = 0;
+    int viewCount = 0;
+    int overlayCount = 0;
+    for (int i = 0; i < gThemerRepairIconCount; i++) {
+        themer_track_unique(icons, &iconCount, kThemerRepairIconCap,
+                            gThemerRepairIcons[i]);
+    }
+    for (int i = 0; i < gThemerRepairIconViewCount; i++) {
+        themer_track_unique(views, &viewCount, 1024, gThemerRepairIconViews[i]);
+    }
+    for (int i = 0; i < gThemerRepairOverlayCount; i++) {
+        themer_track_unique(overlays, &overlayCount, kThemerRepairViewCap,
+                            gThemerRepairOverlays[i]);
+    }
+
+    // State dictionary first: after detach this is the only record of what
+    // was themed. Retain everything collected so clearing the dictionary
+    // (which releases its arrays) cannot deallocate a target mid-stop.
+    uint64_t sharedCache = gThemerSharedIconImageCache;
+    uint64_t dict = themer_state_dict();
+    if (dict) {
+        uint64_t stateBundles = themer_dict_get(dict, "bundles");
+        if (r_is_objc_ptr(stateBundles) &&
+            r_responds_main(stateBundles, "count")) {
+            uint64_t n = r_msg2_main(stateBundles, "count", 0, 0, 0, 0);
+            if (n > 4096) n = 4096;
+            for (uint64_t i = 0; i < n; i++) {
+                uint64_t bid = r_msg2_main(stateBundles, "objectAtIndex:",
+                                           i, 0, 0, 0);
+                char buf[160] = {0};
+                if (r_is_objc_ptr(bid) && r_read_nsstring(bid, buf, sizeof(buf)) &&
+                    buf[0]) {
+                    NSString *key = [NSString stringWithUTF8String:buf];
+                    if (key.length > 0) [bundles addObject:key];
+                }
+            }
+        }
+        struct { const char *key; uint64_t *items; int *count; int cap; } lists[] = {
+            { "icons", icons, &iconCount, kThemerRepairIconCap },
+            { "iconViews", views, &viewCount, 1024 },
+            { "overlays", overlays, &overlayCount, kThemerRepairViewCap },
+        };
+        for (size_t l = 0; l < sizeof(lists) / sizeof(lists[0]); l++) {
+            uint64_t array = themer_dict_get(dict, lists[l].key);
+            if (!r_is_objc_ptr(array) || !r_responds_main(array, "count")) continue;
+            uint64_t n = r_msg2_main(array, "count", 0, 0, 0, 0);
+            if (n > 4096) n = 4096;
+            for (uint64_t i = 0; i < n; i++) {
+                uint64_t item = r_msg2_main(array, "objectAtIndex:", i, 0, 0, 0);
+                themer_track_unique(lists[l].items, lists[l].count,
+                                    lists[l].cap, item);
+            }
+        }
+        uint64_t stateCache = themer_dict_get(dict, "sharedCache");
+        if (r_is_objc_ptr(stateCache)) sharedCache = stateCache;
+    }
+    for (int i = 0; i < iconCount; i++) r_msg2(icons[i], "retain", 0, 0, 0, 0);
+    for (int i = 0; i < viewCount; i++) r_msg2(views[i], "retain", 0, 0, 0, 0);
+    for (int i = 0; i < overlayCount; i++) r_msg2(overlays[i], "retain", 0, 0, 0, 0);
+
+    // Repair off before untheming, so the timer cannot reload themed icons
+    // mid-teardown.
+    themer_remove_sb_repair();
+
+    // Currently visible icon views (mounted since apply / pooled views the
+    // registry never saw) and their icons.
+    uint64_t listViewCls = r_class("SBIconListView");
+    uint64_t iconViewCls = r_class("SBIconView");
+    enum { LV_CAP = 64 };
+    uint64_t lvs[LV_CAP];
+    int nlv = (r_is_objc_ptr(listViewCls) && r_is_objc_ptr(iconViewCls))
+        ? sb_collect_views_in_windows_main(listViewCls, lvs, LV_CAP) : 0;
+    for (int i = 0; i < nlv; i++) {
+        enum { IV_CAP = 256 };
+        uint64_t ivs[IV_CAP];
+        int n = sb_collect_views_main(lvs[i], iconViewCls, ivs, IV_CAP);
+        for (int j = 0; j < n; j++) {
+            int before = viewCount;
+            themer_track_unique(views, &viewCount, 1024, ivs[j]);
+            if (viewCount > before) r_msg2(ivs[j], "retain", 0, 0, 0, 0);
+            uint64_t icon = themer_application_icon_for_iconview(ivs[j]);
+            before = iconCount;
+            themer_track_unique(icons, &iconCount, kThemerRepairIconCap, icon);
+            if (iconCount > before) r_msg2(icon, "retain", 0, 0, 0, 0);
+        }
+    }
+    if (!r_is_objc_ptr(sharedCache) && nlv > 0) {
+        sharedCache = themer_shared_icon_image_cache(lvs, nlv);
+    }
+
+    // Model icons by bundle lookup (covers grafts whose pointer was never
+    // registered, e.g. applied by an older build in this SB incarnation).
+    int lookupMisses = 0;
+    for (NSString *key in bundles) {
+        uint64_t icon = themer_lookup_model_icon_for_bundle(key.UTF8String);
+        if (!r_is_objc_ptr(icon)) {
+            lookupMisses++;
+            continue;
+        }
+        int before = iconCount;
+        themer_track_unique(icons, &iconCount, kThemerRepairIconCap, icon);
+        if (iconCount > before) r_msg2(icon, "retain", 0, 0, 0, 0);
+    }
+
+    int themedFound = 0;
+    int unthemed = 0;
+    for (int i = 0; i < iconCount; i++) {
+        if (!themer_icon_is_themed(icons[i])) continue;
+        themedFound++;
+        char bundle[128] = {0};
+        (void)themer_lookup_icon_bundle(icons[i], bundle, sizeof(bundle));
+        if (themer_unthem_model_icon_ptr(icons[i],
+                                         bundle[0] ? bundle : "?")) {
+            unthemed++;
+        }
+    }
+
+    // Shared cache: purge our seeded entries and ask for stock re-render.
+    int cachePurged = 0;
+    if (r_is_objc_ptr(sharedCache) && iconCount > 0) {
+        if (r_responds_main(sharedCache, "purgeCachedImagesForIcons:")) {
+            uint64_t array = themer_remote_array(icons, iconCount);
+            if (r_is_objc_ptr(array)) {
+                r_msg2_main(sharedCache, "purgeCachedImagesForIcons:",
+                            array, 0, 0, 0);
+                r_msg2(array, "release", 0, 0, 0, 0);
+                cachePurged = iconCount;
+            }
+        }
+        if (r_responds_main(sharedCache, "updateImageForIcon:")) {
+            for (int i = 0; i < iconCount; i++) {
+                r_msg2_main(sharedCache, "updateImageForIcon:", icons[i], 0, 0, 0);
+            }
+        }
+    }
+
+    int overlaysRemoved = 0;
+    int overridesCleared = 0;
+    for (int i = 0; i < viewCount; i++) {
+        if (themer_clear_dynamic_overlay(views[i])) overlaysRemoved++;
+        if (themer_clear_visible_override_ex(views[i], true)) overridesCleared++;
+    }
+    for (int i = 0; i < overlayCount; i++) {
+        if (r_responds_main(overlays[i], "superview") &&
+            r_is_objc_ptr(r_msg2_main(overlays[i], "superview", 0, 0, 0, 0))) {
+            if (r_responds_main(overlays[i], "setHidden:")) {
+                r_msg2_main(overlays[i], "setHidden:", 1, 0, 0, 0);
+            }
+            if (r_responds_main(overlays[i], "removeFromSuperview")) {
+                r_msg2_main(overlays[i], "removeFromSuperview", 0, 0, 0, 0);
+            }
+            overlaysRemoved++;
+        }
+    }
+    // Rebuild mounted Clock/Calendar views once more now that the model
+    // class is stock again, so the live renderer returns instead of the
+    // generic image view keeping the last themed contents.
+    for (int i = 0; i < viewCount; i++) {
+        char bundle[128] = {0};
+        if (!themer_read_bundle_for_iconview(views[i], bundle, sizeof(bundle))) {
+            continue;
+        }
+        if (!themer_is_dynamic_bundle(bundle)) continue;
+        if (r_responds_main(views[i], "_updateIconImageViewAnimated:")) {
+            r_msg2_main(views[i], "_updateIconImageViewAnimated:", 0, 0, 0, 0);
+        }
+        uint64_t icon = themer_application_icon_for_iconview(views[i]);
+        if (r_is_objc_ptr(icon)) (void)themer_notify_icon_image_changed(icon);
+    }
+
+    // IconServices seeds (notification icons). Guarded removal only; the
+    // count that could not be removed is reported, not hidden (C5).
+    int iconServicesAttempted = 0;
+    int iconServicesRemoved = 0;
+    for (NSString *key in bundles) {
+        iconServicesAttempted++;
+        iconServicesRemoved += themer_unseed_iconservices_cache(key.UTF8String);
+    }
+
+    for (int i = 0; i < iconCount; i++) r_msg2(icons[i], "release", 0, 0, 0, 0);
+    for (int i = 0; i < viewCount; i++) r_msg2(views[i], "release", 0, 0, 0, 0);
+    for (int i = 0; i < overlayCount; i++) r_msg2(overlays[i], "release", 0, 0, 0, 0);
+
     int released = 0;
     for (int i = 0; i < gThemerCacheCount; i++) {
         if (r_is_objc_ptr(gThemerCache[i].image)) {
@@ -2520,6 +3548,8 @@ bool themer_stop_in_session(void)
     }
     gThemerCacheCount = 0;
     themer_reset_icon_bundle_cache();
+    themer_clear_repair_registry();
+    gThemerSharedIconImageCache = 0;
     gThemerActiveThemeDataByBundle = nil;
     gThemerRung = -1;
     gThemerHasUpdateAfter = false;
@@ -2528,8 +3558,15 @@ bool themer_stop_in_session(void)
     gThemerModelProbeLogged = false;
     gThemerIconServicesProbeLogged = false;
     gThemerVisiblePolicyLogged = false;
-    printf("[THEMER] stop released=%d\n", released);
-    return true;
+
+    printf("[THEMER] stop unthemed=%d/%d bundles=%lu lookupMisses=%d "
+           "overlaysRemoved=%d overridesCleared=%d cachePurged=%d "
+           "iconServicesRemoved=%d/%d released=%d\n",
+           unthemed, themedFound, (unsigned long)bundles.count, lookupMisses,
+           overlaysRemoved, overridesCleared, cachePurged,
+           iconServicesRemoved, iconServicesAttempted, released);
+    r_settle_us(prevSettle);
+    return unthemed == themedFound;
 }
 
 void themer_forget_remote_state(void)
@@ -2542,6 +3579,8 @@ void themer_forget_remote_state(void)
     }
     gThemerCacheCount = 0;
     themer_reset_icon_bundle_cache();
+    themer_clear_repair_registry();
+    gThemerSharedIconImageCache = 0;
     gThemerActiveThemeDataByBundle = nil;
     gThemerRung = -1;
     gThemerHasUpdateAfter = false;

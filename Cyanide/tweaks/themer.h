@@ -49,8 +49,13 @@ bool themer_repaint_dynamic_cached_views_in_session(void);
 bool themer_repaint_visible_theme_views_in_session(void);
 #endif
 
-// Release the in-SB UIImage cache. SB will re-render native icons on its
-// next layout pass.
+// Fully unthem: revert every grafted model icon to its stock class, purge
+// seeded icon-image cache entries, clear pinned overlays and visible
+// overrides, remove the iOS 27 SB-autonomous repair timer/observer, and
+// release the in-SB UIImage cache. Works after session detach via the
+// SpringBoard-resident state dictionary. Returns false when a themed icon
+// could not be reverted (see [THEMER] stop log for the denominator).
+// SnowBoard Lite shares this stop: disabling either tweak unthems all.
 bool themer_stop_in_session(void);
 
 // Drop local pointer cache without touching SpringBoard. Call from the

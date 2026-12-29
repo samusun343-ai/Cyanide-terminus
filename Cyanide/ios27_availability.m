@@ -36,8 +36,9 @@ NSString *ios27_unavailable_key(NSString *enabledKey)
             kSettingsNSBarEnabled:           kLive,
             kSettingsNiceBarLiteEnabled:     kLive,
             kSettingsAxonLiteEnabled:        kLive,
-            kSettingsThemerEnabled:          kLive,
-            kSettingsSnowBoardLiteEnabled:   kLive,
+            // Themer/SnowBoardLite are SpringBoard-autonomous on 27
+            // (graft+seed+SB repair timer/observer, cleanup entry NO/NO);
+            // not blocked. App-side live loop stays off on 27.
             // LiveWP is SpringBoard-autonomous (state + dim/undim observers,
             // cleanup entry NO/NO); not blocked.
             kSettingsStageStripEnabled:      kLive,
