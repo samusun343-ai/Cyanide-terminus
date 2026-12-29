@@ -5163,6 +5163,8 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                (unsigned long long)mask330);
         fflush(stdout);
         usleep(30000);
+        // Round 4 (#150): offset-form winVA fix (round-3 compared VM_MIN-form
+        // vs offset-form region bases -> found=0; samples land in region j0).
         // Round 3 (#149): mechanically derived tag-byte location.
         // Init fn fe000ae09c04 builds a VA window of 16KB tag frames:
         // frame f (f = pa>>18) at winBase + f*0x4000, tag byte at
@@ -5222,7 +5224,7 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
             if (!sp->plain || !sp->pa) continue;
             uint64_t f = sp->pa >> 18;
             uint64_t off = (sp->pa >> 4) & 0x3fffULL;
-            uint64_t winVA = 0xfffffe0000000000ULL + winOffBase + (f << 14) + off;
+            uint64_t winVA = winOffBase + (f << 14) + off;  // offset form (region table stores offset-form VAbase)
             shFf[si] = f;
             shFoff[si] = off;
             shFwin[si] = winVA;
