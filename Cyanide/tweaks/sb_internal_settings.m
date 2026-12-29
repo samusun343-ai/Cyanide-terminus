@@ -141,6 +141,39 @@ static void sbis_log_gates(uint64_t controller)
     if (r_is_objc_ptr(platform) && r_responds(platform, "isInternalInstall"))
         internal = (r_msg2_main(platform, "isInternalInstall", 0, 0, 0, 0) & 0xff) ? 1 : 0;
     printf("[SBINTERNAL] diag: gate isInternalInstall=%d\n", internal);
+    // PTDefaults (PrototypeTools) is the second gate: _eventShowsUI:
+    // requires prototypeSettingsEnabled plus the per-event ShowsUI
+    // flag (VolumeUpShowsUI etc., defaults keys PrototypeSettings-
+    // Enabled/ActivePrototypingEnabled/RemotePrototypingEnabled).
+    // No Control Center button or status-bar gesture entry exists in
+    // the 27.0.1 SpringBoard binary; the entry is the hardware key
+    // event, and showOrHide is gone.
+    uint64_t defaultsCls = r_class("PTDefaults");
+    uint64_t defaults = r_is_objc_ptr(defaultsCls)
+        ? r_msg2_main(defaultsCls, "sharedInstance", 0, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(defaults)) {
+        const char *keys[] = { "prototypeSettingsEnabled",
+                               "activePrototypingEnabled",
+                               "remotePrototypingEnabled",
+                               "volumeUpShowsUI", "volumeDownShowsUI",
+                               "ringerSwitchShowsUI", "ringerButtonShowsUI" };
+        for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+            int value = -1;
+            if (r_responds(defaults, keys[i]))
+                value = (r_msg2_main(defaults, keys[i], 0, 0, 0, 0) & 0xff) ? 1 : 0;
+            printf("[SBINTERNAL] diag: PTDefaults %s=%d\n", keys[i], value);
+        }
+        // Enabling the feature is part of the proper route: set the
+        // same defaults the internal settings UI would set.
+        const char *setters[] = { "setPrototypeSettingsEnabled:",
+                                  "setActivePrototypingEnabled:",
+                                  "setRemotePrototypingEnabled:",
+                                  "setVolumeUpShowsUI:" };
+        for (unsigned i = 0; i < sizeof(setters) / sizeof(setters[0]); i++)
+            if (r_responds(defaults, setters[i]))
+                r_msg2_main(defaults, setters[i], 1, 0, 0, 0);
+        printf("[SBINTERNAL] diag: PTDefaults enables set\n");
+    }
     if (r_is_objc_ptr(controller) && r_responds(controller, "_shouldSendEvent:")) {
         for (uint64_t event = 1; event <= 4; event++) {
             uint64_t should = r_msg2_main(controller, "_shouldSendEvent:",
