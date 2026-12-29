@@ -5092,17 +5092,6 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                    (unsigned int)((curW >> 56) & 0xfULL), idxW, parityW,
                    (unsigned long long)troV);
             fflush(stdout);
-            int taskHits = 0;
-            for (uint32_t toff = 0; toff + 8 <= krw_thread_zone_elemsize; toff += 8) {
-                uint64_t v = kread64(curW + toff);
-                if (v && selfTask &&
-                    rc_plain_kernel_ptr(v) == rc_plain_kernel_ptr(selfTask)) {
-                    printf("[td] shW3 i=%d taskFieldOff=%x val=%llx\n",
-                           wi, toff, (unsigned long long)v);
-                    fflush(stdout);
-                    if (++taskHits >= 4) break;
-                }
-            }
             uint64_t nxtW = kread64(curW + off_thread_task_threads_next);
             if (!nxtW || nxtW == headRawW) break;
             uint64_t pickW = nxtW;
@@ -5597,6 +5586,30 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
 
 static bool rc_entry_thread_belongs(uint64_t thread, uint64_t task) {
     if (!thread || !task || !is_kaddr_valid(thread)) return false;
+    // Stored-form fast path (#158): device boots 14:07/14:16 proved
+    // raw stored thread-base pointers dereference through the
+    // carrier (10 of 12 presented elements: stored tag == granule
+    // tag; exceptions are tail/oldest elements -- panic-140734
+    // class, stored a vs granule d). Present as-is, read t_tro in
+    // stored form, validate tro plausibility (tro-zone PA
+    // alignment). The tro+off owner deref stays funnel-refused
+    // (t_tro is stored canonical); plausibility stands when the
+    // owner read refuses, exact plain-compare wins when it lands.
+    if (((thread >> 56) & 0xf0ULL) == 0xf0ULL &&
+        ((thread >> 56) & 0xffULL) != 0xffULL &&
+        ((thread >> 48) & 0xffULL) == 0xffULL) {
+        uint64_t troS = kread64(thread + off_thread_t_tro);
+        uint64_t troPA = 0;
+        if (troS && krw_tro_zone_elemsize &&
+            rc_pa_for_canon(rc_canonical_from_raw44(troS), &troPA) &&
+            ((troPA & 0x3fffULL) % krw_tro_zone_elemsize) == 0) {
+            uint64_t ttask = kread64(troS + off_thread_ro_tro_task);
+            if (ttask)
+                return rc_plain_kernel_ptr(ttask) == rc_plain_kernel_ptr(task);
+            return true;  // owner deref refused; tro plausibility stands
+        }
+        return false;
+    }
     // NEVER dereference a raw entry: canonical forms fault the
     // tag check (071739) and stored-form entries carry transformed
     // tag bits vs the granule (panic 082305: attempted d, granule
@@ -5679,6 +5692,21 @@ static uint64_t rc_thread_from_task_entry(uint64_t entry, uint64_t task) {
     if (entry == task + off_task_threads_next) return entry;
     rc_learn_thread_tag(g_RC_dummyThreadAddr);
     rc_learn_thread_tag(g_RC_selfThreadAddr);
+    // Stored-form candidates first (#158): base form (device-proven
+    // for the task+0x50 head value, #143) then link form
+    // (entry-tt). belongs() validates stored presentation
+    // directly. Head elements matched stored==granule on every
+    // observed boot; tail anomalies do not affect first-thread
+    // resolution.
+    if (((entry >> 56) & 0xf0ULL) == 0xf0ULL &&
+        ((entry >> 56) & 0xffULL) != 0xffULL &&
+        ((entry >> 48) & 0xffULL) == 0xffULL) {
+        if (rc_entry_thread_belongs(entry, task)) return entry;
+        if (off_thread_task_threads_next && entry > off_thread_task_threads_next) {
+            uint64_t base = entry - off_thread_task_threads_next;
+            if (rc_entry_thread_belongs(base, task)) return base;
+        }
+    }
     uint64_t tagged = rc_retag_thread_entry(entry);
     if (rc_entry_thread_belongs(tagged, task)) return tagged;
     if (tagged != entry && rc_entry_thread_belongs(entry, task)) return tagged;
