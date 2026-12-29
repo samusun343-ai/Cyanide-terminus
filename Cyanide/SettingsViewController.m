@@ -10846,7 +10846,7 @@ void settings_register_defaults(void)
         kSettingsGravityLiteMagnitudePct: @100,
         kSettingsGravityLiteBouncePct: @50,
         kSettingsGravityLiteFrictionPct: @50,
-        kSettingsGravityLiteResistancePct: @50,
+        kSettingsGravityLiteResistancePct: @20,
         kSettingsGravityLiteAngularResistancePct: @0,
         kSettingsGravityLiteWidgetsEnabled: @YES,
         kSettingsGravityLiteShakeEnabled: @YES,
