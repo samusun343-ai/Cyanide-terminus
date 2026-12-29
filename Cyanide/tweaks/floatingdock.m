@@ -211,14 +211,23 @@ static bool floatingdock_patch_gate(uint64_t controllerCls,
 
 static uint64_t floatingdock_create_controller(uint64_t iconController, uint64_t scene)
 {
+    // iOS 27 successor (24A446 SBHomeScreenController):
+    // createFloatingDockControllerIfSupportedForWindowScene: — the support
+    // IMPs are patched before this runs, so "if supported" passes.
+    if (r_responds(iconController, "createFloatingDockControllerIfSupportedForWindowScene:")) {
+        return r_msg2_main(iconController, "createFloatingDockControllerIfSupportedForWindowScene:", scene, 0, 0, 0);
+    }
     if (r_responds(iconController, "createFloatingDockControllerForWindowScene:")) {
         return r_msg2_main(iconController, "createFloatingDockControllerForWindowScene:", scene, 0, 0, 0);
     }
 
     if (!r_responds(scene, "homeScreenController")) return 0;
     uint64_t homeScreenController = r_msg2(scene, "homeScreenController", 0, 0, 0, 0);
-    if (!r_is_objc_ptr(homeScreenController) ||
-        !r_responds(homeScreenController, "createFloatingDockControllerForWindowScene:")) {
+    if (!r_is_objc_ptr(homeScreenController)) return 0;
+    if (r_responds(homeScreenController, "createFloatingDockControllerIfSupportedForWindowScene:")) {
+        return r_msg2_main(homeScreenController, "createFloatingDockControllerIfSupportedForWindowScene:", scene, 0, 0, 0);
+    }
+    if (!r_responds(homeScreenController, "createFloatingDockControllerForWindowScene:")) {
         return 0;
     }
     return r_msg2_main(homeScreenController, "createFloatingDockControllerForWindowScene:", scene, 0, 0, 0);
@@ -248,7 +257,8 @@ static bool floatingdock_controller_is_reusable(uint64_t controller)
     }
     if (!r_responds(controller, "floatingDockWindow") &&
         !r_responds(controller, "registerForWindowScene:") &&
-        !r_responds(controller, "presentFloatingDockIfDismissedAnimated:completionHandler:")) {
+        !(r_responds(controller, "presentFloatingDockIfDismissedAnimated:presentationSource:completionHandler:") ||
+         r_responds(controller, "presentFloatingDockIfDismissedAnimated:completionHandler:"))) {
         return false;
     }
 
