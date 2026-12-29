@@ -1013,16 +1013,25 @@ static bool stagestrip_bid_is_self(const char *bid)
 static uint64_t stagestrip_main_scene_manager(void)
 {
     uint64_t cls = r_class("SBSceneManagerCoordinator");
-    if (!r_is_objc_ptr(cls)) {
-        printf("[STAGE] mgr: SBSceneManagerCoordinator class missing\n");
-        return 0;
+    if (r_is_objc_ptr(cls) && r_responds(cls, "mainDisplaySceneManager")) {
+        uint64_t mgr = r_msg2_main(cls, "mainDisplaySceneManager", 0, 0, 0, 0);
+        if (r_is_objc_ptr(mgr)) return mgr;
     }
-    uint64_t mgr = r_msg2_main(cls, "mainDisplaySceneManager", 0, 0, 0, 0);
-    if (!r_is_objc_ptr(mgr)) {
-        printf("[STAGE] mgr: mainDisplaySceneManager nil\n");
-        return 0;
+    // iOS 27 successor (24A446): SBSceneManagerCoordinator is gone;
+    // SpringBoard.sceneManager (readonly SBSceneManager property) is the
+    // main-display manager. UIApplication.sharedApplication is SpringBoard.
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = r_is_objc_ptr(appCls)
+        ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(app) && r_responds(app, "sceneManager")) {
+        uint64_t mgr = r_msg2_main(app, "sceneManager", 0, 0, 0, 0);
+        if (r_is_objc_ptr(mgr)) {
+            printf("[STAGE] mgr: via SpringBoard.sceneManager (iOS 27)\n");
+            return mgr;
+        }
     }
-    return mgr;
+    printf("[STAGE] mgr: no scene manager route\n");
+    return 0;
 }
 
 // iOS 26 SpringBoard has a first-party "always live rendering" path used by
