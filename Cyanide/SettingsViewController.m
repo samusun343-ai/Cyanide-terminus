@@ -57,6 +57,8 @@
 #import "tweaks/livewp.h"
 #import "tweaks/gravitylite.h"
 #import "tweaks/lockglyph.h"
+#import "tweaks/shylabels.h"
+#import "tweaks/cozybadges.h"
 #import "tweaks/sb_internal_settings.h"
 #import "tweaks/mascot.h"
 #import "tweak_webapp.h"
@@ -631,6 +633,8 @@ NSString * const kSettingsSwitcherAutoCloseBundles = @"SwitcherAutoCloseBundles"
 NSString * const kSettingsInstallRightAway = @"InstallRightAway";
 NSString * const kSettingsFastLockXLiteEnabled = @"FastLockXLiteEnabled";
 NSString * const kSettingsLockGlyphEnabled = @"LockGlyphEnabled";
+NSString * const kSettingsShyLabelsEnabled = @"ShyLabelsEnabled";
+NSString * const kSettingsCozyBadgesEnabled = @"CozyBadgesEnabled";
 NSString * const kSettingsSBInternalSettingsEnabled = @"SBInternalSettingsEnabled";
 NSString * const kSettingsMascotEnabled = @"MascotEnabled";
 static NSString * const kSettingsMascotModel = @"MascotModel";
@@ -650,6 +654,21 @@ static NSString * const kSettingsLockGlyphAlphaPct = @"LockGlyphAlphaPct";
 static NSString * const kSettingsLockGlyphSpeedPct = @"LockGlyphSpeedPct";
 static NSString * const kSettingsLockGlyphLoop = @"LockGlyphLoop";
 static NSString * const kSettingsLockGlyphHideOriginal = @"LockGlyphHideOriginal";
+static NSString * const kSettingsShyLabelsHideDelay = @"ShyLabelsHideDelay";
+static NSString * const kSettingsShyLabelsFadeDuration = @"ShyLabelsFadeDuration";
+static NSString * const kSettingsShyLabelsApplyToDock = @"ShyLabelsApplyToDock";
+static NSString * const kSettingsCozyBadgesHideLabels = @"CozyBadgesHideLabels";
+static NSString * const kSettingsCozyBadgesEnableDock = @"CozyBadgesEnableDock";
+static NSString * const kSettingsCozyBadgesHideDockLabels = @"CozyBadgesHideDockLabels";
+static NSString * const kSettingsCozyBadgesBgEnabled = @"CozyBadgesBgEnabled";
+static NSString * const kSettingsCozyBadgesBgAuto = @"CozyBadgesBgAuto";
+static NSString * const kSettingsCozyBadgesTextEnabled = @"CozyBadgesTextEnabled";
+static NSString * const kSettingsCozyBadgesTextAuto = @"CozyBadgesTextAuto";
+static NSString * const kSettingsCozyBadgesTextReplacement = @"CozyBadgesTextReplacement";
+static NSString * const kSettingsCozyBadgesSingular = @"CozyBadgesSingular";
+static NSString * const kSettingsCozyBadgesPlural = @"CozyBadgesPlural";
+static NSString * const kSettingsCozyBadgesCornerRadius = @"CozyBadgesCornerRadius";
+static NSString * const kSettingsCozyBadgesFontSize = @"CozyBadgesFontSize";
 static NSString * const kSettingsSBInternalDomain = @"SBInternalDomain";
 static NSString * const kSettingsFastLockXLiteBlockMusic = @"FastLockXLiteBlockMusic";
 static NSString * const kSettingsFastLockXLiteBlockFlashlight = @"FastLockXLiteBlockFlashlight";
@@ -1353,6 +1372,43 @@ static bool settings_stop_mascot_registered(BOOL springboardWillDie)
     return mascot_stop_in_session();
 }
 
+static bool settings_stop_shylabels_registered(BOOL springboardWillDie)
+{
+    (void)springboardWillDie;
+    return shylabels_stop_in_session();
+}
+static bool settings_stop_cozybadges_registered(BOOL springboardWillDie)
+{
+    (void)springboardWillDie;
+    return cozybadges_stop_in_session();
+}
+static ShyLabelsConfig settings_shylabels_config_from_defaults(NSUserDefaults *d)
+{
+    ShyLabelsConfig config = {0};
+    config.hideDelay = [d doubleForKey:kSettingsShyLabelsHideDelay];
+    config.fadeDuration = [d doubleForKey:kSettingsShyLabelsFadeDuration];
+    config.applyToDock = [d boolForKey:kSettingsShyLabelsApplyToDock];
+    return config;
+}
+static CozyBadgesConfig settings_cozybadges_config_from_defaults(NSUserDefaults *d)
+{
+    CozyBadgesConfig config = {0};
+    config.hideLabels = [d boolForKey:kSettingsCozyBadgesHideLabels];
+    config.enableDock = [d boolForKey:kSettingsCozyBadgesEnableDock];
+    config.hideDockLabels = [d boolForKey:kSettingsCozyBadgesHideDockLabels];
+    config.backgroundEnabled = [d boolForKey:kSettingsCozyBadgesBgEnabled];
+    config.backgroundAutoColor = [d boolForKey:kSettingsCozyBadgesBgAuto];
+    config.backgroundAlpha = 1.0;
+    config.textColorEnabled = [d boolForKey:kSettingsCozyBadgesTextEnabled];
+    config.textAutoColor = [d boolForKey:kSettingsCozyBadgesTextAuto];
+    config.textAlpha = 1.0;
+    config.textReplacementEnabled = [d boolForKey:kSettingsCozyBadgesTextReplacement];
+    config.singularText = [d stringForKey:kSettingsCozyBadgesSingular];
+    config.pluralText = [d stringForKey:kSettingsCozyBadgesPlural];
+    config.cornerRadius = [d doubleForKey:kSettingsCozyBadgesCornerRadius];
+    config.fontSize = [d doubleForKey:kSettingsCozyBadgesFontSize];
+    return config;
+}
 static MascotConfig settings_mascot_config_from_defaults(NSUserDefaults *d)
 {
     MascotConfig config = {0};
@@ -1416,6 +1472,8 @@ static void settings_each_springboard_cleanup_entry(void (^block)(const Settings
         { kSettingsRepoTweaksEnabled, "RepoTweaks", NULL, settings_stop_repotweaks_registered, NULL, NULL, YES, YES },
         // BOTH NO: LockGlyph observers/views live in SpringBoard on their own.
         { kSettingsLockGlyphEnabled, "LockGlyph", NULL, settings_stop_lockglyph_registered, lockglyph_forget_remote_state, NULL, NO, NO },
+        { kSettingsShyLabelsEnabled, "ShyLabels", NULL, settings_stop_shylabels_registered, shylabels_forget_remote_state, NULL, NO, NO },
+        { kSettingsCozyBadgesEnabled, "CozyBadges", NULL, settings_stop_cozybadges_registered, cozybadges_forget_remote_state, NULL, NO, NO },
         // BOTH NO: the internal settings window lives in SpringBoard on its own.
         { kSettingsSBInternalSettingsEnabled, "SB Internal Settings", NULL, settings_stop_sbinternal_registered, sb_internal_settings_forget_remote_state, NULL, NO, NO },
         // BOTH NO: the mascot window/animations live in SpringBoard on their own.
@@ -1753,6 +1811,8 @@ static NSSet<NSString *> *settings_springboard_oneshot_keys(void)
             kSettingsLockedPreviewsEnabled,
             kSettingsSwitcherAutoCloseEnabled,
             kSettingsLockGlyphEnabled,
+            kSettingsShyLabelsEnabled,
+            kSettingsCozyBadgesEnabled,
             kSettingsSBInternalSettingsEnabled,
             kSettingsMascotEnabled,
             kSettingsDSDisableAppLibrary,
@@ -9514,6 +9574,14 @@ static BOOL settings_key_is_lockglyph(NSString *key)
            [key isEqualToString:kSettingsLockGlyphHideOriginal];
 }
 
+static BOOL settings_key_is_shylabels(NSString *key)
+{
+    return [key hasPrefix:@"ShyLabels"];
+}
+static BOOL settings_key_is_cozybadges(NSString *key)
+{
+    return [key hasPrefix:@"CozyBadges"];
+}
 static BOOL settings_key_is_sbinternal(NSString *key)
 {
     return [key isEqualToString:kSettingsSBInternalSettingsEnabled] ||
@@ -10193,6 +10261,38 @@ static void settings_schedule_live_apply_for_key(NSString *key)
                 dispatch_async(dispatch_get_global_queue(0, 0), ^{
                     @synchronized (settings_rc_lock()) {
                         if (g_springboard_rc_ready) lockglyph_stop_in_session();
+                    }
+                });
+            }
+        }
+        return;
+    }
+
+    if (settings_key_is_shylabels(key) || settings_key_is_cozybadges(key)) {
+        BOOL shy = settings_key_is_shylabels(key);
+        NSString *enabledKey = shy ? kSettingsShyLabelsEnabled : kSettingsCozyBadgesEnabled;
+        if ([d boolForKey:enabledKey] && g_springboard_rc_ready) {
+            dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                @synchronized (settings_rc_lock()) {
+                    if (settings_cleanup_in_progress() ||
+                        ![d boolForKey:enabledKey] || !g_springboard_rc_ready) return;
+                    bool ok = shy ? shylabels_apply_in_session(settings_shylabels_config_from_defaults(d))
+                                  : cozybadges_apply_in_session(settings_cozybadges_config_from_defaults(d));
+                    settings_mark_tweak_applied(enabledKey, ok && [d boolForKey:enabledKey]);
+                    printf("[SETTINGS] live %s apply result=%d\n", shy ? "ShyLabels" : "CozyBadges", ok);
+                }
+                settings_notify_package_queue_changed_async();
+            });
+        } else if (![d boolForKey:enabledKey]) {
+            settings_mark_tweak_applied(enabledKey, NO);
+            settings_notify_package_queue_changed_async();
+            if (g_springboard_rc_ready) {
+                dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                    @synchronized (settings_rc_lock()) {
+                        if (g_springboard_rc_ready) {
+                            if (shy) shylabels_stop_in_session();
+                            else cozybadges_stop_in_session();
+                        }
                     }
                 });
             }
@@ -10896,6 +10996,23 @@ void settings_register_defaults(void)
         kSettingsLockGlyphSpeedPct: @100,
         kSettingsLockGlyphLoop: @YES,
         kSettingsLockGlyphHideOriginal: @YES,
+        kSettingsShyLabelsEnabled: @NO,
+        kSettingsShyLabelsHideDelay: @1.0,
+        kSettingsShyLabelsFadeDuration: @0.25,
+        kSettingsShyLabelsApplyToDock: @NO,
+        kSettingsCozyBadgesEnabled: @NO,
+        kSettingsCozyBadgesHideLabels: @NO,
+        kSettingsCozyBadgesEnableDock: @YES,
+        kSettingsCozyBadgesHideDockLabels: @YES,
+        kSettingsCozyBadgesBgEnabled: @YES,
+        kSettingsCozyBadgesBgAuto: @YES,
+        kSettingsCozyBadgesTextEnabled: @YES,
+        kSettingsCozyBadgesTextAuto: @YES,
+        kSettingsCozyBadgesTextReplacement: @YES,
+        kSettingsCozyBadgesSingular: @"{count} notification",
+        kSettingsCozyBadgesPlural: @"{count} notifications",
+        kSettingsCozyBadgesCornerRadius: @9,
+        kSettingsCozyBadgesFontSize: @12,
         kSettingsSBInternalSettingsEnabled: @NO,
         kSettingsSBInternalDomain: @"",
         kSettingsMascotEnabled: @NO,
@@ -11154,6 +11271,8 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runLockGlyph = settings_enabled_tweak_should_run(d, kSettingsLockGlyphEnabled, springBoardPendingOnly);
             BOOL runSBInternal = settings_enabled_tweak_should_run(d, kSettingsSBInternalSettingsEnabled, springBoardPendingOnly);
             BOOL runMascot = settings_enabled_tweak_should_run(d, kSettingsMascotEnabled, springBoardPendingOnly);
+            BOOL runShyLabels = settings_enabled_tweak_should_run(d, kSettingsShyLabelsEnabled, springBoardPendingOnly);
+            BOOL runCozyBadges = settings_enabled_tweak_should_run(d, kSettingsCozyBadgesEnabled, springBoardPendingOnly);
             BOOL runThemer = settings_enabled_tweak_should_run(d, kSettingsThemerEnabled, springBoardPendingOnly);
             BOOL runSnowBoardLite = settings_enabled_tweak_should_run(d, kSettingsSnowBoardLiteEnabled, springBoardPendingOnly);
             BOOL runLiveWP = settings_enabled_tweak_should_run(d, kSettingsLiveWPEnabled, springBoardPendingOnly);
@@ -11184,7 +11303,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL cleanupDisabledSpringBoardTweaks = settings_disabled_applied_springboard_cleanup_needed(d);
             NSSet<NSString *> *scopedKeys = pendingOnly ? settings_run_only_keys() : nil;
             BOOL undoDarkTweaks = settings_dark_tweaks_undo_needed(d, scopedKeys);
-            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
+            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
             BOOL needsSpringBoard = needsSpringBoardWork || forceSpringBoardRefresh;
 
             BOOL hasRunWork = patchSandboxExt || runPowercuff || resetPowercuff || runCarPlaySiri || needsSpringBoard || terminusSelfTest;
@@ -12133,6 +12252,22 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                                                     ok && [d boolForKey:kSettingsLockGlyphEnabled]);
                         printf("[SETTINGS] LockGlyph result=%d\n", ok);
                         if (!ok) [runWarnings addObject:@"LockGlyph"];
+                    }
+                    if (runShyLabels) {
+                        settings_progress(&step, total, "Setting up ShyLabels");
+                        bool ok = shylabels_apply_in_session(settings_shylabels_config_from_defaults(d));
+                        settings_mark_tweak_applied(kSettingsShyLabelsEnabled,
+                                                    ok && [d boolForKey:kSettingsShyLabelsEnabled]);
+                        printf("[SETTINGS] ShyLabels result=%d\n", ok);
+                        if (!ok) [runWarnings addObject:@"ShyLabels"];
+                    }
+                    if (runCozyBadges) {
+                        settings_progress(&step, total, "Setting up CozyBadges");
+                        bool ok = cozybadges_apply_in_session(settings_cozybadges_config_from_defaults(d));
+                        settings_mark_tweak_applied(kSettingsCozyBadgesEnabled,
+                                                    ok && [d boolForKey:kSettingsCozyBadgesEnabled]);
+                        printf("[SETTINGS] CozyBadges result=%d\n", ok);
+                        if (!ok) [runWarnings addObject:@"CozyBadges"];
                     }
                     if (runSBInternal) {
                         settings_progress(&step, total, "Showing SpringBoard internal settings");
@@ -18280,6 +18415,41 @@ static const NSInteger kPasscodePreviewRow = 1;
     [self presentViewController:picker animated:YES completion:nil];
 }
 
+- (NSArray<NSDictionary *> *)shyLabelsRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"ShyLabels",
+           @"subtitle": @"Icon labels hide after scrolling stops and reappear while you scroll. Original tweak by NoisyFlake (MIT License). Do not combine with CozyBadges label hiding or SBCustomizer Hide Labels." },
+        @{ @"kind": @"toggle", @"key": kSettingsShyLabelsEnabled, @"title": @"Enable ShyLabels" },
+        @{ @"kind": @"slider", @"key": kSettingsShyLabelsHideDelay, @"title": @"Hide delay",
+           @"min": @0.1, @"max": @5, @"step": @0.1, @"unit": @"s", @"default": @1 },
+        @{ @"kind": @"slider", @"key": kSettingsShyLabelsFadeDuration, @"title": @"Fade duration",
+           @"min": @0, @"max": @2, @"step": @0.05, @"unit": @"s", @"default": @0.25 },
+        @{ @"kind": @"toggle", @"key": kSettingsShyLabelsApplyToDock, @"title": @"Apply to Dock labels" },
+    ];
+}
+
+- (NSArray<NSDictionary *> *)cozyBadgesRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"CozyBadges",
+           @"subtitle": @"Replaces badges with a label pill like \u201c3 notifications\u201d, colored from the app icon. Original tweak by NoisyFlake (MIT License)." },
+        @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesEnabled, @"title": @"Enable CozyBadges" },
+        @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesHideLabels, @"title": @"Hide labels without badge" },
+        @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesEnableDock, @"title": @"Apply to Dock" },
+        @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesHideDockLabels, @"title": @"Hide Dock labels without badge" },
+        @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesBgEnabled, @"title": @"Pill background" },
+        @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesBgAuto, @"title": @"Background color from icon" },
+        @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesTextEnabled, @"title": @"Text color" },
+        @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesTextAuto, @"title": @"Text color from icon" },
+        @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesTextReplacement, @"title": @"Replace badge text" },
+        @{ @"kind": @"slider", @"key": kSettingsCozyBadgesCornerRadius, @"title": @"Corner radius",
+           @"min": @0, @"max": @20, @"step": @1, @"unit": @"pt", @"default": @9 },
+        @{ @"kind": @"slider", @"key": kSettingsCozyBadgesFontSize, @"title": @"Font size",
+           @"min": @8, @"max": @20, @"step": @1, @"unit": @"pt", @"default": @12 },
+    ];
+}
+
 - (NSArray<NSDictionary *> *)sbInternalSettingsRows
 {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -18557,6 +18727,8 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionLockGlyph: return self.lockGlyphRows;
         case SectionSBInternalSettings: return self.sbInternalSettingsRows;
         case SectionMascot: return self.mascotRows;
+        case SectionShyLabels: return self.shyLabelsRows;
+        case SectionCozyBadges: return self.cozyBadgesRows;
         case SectionQuickLoader: return self.quickLoaderRows;
         case SectionRepoTweaks: return self.repoTweaksRows;
         default: return @[];
@@ -18590,6 +18762,8 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"LiveWP",             @"icon": @"play.rectangle.fill",                 @"color": [UIColor systemPurpleColor], @"section": @(SectionLiveWP) },
         @{ @"title": @"LockGlyph",          @"icon": @"lock.circle.fill",                    @"color": [UIColor systemGreenColor],  @"section": @(SectionLockGlyph) },
         @{ @"title": @"SB Internal Settings", @"icon": @"wrench.and.screwdriver.fill",       @"color": [UIColor systemOrangeColor], @"section": @(SectionSBInternalSettings) },
+        @{ @"title": @"ShyLabels",            @"icon": @"eye.slash.fill",                      @"color": [UIColor systemIndigoColor], @"section": @(SectionShyLabels) },
+        @{ @"title": @"CozyBadges",           @"icon": @"app.badge.fill",                      @"color": [UIColor systemPinkColor],   @"section": @(SectionCozyBadges) },
         @{ @"title": @"Mascot",             @"icon": @"pawprint.fill",                       @"color": [UIColor systemTealColor],   @"section": @(SectionMascot) },
         @{ @"title": @"QuickLoader",        @"icon": @"bolt.fill",                           @"color": [UIColor systemYellowColor], @"section": @(SectionQuickLoader) },
         @{ @"title": @"RepoTweaks",         @"icon": @"tray.and.arrow.down.fill",            @"color": [UIColor systemBlueColor],   @"section": @(SectionRepoTweaks) },

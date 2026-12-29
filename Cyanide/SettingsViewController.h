@@ -50,6 +50,8 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     SectionLockGlyph,
     SectionSBInternalSettings,
     SectionMascot,
+    SectionShyLabels,
+    SectionCozyBadges,
     SectionCount,
 };
 
