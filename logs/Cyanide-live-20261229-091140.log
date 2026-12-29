@@ -1,0 +1,194 @@
+[LAUNCH] 09:10:02 trace: main: entry pid=1564 gate(bg=0,term=0) (round54)
+[LAUNCH] 09:10:02 trace: didFinishLaunching: entry pid=1564 gate(bg=0,term=0) (round54)
+
+# --- Cyanide live log opened 2026-12-29 09:10:02 (built 2026-12-29 00:09:23 UTC, binary 4AC8E37A-F106-3DE9-9D71-E9463C484B3F, round54) ---
+[09:10:02.210] [BUILD] Cyanide 2.0.0 (2000000) built 2026-12-29 00:09:23 UTC, binary 4AC8E37A-F106-3DE9-9D71-E9463C484B3F (round54)
+[09:10:02.214] [SETTINGS] SpringBoard Tools turned off (not adapted to iOS 27 yet)
+[LAUNCH] 09:10:02 trace: didFinishLaunching: exit pid=1564 gate(bg=0,term=0) (round54)
+[09:10:02.346] [URL] scene session AFFE342D-AE50-4B74-94A3-6E7D3D67305E — new: no earlier switcher card
+[LAUNCH] 09:10:02 trace: scene willConnect: entry pid=1564 gate(bg=0,term=0) (round54)
+[09:10:02.346] [URL] connect: urls=0 src=- activities=[] handoff=- shortcut=-
+[LAUNCH] 09:10:02 trace: scene willConnect: exit pid=1564 gate(bg=0,term=0) (round54)
+[LAUNCH] 09:10:02 trace: sceneWillEnterForeground pid=1564 gate(bg=0,term=0) (round54)
+[LAUNCH] 09:10:02 trace: sceneDidBecomeActive: entry pid=1564 gate(bg=0,term=0) (round54)
+[09:10:02.662] [RepoTweaks] Default source refresh failed: A newer refresh of this source replaced this one.
+[09:10:03.625] [URL] app touched: opened by the user
+[09:10:10.768] [GRAVITY] Activating…
+[LAUNCH] 09:10:10 trace: ensure_kexploit_for_read: entry pid=1564 gate(bg=0,term=0) (round54)
+[LAUNCH] 09:10:10 trace: recover_only: entry pid=1564 gate(bg=0,term=0) (round54)
+[LAUNCH] 09:10:10 trace: recover_only: exit none pid=1564 gate(bg=0,term=0) (round54)
+[09:10:10.779] [SETTINGS] read-only action: no parked session to recover; not re-exploiting
+[09:10:10.779] [KRW] No saved kernel access; running the exploit (no tweaks are applied)…
+[09:10:10.779] [KRW] Starting Terminus ANE chain (iOS 27).
+[09:10:10.779] [TERMINUS] no static profile for iPhone18,5/24A446; deriving with the kernel patchfinder
+[09:10:10.779] [TERMINUS] starting profile=iphone18,5-24A446
+[09:10:10.808] [TERMINUS] SESSION_START id=9E5278D3-225A-4029-976A-079485841BB9
+[09:10:10.812] [TERMINUS] KASLR KERNELCACHE downloading exact iPhone18,5/24A446 image (board=V159AP)
+[09:10:12.057] [TERMINUS] KASLR KERNELCACHE downloaded 23727957 bytes path=/var/mobile/Containers/Data/Application/A0A6D93A-9DD8-4F45-95E4-0BE65DC8B800/Documents/Data/Application/361C93E8-DE68-4D15-8594-F6CD01B5479E/Library/Caches/Kernelcaches/kernelcache.iphone18,5-24A446.im4p
+[09:10:12.129] [TERMINUS] KPF DERIVED kernel_uuid=A5A62616-FA9C-337E-9C97-41BB2D427C63 elapsed_ms=1317
+[09:10:12.133] [TERMINUS] KPF KERNEL base=0xfffffe000700c000 size=0x0000000004af4000 text_exec=0xfffffe000ac70000 host_stats=umull control=0xfffffe000b84c128 data=0xfffffe000b94d030 bulk=0xfffffe000b84c218/0xfffffe000b94d2cc ack=0xfffffe000b84c150/0xfffffe000b94d1d0
+[09:10:12.136] [TERMINUS] KPF DATA trace_ring=0xfffffe000baba670 counter=0xfffffe000bad2670 ring_code_verified=1 scratch=0xfffffe000bacf670 scratch_kind=trace-ring-tail
+[09:10:12.140] [TERMINUS] KPF ANE com.apple.driver.AppleH16ANEInterface bindIO=0xfffffe0008d03600 allBinds=0xfffffe0008d0217c traverse=0xfffffe0008cec290 load=0xfffffe0008ceaf40 frames=0x2b0/0x250 table=sp+0xfc
+[09:10:12.143] [TERMINUS] KPF PLANES sink=x26@237 context=x19@251 link=0x2710 write=x24@93 this=x22@97 procedure=x19@103 caller_procedure=sp+0xd8@163 fp@105
+[09:10:12.146] [TERMINUS] KPF PROFILE iphone18,5-24A446 ane_subtype=10 read=read_template zero=zero_h18_template maps=2 capabilities=0xbff
+[09:10:12.149] [TERMINUS] TARGET iphone18,5-24A446
+[09:10:12.154] [TERMINUS] HWX_LAYOUT generic_read promoted=0x4798,0x48cc common=0x5608,0x573c symbol=80 common_index=17 capacity=32 source_run=7
+[09:10:12.157] [TERMINUS] HWX_LAYOUT zero maps=0x4338/0x446c,0x545c/0x5590
+[09:10:12.161] [TERMINUS] templates verified (read/write_max/write_exact/zero64) hwx_subtype=10
+[09:10:12.164] [TERMINUS] KASLR CACHE MISS
+[09:10:12.168] [TERMINUS] KASLR KERNELCACHE cache HIT path=/var/mobile/Containers/Data/Application/A0A6D93A-9DD8-4F45-95E4-0BE65DC8B800/Documents/Data/Application/361C93E8-DE68-4D15-8594-F6CD01B5479E/Library/Caches/Kernelcaches/kernelcache.iphone18,5-24A446.im4p
+[09:10:12.170] [TERMINUS] KASLR DISCLOSURE starting (profile=iphone18,5-24A446, timeout=60s)
+[09:10:12.174] [TERMINUS] KASLR DISCLOSURE [*] iOS 27.0.1 (24A446), uid 501
+[09:10:12.236] [TERMINUS] KASLR DISCLOSURE [*] kernelcache /var/mobile/Containers/Data/Application/A0A6D93A-9DD8-4F45-95E4-0BE65DC8B800/Documents/Data/Application/361C93E8-DE68-4D15-8594-F6CD01B5479E/Library/Caches/Kernelcaches/kernelcache.iphone18,5-24A446.im4p
+[09:10:12.241] [TERMINUS] KASLR DISCLOSURE com.apple.kernel A5A62616-FA9C-337E-9C97-41BB2D427C63 (kern.uuid), 884126 candidate return addresses
+[09:10:12.244] [TERMINUS] KASLR DISCLOSURE [1] LZFSE stream: one "bvxn" block for 698 bytes, last 22 bytes dropped -> 42 bytes
+[09:10:12.247] [TERMINUS] KASLR DISCLOSURE [2] /var/mobile/Containers/Data/Application/A0A6D93A-9DD8-4F45-95E4-0BE65DC8B800/Documents/Data/Application/361C93E8-DE68-4D15-8594-F6CD01B5479E/Documents/lzfse_short_block.1564: uncompressed_size=65536, type 11, UF_COMPRESSED, mapped shared
+[09:10:12.250] [TERMINUS] KASLR DISCLOSURE [*] tick source: getloadavg
+[09:10:12.290] [TERMINUS] KASLR DISCLOSURE [*] memory: 7709 MB RAM, 5918 MB available to this app before jetsam
+[09:10:13.562] [TERMINUS] KASLR DISCLOSURE [*] groom: 1.31s: 800 stacks parked for 9 ms, 5040 MB held (critical memory pressure reached)
+[09:10:13.640] [TERMINUS] KASLR DISCLOSURE 1.4s  10173 reads  37169 pages  33 with a frame chain  best 0x4a69c000, 23 votes to 10  (1 ticks, 1 parks, 5040 MB held, critical)
+[09:10:13.873] [TERMINUS] KASLR DISCLOSURE [+] KASLR slide          0x4a69c000
+[09:10:13.882] [TERMINUS] KASLR DISCLOSURE kernel load address  0xfffffe00516a8000 (com.apple.kernel)
+[09:10:13.893] [TERMINUS] KASLR DISCLOSURE result=0 total_ms=1719 reason=slide recovered
+[09:10:13.904] [TERMINUS] KASLR CACHE STORE PASS path=/var/mobile/Containers/Data/Application/A0A6D93A-9DD8-4F45-95E4-0BE65DC8B800/Documents/Data/Application/361C93E8-DE68-4D15-8594-F6CD01B5479E/Documents/krw-slide-cache.plist
+[09:10:13.912] [TERMINUS] KASLR RESOLVED slide=0x000000004a69c000 base=0xfffffe00516a8000; continuing into KRW setup
+[09:10:13.928] [TERMINUS] KRW POINTERS static=0xfffffe000700c000 slide=0x000000004a69c000 base=0xfffffe00516a8000 top=0xfffffe005619c000 trace_ring=0xfffffe0056156670 scratch=0xfffffe005616b670
+[09:10:13.932] [TERMINUS] EXACT_SCRATCH SKIP route=h18_zero_max transient_target_zero=1
+[09:10:13.936] [TERMINUS] KASLR PASS slide=0x000000004a69c000 base=0xfffffe00516a8000 scratch=0xfffffe005616b670 qos=21 exact_store=ready fixed_copyout_relay=ready
+[09:10:13.939] [TERMINUS] KRW_API INIT ready slide=0x000000004a69c000 base=0xfffffe00516a8000 capabilities=0xbff elapsed_ms=3159
+[09:10:13.946] [TERMINUS] write64_max begin target=0xfffffe0055ee8150 value=0xffffffffffffffff
+[09:10:14.002] [TERMINUS] write64_max issued target=0xfffffe0055ee8150 value=0xffffffffffffffff transport=loaded elapsed_ms=56
+[09:10:14.009] [TERMINUS] write64_max begin target=0xfffffe0055ee8158 value=0x0000000000000100
+[09:10:14.038] [TERMINUS] write64_max issued target=0xfffffe0055ee8158 value=0x0000000000000100 transport=loaded elapsed_ms=29
+[09:10:14.042] [TERMINUS] write64_max begin target=0xfffffe005616dc40 value=0xfffffe005616dc90
+[09:10:14.066] [TERMINUS] write64_max issued target=0xfffffe005616dc40 value=0xfffffe005616dc90 transport=loaded elapsed_ms=24
+[09:10:14.069] [TERMINUS] write64_max begin target=0xfffffe005616dc48 value=0xfffffe005616dc90
+[09:10:14.088] [TERMINUS] write64_max issued target=0xfffffe005616dc48 value=0xfffffe005616dc90 transport=loaded elapsed_ms=18
+[09:10:14.091] [TERMINUS] write64_max begin target=0xfffffe005616dc50 value=0xfffffe005616dc90
+[09:10:15.637] [TERMINUS] write64_max issued target=0xfffffe005616dc50 value=0xfffffe005616dc90 transport=loaded elapsed_ms=1546
+[09:10:15.645] [TERMINUS] write64_max begin target=0xfffffe005616dc70 value=0xfffffe005616dc90
+[09:10:15.691] [TERMINUS] write64_max issued target=0xfffffe005616dc70 value=0xfffffe005616dc90 transport=loaded elapsed_ms=45
+[09:10:15.697] [TERMINUS] write64_max begin target=0xfffffe005616dc78 value=0xfffffe005616dc98
+[09:10:15.740] [TERMINUS] write64_max issued target=0xfffffe005616dc78 value=0xfffffe005616dc98 transport=loaded elapsed_ms=43
+[09:10:15.744] [TERMINUS] write64_max begin target=0xfffffe005616dc80 value=0xfffffe005616dc98
+[09:10:15.778] [TERMINUS] write64_max issued target=0xfffffe005616dc80 value=0xfffffe005616dc98 transport=loaded elapsed_ms=33
+[09:10:15.782] [TERMINUS] write64_max begin target=0xfffffe005616dc90 value=0xfffffe005616dcb0
+[09:10:17.279] [TERMINUS] write64_max issued target=0xfffffe005616dc90 value=0xfffffe005616dcb0 transport=loaded elapsed_ms=1497
+[09:10:17.291] [TERMINUS] write64_max begin target=0xfffffe005616dce0 value=0x00000000000a0000
+[09:10:17.324] [TERMINUS] write64_max issued target=0xfffffe005616dce0 value=0x00000000000a0000 transport=loaded elapsed_ms=32
+[09:10:17.331] [TERMINUS] H18_ZERO_REDIRECT READY procedure=0xfffffe005616db70 vector=0xfffffe005616dc90 descriptor=0xfffffe005616dcb0
+[09:10:17.343] [TERMINUS] zero64 begin target=0xfffffe0055ee8168
+[09:10:17.370] [TERMINUS] zero64 issued target=0xfffffe0055ee8168 transport=post-store-reject elapsed_ms=26
+[09:10:17.377] [TERMINUS] write64_max begin target=0xfffffe0055ee8168 value=0xfffffe0055ee8230
+[09:10:17.403] [TERMINUS] write64_max issued target=0xfffffe0055ee8168 value=0xfffffe0055ee8230 transport=loaded elapsed_ms=26
+[09:10:17.407] [TERMINUS] bootstrap_write64 composed disposable=0xfffffe0055ee8168 value=0xfffffe0055ee8230
+[09:10:18.615] [TERMINUS] write64_exact settle_ms=1200 route=h18_zero_max
+[09:10:18.626] [TERMINUS] write64_exact PASS target=0xfffffe0055ee8168 value=0xfffffe0055ee8230 route=h18_zero_max transient_target_zero=1 total_ms=4584
+[09:10:18.634] [TERMINUS] KBULK ACK_READY control=0xfffffe0055ee8150 data=0xfffffe0055fe91d0 observes=0xfffffe0055ee8230 flavor=5 count=12
+[09:10:18.642] [TERMINUS] write64_max begin target=0xfffffe0055ee8218 value=0xffffffffffffffff
+[09:10:18.670] [TERMINUS] write64_max issued target=0xfffffe0055ee8218 value=0xffffffffffffffff transport=loaded elapsed_ms=28
+[09:10:18.676] [TERMINUS] write64_max begin target=0xfffffe0055ee8220 value=0x0000000000000100
+[09:10:18.915] [TERMINUS] write64_max issued target=0xfffffe0055ee8220 value=0x0000000000000100 transport=loaded elapsed_ms=239
+[09:10:18.918] [TERMINUS] KBULK BEGIN control=0xfffffe0055ee8218 data=0xfffffe0055fe92cc flavor=3 count=4 window=0x10 ack=1
+[09:10:18.932] [TERMINUS] KRW_API bulk_session_begin PASS elapsed_ms=4986
+[09:10:18.932] [TERMINUS] bulk read session opened
+[09:10:18.932] [TERMINUS] ready base=0xfffffe00516a8000 slide=0x4a69c000 caps=0xbff
+[09:10:18.954] [TERMINUS] kernel header probe com.apple.kernel 0xfffffe00516a8000 status=0 magic=0x100000cfeedfacf
+[09:10:18.954] [+] Terminus kernel_base:  0xfffffe00516a8000
+[09:10:18.954] [+] Terminus kernel_slide: 0x4a69c000
+[09:10:18.954] [OK] Kernel mapped at 0xfffffe00516a8000 (slide +0x4a69c000).
+[09:10:18.954] [R_OBJC] settle mode=2 (async-only), settle=50000 us
+[09:10:18.955] [krw] zoneprobe v4 slide=0x4a69c000 base=0xfffffe0055f26480 stride=192 (direct idx reads)
+[09:10:19.036] [krw] zoneprobe threads_ro idx=3 nameoff=0x10: +0=0xfffffe0055f266c0 +8=0xfffffe10120441a0 +10=0xfffffe00516f42cf +18=0 +20=0 +28=0x4000000 +30=0x4004000000 +38=0x40001000001 +40=0 +48=0 +50=0 +58=0xfffffe0055f26710 +60=0x8c8c0144 +68=0x52c00000000 +70=0x42c37 +78=0x2 +80=0xffffffffd7d70144 +88=0xc0000000e +90=0x1000000000 +98=0xf85dd79800000000 +a0=0xf85dd773f85dd79a +a8=0xc0000000528 +b0=0 +b8=0
+[09:10:19.036] [krw] zoneprobe v4 threads_ro params elem=64 hdr=0 epp=256
+[09:10:19.086] [krw] zoneprobe ipc ports idx=22 nameoff=0x10: +0=0xfffffe0055f27500 +8=0xfffffe1012044000 +10=0xfffffe00516e12e4 +18=0 +20=0 +28=0x1c71c72 +30=0x70009001c71c72 +38=0x40000710001 +40=0x7fb47e1012044040 +48=0x1ba00000309 +50=0xfcfffe101285c460 +58=0xfefffe1013c2cb80 +60=0x309d3d30144 +68=0x1b20000002a +70=0x15 +78=0x5b000000000000 +80=0xffffffffd4d40144 +88=0x17400000174 +90=0x17500000000 +98=0xf8a7771500000000 +a0=0xf8a778c3f8a778c1 +a8=0xa4340000262c +b0=0 +b8=0
+[09:10:19.086] [krw] zoneprobe v4 ipc ports params elem=144 hdr=112 epp=113
+[09:10:19.133] [krw] zoneprobe ipc port sets idx=23 nameoff=0x10: +0=0xfffffe0055f275c0 +8=0xfffffe1012044080 +10=0xfffffe00516e12ee +18=0 +20=0 +28=0x4000000 +30=0x4004000000 +38=0x40001000001 +40=0 +48=0 +50=0 +58=0xfffffe0055f27610 +60=0x8c8c0144 +68=0x20300000000 +70=0x1706c +78=0 +80=0xffffffff06060144 +88=0x300000003 +90=0xb00000000 +98=0xf8a365ff00000000 +a0=0xf8a35f6c00000000 +a8=0x30000000203 +b0=0 +b8=0
+[09:10:19.133] [krw] zoneprobe v4 ipc port sets params elem=64 hdr=0 epp=256
+[09:10:19.180] [krw] zoneprobe threads idx=27 nameoff=0x10: +0=0xfffffe0055f278c0 +8=0xfffffe10120441c0 +10=0xfffffe00516f4326 +18=0 +20=0 +28=0x208209 +30=0x10007e000208209 +38=0x40000080001 +40=0 +48=0 +50=0 +58=0xfffffe0055f27910 +60=0x8c8c0144 +68=0xef00000000 +70=0x100009fcf +78=0x6 +80=0xffffffff81810144 +88=0xfa000001b1 +90=0x1b800000000 +98=0xf8ba966300000000 +a0=0xf8ba92d1f8ba9562 +a8=0x7d0000000ec +b0=0 +b8=0
+[09:10:19.180] [krw] zoneprobe v4 threads params elem=2016 hdr=256 epp=8
+[09:10:19.230] [krw] zoneprobe proc_ro idx=5 nameoff=0x10: +0=0xfffffe0055f26840 +8=0xfffffe1012044700 +10=0xfffffe005173a15f +18=0 +20=0 +28=0x2492493 +30=0x20007002492493 +38=0x40000920001 +40=0 +48=0 +50=0 +58=0xfffffe0055f26890 +60=0x8c8c0144 +68=0xeb00000000 +70=0x7c59 +78=0 +80=0xffffffff4e4e0144 +88=0x300000004 +90=0x800000000 +98=0xf85dd7f200000000 +a0=0xf85dd767f85dd7f0 +a8=0x1b6000000f2 +b0=0 +b8=0
+[09:10:19.230] [krw] zoneprobe v4 proc_ro params elem=112 hdr=32 epp=146
+[09:10:19.279] [krw] sptm slots: +2d0=0x1 +2d8=0xfffffe00317adad8 +2e0=0xfffffe00317adae0 +2e8=0x10003ef8000 +2f0=0x101e5c00000 +2f8=0xfffffdf000000000 +300=0xfffffe006a018000 +308=0x1000b704000 +310=0xfffffdf000000000 +318=0xfffffe003173a240 +320=0xfffffe00316bfbc0 +328=0 +330=0x83 +338=0xfffffe00316e4000 +340=0x101d5c00000 +348=0x101e5c00000 +350=0xfffffe00317ac00c +358=0 +360=0xfffffe00317390b0 +368=0x6 +370=0xfffffe0031739110 +378=0x89 +380=0
+[09:10:20.230] [PROC-AUDIT] proc=0xfcfffe1e45bf0700 name(cfg)=LiveContainer getpid=1564 pid@0x60=1564 pid@0x68=0 u32@0x448=0x800002 u32@0x454=0x1c0 u32@0x4ac=0 u32@0x4bc=0 cfg(p_pid=96 p_flag=1108)
+[09:10:20.286] [PROC-AUDIT] fd@0xfcfffe1e45bf07d0 fdofiles@+0x28=0xbbadfe29dd9c9e00 @+0x40=0xf6fffe1d406a5d20 knlistsize@+0x20=0x100/+0x38=0x800ca000
+[09:10:21.511] [krw] physmap probe: map+0x58 cand=0xfffffe0055f48f50 valid=1 ct=0xfffffe0031704000 cp=0x1000b704000 cb=0xfffffd0026000000 mem=0x1e1d08000
+[09:10:21.520] [krw] physmap probe: cp40 fallback cp=0x1000b704000 -> 0xb704000 (calibration will judge)
+[09:10:21.530] [krw] aperture try: countSlot=0xfffffe00525b12d8 raw=0xfffffe00317adad8 canon=0xfffffe00317adad8 tableSlot=0xfffffe00525b12e0 raw=0xfffffe00317adae0 canon=0xfffffe00317adae0
+[09:10:21.536] [krw] aperture try: cnt=18
+[09:10:21.632] [krw] aperture table found: countSlot=0xfffffe00525b12d8 tableSlot=0xfffffe00525b12e0 entries=18
+[09:10:21.632] [krw] aperture range[0] pa=0xcb48000 va=0xfffffdf000000000 pages=0x7242e
+[09:10:21.632] [krw] aperture range[1] pa=0x1d5c00000 va=0xfffffe0059efc000 pages=0x4000
+[09:10:21.632] [krw] aperture range[2] pa=0x56b0000 va=0xfffffe0052b74000 pages=0xc29
+[09:10:21.632] [krw] aperture range[3] pa=0x3ef8000 va=0xfffffe00587e0000 pages=0x5c7
+[09:10:21.632] [krw] aperture range[4] pa=0x8754000 va=0xfffffe00516a0000 pages=0x535
+[09:10:21.632] [krw] aperture range[5] pa=0xc3e8000 va=0xfffffe0058080000 pages=0x1d8
+[09:10:21.632] [krw] aperture range[6] pa=0xb7f8000 va=0xfffffe006a130000 pages=0x9e
+[09:10:21.632] [krw] aperture range[7] pa=0xb638000 va=0xfffffe0031638000 pages=0x6e
+[09:10:21.632] [krw] aperture range[8] pa=0xbac4000 va=0xfffffe0055ee4000 pages=0x53
+[09:10:21.632] [krw] aperture range[9] pa=0xbc58000 va=0xfffffe0056078000 pages=0x49
+[09:10:21.632] [krw] aperture range[10] pa=0xbd7c000 va=0xfffffe006a068000 pages=0x32
+[09:10:21.632] [krw] aperture range[11] pa=0x5614000 va=0xfffffe00416a0000 pages=0x21
+[09:10:21.632] [krw] aperture range[12] pa=0xc23c000 va=0xfffffe0058000000 pages=0x20
+[09:10:21.632] [krw] aperture range[13] pa=0xba70000 va=0xfffffe0055e90000 pages=0x13
+[09:10:21.632] [krw] aperture range[14] pa=0xbc10000 va=0xfffffe006a020000 pages=0x12
+[09:10:21.632] [krw] aperture range[15] pa=0x5698000 va=0xfffffe0056264000 pages=0x6
+[09:10:21.632] [krw] aperture range[16] pa=0xbabc000 va=0xfffffe006a018000 pages=0x2
+[09:10:21.632] [krw] aperture range[17] pa=0xb7f0000 va=0xfffffe0041724000 pages=0x2
+[09:10:21.632] [krw] aperture scan: static 24A446 slots hit
+[09:10:21.632] [krw] physmap tag recovery ready base=0xfffffe0026000000 memsize=0x1e1d08000
+[09:10:35.399] [kutils] proc walk self-fwd dir=1 found SpringBoard after 107 iters proc=0xf8fffe1e447bf1c0
+[09:10:35.416] [kutils] proc_find_by_name(SpringBoard) -> 0xf8fffe1e447bf1c0
+[09:10:35.449] [RemoteCall] Found SpringBoard in kernel (pid=37) — preparing EXC_GUARD thread hijack.
+[09:10:36.964] [kutils] itk_space cand task=0xfcfffe1e45bf0e68 off=0x310 space=0xf6fffe1878017c80 is_task=0xfffffe1e45bf0e68 match=1
+[09:10:38.170] [kutils] ip_kobject miss diag port=0x3b9f object=0xfffffe29ddf26ce0 deref=0xf3fffe29ddf26ce0 configured=0 win: +38=0xf0ffc00000050000 +40=0 +48=0xf6fffe1878017c80 +50=0 +58=0 +60=0xf0ffd00000000000 +68=0
+[09:10:38.360] [kutils] ip_kobject receiver-oracle port=0x3b9f recvOff=0x48 kobject=0
+[09:10:38.855] [kutils] ipc kobject rejected task=0xfcfffe1e45bf0e68 space=0 port=0x3b9f value=0 rawTable=0xfffffe29ddf26ce0 table=0x400000000000 vm=[0xfffffe0000000000,0xfffffeffffffffff] t1sz=0x11 smr=0x2 pac=1
+[09:10:39.209] [kutils] kobject base realign port=0x2a463 delta=16 deref=0xf4fffe29dd8e9140 -> 0xf4fffe29dd8e9150
+[09:10:40.246] [kutils] ip_kobject miss diag port=0x2a463 object=0xfffffe29dd8e9150 deref=0xf4fffe29dd8e9150 configured=0 win: +38=0xf0ffc00000050000 +40=0 +48=0xf6fffe1878017c80 +50=0 +58=0 +60=0xf0ffc00000000000 +68=0
+[09:10:40.425] [kutils] ip_kobject receiver-oracle port=0x2a463 recvOff=0x48 kobject=0
+[09:10:40.916] [kutils] ipc kobject rejected task=0xfcfffe1e45bf0e68 space=0 port=0x2a463 value=0 rawTable=0xfffffe29dd8e9150 table=0x400000000000 vm=[0xfffffe0000000000,0xfffffeffffffffff] t1sz=0x11 smr=0x2 pac=1
+[09:10:41.267] [kutils] kobject base realign port=0xd9c3 delta=16 deref=0xf3fffe29dd82d6e0 -> 0xf3fffe29dd82d6f0
+[09:10:41.501] [RC] tro tag learn: NOT arming (havePA=1 unanimous=0 confirm=0 nPlain=1 held=0/0); fail-closed
+[09:10:41.501] [RC] tro tag unknown: refusing PAC-signed t_tro deref (fail-closed; no fallback tag)
+[09:10:41.652] [krw] KRW_REFUSE canonical read at 0xfffffe1775e8aba8 (tagged zone; retag caller or seed RO object) #1
+[09:10:42.266] [RC] init: caller-scoped arm candidate cap for SpringBoard: 3 (round 46 — faster first trap, bounded strand surface)
+[09:10:42.305] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:10:43.402] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:10:44.494] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:10:45.623] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:10:46.720] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:10:47.811] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:10:48.940] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:10:50.032] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:10:51.127] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:10:52.219] [init_remote_call_internal:6446] Exception injection failed. Aborting.
+[09:10:52.542] [RC] abandon: residual traps drained=0 (parked repaired: 0) — no thread left parked in our ports
+[09:10:59.687] [kutils] task_exc_guard restored task=0xf8fffe1e447bf928 0x19 -> 0x99
+[09:10:59.700] [SETTINGS] init_remote_call(SpringBoard) attempt 1/2 failed (timeout=5000ms)
+[09:10:59.700] [SESSION] SpringBoard channel didn't open yet — retrying...
+[09:11:07.712] [kutils] proc walk self-fwd dir=1 found SpringBoard after 107 iters proc=0xf8fffe1e447bf1c0
+[09:11:07.732] [kutils] proc_find_by_name(SpringBoard) -> 0xf8fffe1e447bf1c0
+[09:11:07.764] [RemoteCall] Found SpringBoard in kernel (pid=37) — preparing EXC_GUARD thread hijack.
+[09:11:09.481] [kutils] kobject base realign port=0x23007 delta=16 deref=0xf5fffe29dd87b8a0 -> 0xf5fffe29dd87b8b0
+[09:11:10.427] [kutils] ip_kobject miss diag port=0x23007 object=0xfffffe29dd87b8b0 deref=0xf5fffe29dd87b8b0 configured=0 win: +38=0xf0ffc00000050000 +40=0 +48=0xf6fffe1878017c80 +50=0 +58=0 +60=0xf0ffe80000000000 +68=0
+[09:11:10.594] [kutils] ip_kobject receiver-oracle port=0x23007 recvOff=0x48 kobject=0
+[09:11:11.122] [kutils] ipc kobject rejected task=0xfcfffe1e45bf0e68 space=0 port=0x23007 value=0 rawTable=0xfffffe29dd87b8b0 table=0x400000000000 vm=[0xfffffe0000000000,0xfffffeffffffffff] t1sz=0x11 smr=0x2 pac=1
+[09:11:11.689] [kutils] ip_kobject receiver-oracle port=0x40f83 recvOff=0x48 kobject=0
+[09:11:12.272] [kutils] ipc kobject rejected task=0xfcfffe1e45bf0e68 space=0 port=0x40f83 value=0 rawTable=0xfffffe29dcd1e2c0 table=0x400000000000 vm=[0xfffffe0000000000,0xfffffeffffffffff] t1sz=0x11 smr=0x2 pac=1
+[09:11:12.971] [krw] KRW_REFUSE canonical read at 0xfffffe1775e88a68 (tagged zone; retag caller or seed RO object) #2
+[09:11:13.655] [RC] init: caller-scoped arm candidate cap for SpringBoard: 3 (round 46 — faster first trap, bounded strand surface)
+[09:11:13.695] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:11:14.783] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:11:15.875] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:11:17.001] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:11:18.092] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:11:19.183] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:11:20.309] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:11:21.399] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:11:22.489] [init_remote_call_internal:6249] failed on getting first thread at all, resetting
+[09:11:23.579] [init_remote_call_internal:6446] Exception injection failed. Aborting.
+[09:11:23.901] [RC] abandon: residual traps drained=0 (parked repaired: 0) — no thread left parked in our ports
+[09:11:30.939] [kutils] task_exc_guard restored task=0xf8fffe1e447bf928 0x19 -> 0x99
+[09:11:30.960] [SETTINGS] init_remote_call(SpringBoard) attempt 2/2 failed (timeout=12000ms)
+[09:11:30.960] [SETTINGS] init_remote_call(SpringBoard) failed after 2 attempts
