@@ -136,6 +136,21 @@ static bool sbis_try_proper_route(uint64_t controller)
 
 bool sb_internal_settings_hide_in_session(void)
 {
+    // Proper route: hidePrototypingUI through the same proxy.
+    {
+        uint64_t controllerCls = r_class("SBPrototypeController");
+        uint64_t controller = r_is_objc_ptr(controllerCls)
+            ? r_msg2_main(controllerCls, "sharedInstance", 0, 0, 0, 0) : 0;
+        uint64_t connection = r_is_objc_ptr(controller)
+            ? r_ivar_value(controller, "_prototypingUIServerConnection") : 0;
+        uint64_t proxy = r_is_objc_ptr(connection) &&
+                         r_responds(connection, "remoteObjectProxy")
+            ? r_msg2_main(connection, "remoteObjectProxy", 0, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(proxy) && r_responds(proxy, "hidePrototypingUI")) {
+            r_msg2_main(proxy, "hidePrototypingUI", 0, 0, 0, 0);
+            printf("[SBINTERNAL] hidePrototypingUI sent via PTUIServer proxy\n");
+        }
+    }
     uint64_t app = sbis_app();
     if (!app) return false;
     uint64_t state = sbis_assoc_get(app, "cyanideSBInternalSettingsState");
@@ -202,7 +217,12 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
         return false;
     }
     if (sbis_try_proper_route(prototypeController)) return true;
-    printf("[SBINTERNAL] diag: proper route unavailable, in-process overlay fallback\n");
+    // No automatic fallback: the proper PTUIServer route is the only
+    // route. Failing loudly beats silently showing a substitute UI.
+    log_user("[SBINTERNAL] Proper route (PTUIServer) unavailable; "
+             "not falling back to a substitute overlay. Nothing changed.\n");
+    return false;
+#if 0 /* in-process overlay substitute: disabled, kept for reference */
 
     // PTUISettingsController (PrototypeToolsUI, linked into SpringBoard).
     uint64_t settingsCls = r_class("PTUISettingsController");
@@ -346,4 +366,5 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
     r_msg2_main(settingsVC, "release", 0, 0, 0, 0);
     log_user("[SBINTERNAL] SpringBoard internal settings shown (%s).\n", source);
     return true;
+#endif
 }
