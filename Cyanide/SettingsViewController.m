@@ -56,6 +56,8 @@
 #import "utils/battery_log.h"
 #import "tweaks/livewp.h"
 #import "tweaks/gravitylite.h"
+#import "tweaks/lockglyph.h"
+#import "tweaks/sb_internal_settings.h"
 #import "tweaks/appswitchergrid.h"
 #import "tweaks/floatingdock.h"
 #import "tweaks/locked_previews.h"
@@ -626,6 +628,20 @@ NSString * const kSettingsSwitcherAutoCloseEnabled = @"SwitcherAutoCloseEnabled"
 NSString * const kSettingsSwitcherAutoCloseBundles = @"SwitcherAutoCloseBundles";
 NSString * const kSettingsInstallRightAway = @"InstallRightAway";
 NSString * const kSettingsFastLockXLiteEnabled = @"FastLockXLiteEnabled";
+NSString * const kSettingsLockGlyphEnabled = @"LockGlyphEnabled";
+NSString * const kSettingsSBInternalSettingsEnabled = @"SBInternalSettingsEnabled";
+static NSString * const kSettingsLockGlyphIdleMedia = @"LockGlyphIdleMedia";
+static NSString * const kSettingsLockGlyphScanningMedia = @"LockGlyphScanningMedia";
+static NSString * const kSettingsLockGlyphSuccessMedia = @"LockGlyphSuccessMedia";
+static NSString * const kSettingsLockGlyphFailureMedia = @"LockGlyphFailureMedia";
+static NSString * const kSettingsLockGlyphSound = @"LockGlyphSound";
+static NSString * const kSettingsLockGlyphSize = @"LockGlyphSize";
+static NSString * const kSettingsLockGlyphOffsetY = @"LockGlyphOffsetY";
+static NSString * const kSettingsLockGlyphAlphaPct = @"LockGlyphAlphaPct";
+static NSString * const kSettingsLockGlyphSpeedPct = @"LockGlyphSpeedPct";
+static NSString * const kSettingsLockGlyphLoop = @"LockGlyphLoop";
+static NSString * const kSettingsLockGlyphHideOriginal = @"LockGlyphHideOriginal";
+static NSString * const kSettingsSBInternalDomain = @"SBInternalDomain";
 static NSString * const kSettingsFastLockXLiteBlockMusic = @"FastLockXLiteBlockMusic";
 static NSString * const kSettingsFastLockXLiteBlockFlashlight = @"FastLockXLiteBlockFlashlight";
 static NSString * const kSettingsFastLockXLiteBlockLowPower = @"FastLockXLiteBlockLowPower";
@@ -1125,6 +1141,46 @@ static bool settings_stop_repotweaks_registered(BOOL springboardWillDie)
     return repotweaks_stop_in_session();
 }
 
+
+static bool settings_stop_lockglyph_registered(BOOL springboardWillDie)
+{
+    (void)springboardWillDie;
+    return lockglyph_stop_in_session();
+}
+
+static bool settings_stop_sbinternal_registered(BOOL springboardWillDie)
+{
+    (void)springboardWillDie;
+    return sb_internal_settings_hide_in_session();
+}
+
+static NSString *settings_lockglyph_absolute_path(NSString *relative)
+{
+    if (relative.length == 0) return nil;
+    if ([relative hasPrefix:@"/"]) return relative;
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return docs.length ? [docs stringByAppendingPathComponent:relative] : nil;
+}
+
+static LockGlyphConfig settings_lockglyph_config_from_defaults(NSUserDefaults *d)
+{
+    LockGlyphConfig config = {0};
+    config.idleMediaPath = settings_lockglyph_absolute_path([d stringForKey:kSettingsLockGlyphIdleMedia]);
+    config.scanningMediaPath = settings_lockglyph_absolute_path([d stringForKey:kSettingsLockGlyphScanningMedia]);
+    config.successMediaPath = settings_lockglyph_absolute_path([d stringForKey:kSettingsLockGlyphSuccessMedia]);
+    config.failureMediaPath = settings_lockglyph_absolute_path([d stringForKey:kSettingsLockGlyphFailureMedia]);
+    config.soundPath = settings_lockglyph_absolute_path([d stringForKey:kSettingsLockGlyphSound]);
+    config.size = [d doubleForKey:kSettingsLockGlyphSize];
+    config.offsetY = [d doubleForKey:kSettingsLockGlyphOffsetY];
+    double alphaPct = [d doubleForKey:kSettingsLockGlyphAlphaPct];
+    config.alpha = alphaPct > 0 ? alphaPct / 100.0 : 1.0;
+    double speedPct = [d doubleForKey:kSettingsLockGlyphSpeedPct];
+    config.speed = speedPct > 0 ? speedPct / 100.0 : 1.0;
+    config.loop = [d boolForKey:kSettingsLockGlyphLoop];
+    config.hideOriginal = [d boolForKey:kSettingsLockGlyphHideOriginal];
+    return config;
+}
+
 static void settings_each_springboard_cleanup_entry(void (^block)(const SettingsSpringBoardTweakCleanupEntry *entry))
 {
     if (!block) return;
@@ -1173,6 +1229,10 @@ static void settings_each_springboard_cleanup_entry(void (^block)(const Settings
         { kSettingsFastLockXLiteEnabled, "FastLockX Lite", NULL, settings_stop_fastlockx_lite_registered, fastlockx_lite_forget_remote_state, NULL, NO, NO },
         { kSettingsQuickLoaderEnabled, "QuickLoader", NULL, settings_stop_quickloader_registered, NULL, NULL, YES, YES },
         { kSettingsRepoTweaksEnabled, "RepoTweaks", NULL, settings_stop_repotweaks_registered, NULL, NULL, YES, YES },
+        // BOTH NO: LockGlyph observers/views live in SpringBoard on their own.
+        { kSettingsLockGlyphEnabled, "LockGlyph", NULL, settings_stop_lockglyph_registered, lockglyph_forget_remote_state, NULL, NO, NO },
+        // BOTH NO: the internal settings window lives in SpringBoard on its own.
+        { kSettingsSBInternalSettingsEnabled, "SB Internal Settings", NULL, settings_stop_sbinternal_registered, sb_internal_settings_forget_remote_state, NULL, NO, NO },
         { nil, "Kill All Apps", NULL, NULL, killallapps_forget_remote_state, NULL, NO, NO },
     };
     size_t count = sizeof(entries) / sizeof(entries[0]);
@@ -1505,6 +1565,8 @@ static NSSet<NSString *> *settings_springboard_oneshot_keys(void)
             kSettingsFloatingDockEnabled,
             kSettingsLockedPreviewsEnabled,
             kSettingsSwitcherAutoCloseEnabled,
+            kSettingsLockGlyphEnabled,
+            kSettingsSBInternalSettingsEnabled,
             kSettingsDSDisableAppLibrary,
             kSettingsDSDisableIconFlyIn,
             kSettingsDSHideNewAppDots,
@@ -9141,6 +9203,28 @@ static BOOL settings_key_is_autoclose(NSString *key)
     return [key isEqualToString:kSettingsSwitcherAutoCloseEnabled];
 }
 
+static BOOL settings_key_is_lockglyph(NSString *key)
+{
+    return [key isEqualToString:kSettingsLockGlyphEnabled] ||
+           [key isEqualToString:kSettingsLockGlyphIdleMedia] ||
+           [key isEqualToString:kSettingsLockGlyphScanningMedia] ||
+           [key isEqualToString:kSettingsLockGlyphSuccessMedia] ||
+           [key isEqualToString:kSettingsLockGlyphFailureMedia] ||
+           [key isEqualToString:kSettingsLockGlyphSound] ||
+           [key isEqualToString:kSettingsLockGlyphSize] ||
+           [key isEqualToString:kSettingsLockGlyphOffsetY] ||
+           [key isEqualToString:kSettingsLockGlyphAlphaPct] ||
+           [key isEqualToString:kSettingsLockGlyphSpeedPct] ||
+           [key isEqualToString:kSettingsLockGlyphLoop] ||
+           [key isEqualToString:kSettingsLockGlyphHideOriginal];
+}
+
+static BOOL settings_key_is_sbinternal(NSString *key)
+{
+    return [key isEqualToString:kSettingsSBInternalSettingsEnabled] ||
+           [key isEqualToString:kSettingsSBInternalDomain];
+}
+
 static BOOL settings_key_is_gravitylite(NSString *key)
 {
     return [key isEqualToString:kSettingsGravityLiteEnabled] ||
@@ -9756,6 +9840,64 @@ static void settings_schedule_live_apply_for_key(NSString *key)
         return;
     }
 
+    if (settings_key_is_lockglyph(key)) {
+        if ([d boolForKey:kSettingsLockGlyphEnabled] && g_springboard_rc_ready) {
+            dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                @synchronized (settings_rc_lock()) {
+                    if (settings_cleanup_in_progress() ||
+                        ![d boolForKey:kSettingsLockGlyphEnabled] ||
+                        !g_springboard_rc_ready) return;
+                    bool ok = lockglyph_apply_in_session(settings_lockglyph_config_from_defaults(d));
+                    settings_mark_tweak_applied(kSettingsLockGlyphEnabled,
+                                                ok && [d boolForKey:kSettingsLockGlyphEnabled]);
+                    printf("[SETTINGS] live LockGlyph apply result=%d\n", ok);
+                }
+                settings_notify_package_queue_changed_async();
+            });
+        } else if (![d boolForKey:kSettingsLockGlyphEnabled]) {
+            settings_mark_tweak_applied(kSettingsLockGlyphEnabled, NO);
+            settings_notify_package_queue_changed_async();
+            if (g_springboard_rc_ready) {
+                dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                    @synchronized (settings_rc_lock()) {
+                        if (g_springboard_rc_ready) lockglyph_stop_in_session();
+                    }
+                });
+            }
+        }
+        return;
+    }
+
+    if (settings_key_is_sbinternal(key)) {
+        if ([d boolForKey:kSettingsSBInternalSettingsEnabled] && g_springboard_rc_ready) {
+            dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                @synchronized (settings_rc_lock()) {
+                    if (settings_cleanup_in_progress() ||
+                        ![d boolForKey:kSettingsSBInternalSettingsEnabled] ||
+                        !g_springboard_rc_ready) return;
+                    NSString *domain = [d stringForKey:kSettingsSBInternalDomain];
+                    bool ok = sb_internal_settings_show_in_session(
+                        domain.length ? domain.UTF8String : NULL);
+                    settings_mark_tweak_applied(kSettingsSBInternalSettingsEnabled,
+                                                ok && [d boolForKey:kSettingsSBInternalSettingsEnabled]);
+                    printf("[SETTINGS] live SB Internal Settings show result=%d\n", ok);
+                }
+                settings_notify_package_queue_changed_async();
+            });
+        } else if (![d boolForKey:kSettingsSBInternalSettingsEnabled]) {
+            settings_mark_tweak_applied(kSettingsSBInternalSettingsEnabled, NO);
+            settings_notify_package_queue_changed_async();
+            if (g_springboard_rc_ready) {
+                dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                    @synchronized (settings_rc_lock()) {
+                        if (g_springboard_rc_ready) sb_internal_settings_hide_in_session();
+                    }
+                });
+            }
+        }
+        return;
+    }
+
     if (settings_key_is_autoclose(key)) {
         if ([d boolForKey:kSettingsSwitcherAutoCloseEnabled] && g_springboard_rc_ready) {
             dispatch_async(dispatch_get_global_queue(0, 0), ^{
@@ -10325,6 +10467,20 @@ void settings_register_defaults(void)
         kSettingsFloatingDockEnabled: @NO,
         kSettingsLockedPreviewsEnabled: @NO,
         kSettingsSwitcherAutoCloseEnabled: @NO,
+        kSettingsLockGlyphEnabled: @NO,
+        kSettingsLockGlyphIdleMedia: @"",
+        kSettingsLockGlyphScanningMedia: @"",
+        kSettingsLockGlyphSuccessMedia: @"",
+        kSettingsLockGlyphFailureMedia: @"",
+        kSettingsLockGlyphSound: @"",
+        kSettingsLockGlyphSize: @64,
+        kSettingsLockGlyphOffsetY: @0,
+        kSettingsLockGlyphAlphaPct: @100,
+        kSettingsLockGlyphSpeedPct: @100,
+        kSettingsLockGlyphLoop: @YES,
+        kSettingsLockGlyphHideOriginal: @YES,
+        kSettingsSBInternalSettingsEnabled: @NO,
+        kSettingsSBInternalDomain: @"",
         kSettingsSwitcherAutoCloseBundles: @"",
         kSettingsInstallRightAway: @YES,
 
@@ -10571,6 +10727,8 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runLockedPreviews = settings_enabled_tweak_should_run(d, kSettingsLockedPreviewsEnabled, springBoardPendingOnly);
             BOOL relockPreviews = !lockedPreviewsEnabled && lockedpreviews_relock_pending();
             BOOL runAutoClose = settings_enabled_tweak_should_run(d, kSettingsSwitcherAutoCloseEnabled, springBoardPendingOnly);
+            BOOL runLockGlyph = settings_enabled_tweak_should_run(d, kSettingsLockGlyphEnabled, springBoardPendingOnly);
+            BOOL runSBInternal = settings_enabled_tweak_should_run(d, kSettingsSBInternalSettingsEnabled, springBoardPendingOnly);
             BOOL runThemer = settings_enabled_tweak_should_run(d, kSettingsThemerEnabled, springBoardPendingOnly);
             BOOL runSnowBoardLite = settings_enabled_tweak_should_run(d, kSettingsSnowBoardLiteEnabled, springBoardPendingOnly);
             BOOL runLiveWP = settings_enabled_tweak_should_run(d, kSettingsLiveWPEnabled, springBoardPendingOnly);
@@ -11538,6 +11696,29 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                                                     ok && [d boolForKey:kSettingsSwitcherAutoCloseEnabled]);
                         printf("[SETTINGS] Auto-Close Switcher Cards result=%d\n", ok);
                         if (!ok) [runWarnings addObject:@"Auto-Close Switcher Cards"];
+                    }
+
+                    if ((sessionLost = settings_run_session_lost_locked())) {
+                        runCompletionMessage = sessionLost;
+                        return;
+                    }
+                    if (runLockGlyph) {
+                        settings_progress(&step, total, "Setting up LockGlyph");
+                        bool ok = lockglyph_apply_in_session(settings_lockglyph_config_from_defaults(d));
+                        settings_mark_tweak_applied(kSettingsLockGlyphEnabled,
+                                                    ok && [d boolForKey:kSettingsLockGlyphEnabled]);
+                        printf("[SETTINGS] LockGlyph result=%d\n", ok);
+                        if (!ok) [runWarnings addObject:@"LockGlyph"];
+                    }
+                    if (runSBInternal) {
+                        settings_progress(&step, total, "Showing SpringBoard internal settings");
+                        NSString *domain = [d stringForKey:kSettingsSBInternalDomain];
+                        bool ok = sb_internal_settings_show_in_session(
+                            domain.length ? domain.UTF8String : NULL);
+                        settings_mark_tweak_applied(kSettingsSBInternalSettingsEnabled,
+                                                    ok && [d boolForKey:kSettingsSBInternalSettingsEnabled]);
+                        printf("[SETTINGS] SB Internal Settings result=%d\n", ok);
+                        if (!ok) [runWarnings addObject:@"SB Internal Settings"];
                     }
 
                     if ((sessionLost = settings_run_session_lost_locked())) {
@@ -17561,6 +17742,111 @@ static const NSInteger kPasscodePreviewRow = 1;
     [self.navigationController pushViewController:picker animated:YES];
 }
 
+
+- (NSArray<NSDictionary *> *)lockGlyphRows
+{
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *(^mediaName)(NSString *) = ^NSString *(NSString *key) {
+        NSString *path = [d stringForKey:key];
+        return path.length ? path.lastPathComponent : @"Built-in glyph";
+    };
+    return @[
+        @{ @"kind": @"info", @"title": @"LockGlyph",
+           @"subtitle": @"Apple Pay-style lock animation. Replace the glyph per state with your own image, animated GIF/APNG, or video. A state with no media uses the idle media, then the built-in glyph." },
+        @{ @"kind": @"button", @"title": @"Idle media…",
+           @"subtitle": mediaName(kSettingsLockGlyphIdleMedia), @"action": @"lockglyph-pick-idle" },
+        @{ @"kind": @"button", @"title": @"Scanning media…",
+           @"subtitle": mediaName(kSettingsLockGlyphScanningMedia), @"action": @"lockglyph-pick-scanning" },
+        @{ @"kind": @"button", @"title": @"Success media…",
+           @"subtitle": mediaName(kSettingsLockGlyphSuccessMedia), @"action": @"lockglyph-pick-success" },
+        @{ @"kind": @"button", @"title": @"Failure media…",
+           @"subtitle": mediaName(kSettingsLockGlyphFailureMedia), @"action": @"lockglyph-pick-failure" },
+        @{ @"kind": @"button", @"title": @"Success sound…",
+           @"subtitle": mediaName(kSettingsLockGlyphSound), @"action": @"lockglyph-pick-sound" },
+        @{ @"kind": @"button", @"title": @"Clear all media", @"action": @"lockglyph-clear-media",
+           @"destructive": @YES },
+        @{ @"kind": @"slider", @"key": kSettingsLockGlyphSize, @"title": @"Size",
+           @"min": @24, @"max": @200, @"step": @1, @"unit": @"pt", @"default": @64 },
+        @{ @"kind": @"slider", @"key": kSettingsLockGlyphOffsetY, @"title": @"Vertical offset",
+           @"min": @(-200), @"max": @200, @"step": @1, @"unit": @"pt", @"default": @0 },
+        @{ @"kind": @"slider", @"key": kSettingsLockGlyphAlphaPct, @"title": @"Opacity",
+           @"min": @10, @"max": @100, @"step": @1, @"unit": @"%", @"default": @100 },
+        @{ @"kind": @"slider", @"key": kSettingsLockGlyphSpeedPct, @"title": @"Speed",
+           @"min": @25, @"max": @300, @"step": @1, @"unit": @"%", @"default": @100 },
+        @{ @"kind": @"toggle", @"key": kSettingsLockGlyphLoop, @"title": @"Loop media" },
+        @{ @"kind": @"toggle", @"key": kSettingsLockGlyphHideOriginal, @"title": @"Hide stock glyph" },
+    ];
+}
+
+- (void)presentLockGlyphMediaPickerForKey:(NSString *)key
+{
+    NSMutableArray<UTType *> *types = [NSMutableArray array];
+    for (NSString *ext in @[@"png", @"jpg", @"jpeg", @"heic", @"gif", @"apng",
+                            @"mp4", @"mov", @"m4v", @"caf", @"aif", @"aiff", @"wav", @"mp3", @"m4a"]) {
+        UTType *type = [UTType typeWithFilenameExtension:ext];
+        if (type) [types addObject:type];
+    }
+    [types addObjectsFromArray:@[UTTypeImage, UTTypeMovie, UTTypeAudio]];
+    UIDocumentPickerViewController *picker =
+        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
+    settings_set_picker_mode(picker, [@"lockglyph:" stringByAppendingString:key]);
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (NSArray<NSDictionary *> *)sbInternalSettingsRows
+{
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *domain = [d stringForKey:kSettingsSBInternalDomain];
+    return @[
+        @{ @"kind": @"info", @"title": @"SpringBoard Internal Settings",
+           @"subtitle": @"SpringBoard's own prototype/internal settings UI (SBPrototypeController + PTUISettingsController from the real SpringBoard binary). Enable the tweak to show it; disable to hide it." },
+        @{ @"kind": @"info", @"title": @"Domain",
+           @"subtitle": domain.length ? domain : @"SpringBoard root settings" },
+        @{ @"kind": @"button", @"title": @"Choose domain…", @"action": @"sbinternal-domain" },
+    ];
+}
+
+- (void)presentSBInternalDomainPicker
+{
+    // PTDomain subclasses present in the iOS 27.0.1 SpringBoard binary
+    // (class-dump of 24A446); unknown names fall back to root settings.
+    NSArray<NSString *> *domains = @[
+        @"", @"SBAppSwitcherDomain", @"SBHomeGestureDomain", @"SBIdleTimerDomain",
+        @"SBAmbientDomain", @"SBBannerTransitionDomain", @"SBHUDDomain",
+        @"SBMedusaDomain", @"SBReachabilityDomain", @"SBAlwaysOnDomain",
+        @"SBLiveActivityDomain", @"SBAssistantIslandDomain", @"SBInCallDomain",
+        @"SBHardwareButtonHintPrototypeDomain",
+    ];
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:@"Internal Settings Domain" message:nil
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSString *domain in domains) {
+        [sheet addAction:[UIAlertAction
+            actionWithTitle:domain.length ? domain : @"SpringBoard root settings"
+                      style:UIAlertActionStyleDefault
+                    handler:^(UIAlertAction *a) {
+            (void)a;
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            [d setObject:domain forKey:kSettingsSBInternalDomain];
+            [d synchronize];
+            settings_schedule_live_apply_for_key(kSettingsSBInternalDomain);
+            [weakSelf reloadSectionOrAll:SectionSBInternalSettings];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    UIPopoverPresentationController *pop = sheet.popoverPresentationController;
+    if (pop) {
+        pop.sourceView = self.view;
+        pop.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+        pop.permittedArrowDirections = 0;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
 - (NSArray<NSDictionary *> *)fastLockXLiteRows
 {
     return @[
@@ -17737,6 +18023,8 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionLiquidGlass: return self.liquidGlassRows;
         case SectionSwitcherAutoClose: return self.switcherAutoCloseRows;
         case SectionLiveWP: return self.liveWPRows;
+        case SectionLockGlyph: return self.lockGlyphRows;
+        case SectionSBInternalSettings: return self.sbInternalSettingsRows;
         case SectionQuickLoader: return self.quickLoaderRows;
         case SectionRepoTweaks: return self.repoTweaksRows;
         default: return @[];
@@ -17768,6 +18056,8 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"Location Simulator", @"icon": @"location.fill",                       @"color": [UIColor systemGreenColor],  @"section": @(SectionLocationSim) },
         @{ @"title": @"SnowBoard Lite",     @"icon": @"square.stack.3d.up.fill",             @"color": [UIColor systemCyanColor],   @"section": @(SectionSnowBoardLite) },
         @{ @"title": @"LiveWP",             @"icon": @"play.rectangle.fill",                 @"color": [UIColor systemPurpleColor], @"section": @(SectionLiveWP) },
+        @{ @"title": @"LockGlyph",          @"icon": @"lock.circle.fill",                    @"color": [UIColor systemGreenColor],  @"section": @(SectionLockGlyph) },
+        @{ @"title": @"SB Internal Settings", @"icon": @"wrench.and.screwdriver.fill",       @"color": [UIColor systemOrangeColor], @"section": @(SectionSBInternalSettings) },
         @{ @"title": @"QuickLoader",        @"icon": @"bolt.fill",                           @"color": [UIColor systemYellowColor], @"section": @(SectionQuickLoader) },
         @{ @"title": @"RepoTweaks",         @"icon": @"tray.and.arrow.down.fill",            @"color": [UIColor systemBlueColor],   @"section": @(SectionRepoTweaks) },
         @{ @"title": @"Powercuff",          @"icon": @"bolt.slash.fill",                     @"color": [UIColor systemOrangeColor], @"section": @(SectionPowercuff) },
@@ -19638,6 +19928,34 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
         return;
     }
 
+
+    if ([mode hasPrefix:@"lockglyph:"]) {
+        NSString *key = [mode substringFromIndex:@"lockglyph:".length];
+        NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *dir = [docs stringByAppendingPathComponent:@"LockGlyph"];
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSError *err = nil;
+        [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&err];
+        NSString *fileName = [NSString stringWithFormat:@"%@-%llu.%@",
+                              key,
+                              (unsigned long long)(NSDate.date.timeIntervalSince1970 * 1000.0),
+                              ext.length ? ext : @"bin"];
+        NSString *dest = [dir stringByAppendingPathComponent:fileName];
+        BOOL copied = [fm copyItemAtURL:url toURL:[NSURL fileURLWithPath:dest] error:&err];
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        if (!copied) {
+            log_user("[LOCKGLYPH] Media import failed: %s\n",
+                     err.localizedDescription.UTF8String ?: "unknown");
+            return;
+        }
+        NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+        [d setObject:[@"LockGlyph" stringByAppendingPathComponent:fileName] forKey:key];
+        [d synchronize];
+        log_user("[LOCKGLYPH] Imported media for %s: %s\n", key.UTF8String, fileName.UTF8String);
+        settings_schedule_live_apply_for_key(key);
+        [self reloadSectionOrAll:SectionLockGlyph];
+        return;
+    }
 
     // =========================================================================
     // QuickLoader (JS text filter)
@@ -23153,6 +23471,38 @@ void cyanide_present_contact(UIViewController *host)
             [self presentLiveWPVideoPicker];
         } else if ([action isEqualToString:@"livewp-clear"]) {
             [self clearLiveWPVideo];
+        }
+        return;
+    }
+
+    if (indexPath.section == SectionLockGlyph) {
+        NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
+        if (![row[@"kind"] isEqualToString:@"button"]) return;
+        NSString *action = row[@"action"];
+        NSDictionary<NSString *, NSString *> *pickKeys = @{
+            @"lockglyph-pick-idle": kSettingsLockGlyphIdleMedia,
+            @"lockglyph-pick-scanning": kSettingsLockGlyphScanningMedia,
+            @"lockglyph-pick-success": kSettingsLockGlyphSuccessMedia,
+            @"lockglyph-pick-failure": kSettingsLockGlyphFailureMedia,
+            @"lockglyph-pick-sound": kSettingsLockGlyphSound,
+        };
+        if (pickKeys[action]) {
+            [self presentLockGlyphMediaPickerForKey:pickKeys[action]];
+        } else if ([action isEqualToString:@"lockglyph-clear-media"]) {
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            for (NSString *key in pickKeys.allValues) [d setObject:@"" forKey:key];
+            [d synchronize];
+            settings_schedule_live_apply_for_key(kSettingsLockGlyphIdleMedia);
+            [self reloadSectionOrAll:SectionLockGlyph];
+        }
+        return;
+    }
+
+    if (indexPath.section == SectionSBInternalSettings) {
+        NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
+        if (![row[@"kind"] isEqualToString:@"button"]) return;
+        if ([row[@"action"] isEqualToString:@"sbinternal-domain"]) {
+            [self presentSBInternalDomainPicker];
         }
         return;
     }

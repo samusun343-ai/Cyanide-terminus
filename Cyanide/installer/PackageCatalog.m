@@ -134,6 +134,8 @@ static const NSInteger kSecQuickLoader      = SectionQuickLoader;
 static const NSInteger kSecRepoTweaks       = SectionRepoTweaks;
 static const NSInteger kSecCarPlay          = SectionCarPlay;
 static const NSInteger kSecSwitcherAutoClose = SectionSwitcherAutoClose;
+static const NSInteger kSecLockGlyph        = SectionLockGlyph;
+static const NSInteger kSecSBInternal       = SectionSBInternalSettings;
 
 + (NSArray<Package *> *)allPackages
 {
@@ -398,6 +400,33 @@ static const NSInteger kSecSwitcherAutoClose = SectionSwitcherAutoClose;
                                           isNew:YES];
         autoClose.settingsSection = kSecSwitcherAutoClose;
 
+
+        Package *lockGlyph = [[Package alloc] initWithIdentifier:@"com.darksword.lockglyph"
+                                           name:@"LockGlyph"
+                               shortDescription:@"Apple Pay-style lock glyph, your own media"
+                                longDescription:@"Replaces the lock screen glyph with an Apple Pay-style animation: scanning pulse, success checkmark, failure mark, optional sound.\n\nEvery state (idle, scanning, success, failure) can use your own media instead: a still image, an animated GIF/APNG, or a video (mp4/mov). Size, position, opacity, speed and looping are adjustable. Configure it in the tweak's settings.\n\nInspired by the classic LockGlyph/LockGlyphX by Evangelos Petousis (MIT); reimplemented for Cyanide's RemoteCall model, no upstream code copied. Applied in memory: a respring undoes it until the next Cyanide run."
+                                        version:version
+                                         author:@"Evangelos Petousis (concept) / Cyanide"
+                                       category:@"Lock Screen"
+                                     symbolName:@"lock.circle.fill"
+                                           kind:PackageInstallKindToggle
+                                     enabledKey:kSettingsLockGlyphEnabled
+                                          isNew:YES];
+        lockGlyph.settingsSection = kSecLockGlyph;
+
+        Package *sbInternal = [[Package alloc] initWithIdentifier:@"com.darksword.sb-internal-settings"
+                                           name:@"SB Internal Settings"
+                               shortDescription:@"SpringBoard's internal prototype settings"
+                                longDescription:@"Shows SpringBoard's own internal/prototype settings UI (SBPrototypeController + PTUISettingsController, present in the iOS 27 SpringBoard binary), including per-domain settings such as App Switcher, Home Gesture and Idle Timer.\n\nThis is the real SpringBoard settings surface, not a MobileGestalt flag. Applied in memory: disable the tweak or respring to hide it."
+                                        version:version
+                                         author:@"Cyanide"
+                                       category:@"SpringBoard"
+                                     symbolName:@"wrench.and.screwdriver.fill"
+                                           kind:PackageInstallKindToggle
+                                     enabledKey:kSettingsSBInternalSettingsEnabled
+                                          isNew:YES];
+        sbInternal.settingsSection = kSecSBInternal;
+
         Package *quickLoader = [[Package alloc] initWithIdentifier:@"com.darksword.quickloader"
                                            name:@"QuickLoader"
                                shortDescription:@"Executes custom .js code"
@@ -582,6 +611,8 @@ static const NSInteger kSecSwitcherAutoClose = SectionSwitcherAutoClose;
             floatingDock,
             lockedPreviews,
             autoClose,
+            lockGlyph,
+            sbInternal,
             carPlayWithoutSiri,
             quickLoader,
         ];
