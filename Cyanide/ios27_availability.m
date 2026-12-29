@@ -103,7 +103,10 @@ NSString *ios27_unavailable_tool(NSString *tool)
             lara(LaraToolJIT):         kProcess,
             lara(LaraToolDecrypt):     kProcess,
             lara(LaraToolFonts):       kFiles,
-            lara(LaraToolSpringBoard): kAdapt,
+            // SpringBoard Tools: Lara screen only on iOS 27 (manual
+            // Apply, one-shot, no session pin). Apply-with-Tweaks
+            // auto-apply (kSettingsSBToolsWithTweaks) stays kAdapt
+            // until every item is measured on 27.0.1.
         };
     });
     return blocked[tool];

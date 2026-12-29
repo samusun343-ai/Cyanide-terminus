@@ -92,15 +92,28 @@ static NSDictionary *sbmat_system_descendant(NSString *name)
 }
 
 // Address of CoreMaterial's recipe cache variable (the same in every
-// process), found by loading `probe` here and looking for the dictionary
-// holding it. 0 when not found.
-static uint64_t sbmat_cache_slot(NSString *probe)
+// process), found by loading a probe recipe here and looking for the
+// dictionary holding it. 0 when not found.
+//
+// The probe is not one fixed name: if that recipe ever goes away (the dock
+// recipes were suspected gone on iOS 27 -- they are still in CoreMaterial's
+// strings on 27.0.1, but the suspicion alone shows the risk), a fixed probe
+// would take every item down with it. Candidates are tried in order until
+// one lands in the cache; all of them are managed recipe names confirmed in
+// the 27.0.1 binaries (folderDark/folderExpandedBackgroundHome in
+// SpringBoardHome, dockDark/platters/modulesSheer in CoreMaterial,
+// homeScreenBackdrop-application in SpringBoard), spread over frameworks so
+// no single framework's recipe set is a single point of failure either.
+static uint64_t sbmat_cache_slot(void)
 {
     static uint64_t slot;
     if (slot) return slot;
     if (!sbmat_load_corematerial()) return 0;
     id layer = [objc_getClass("MTMaterialLayer") new];
-    ((void (*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setRecipeName:"), probe);
+    if (![layer respondsToSelector:sel_registerName("setRecipeName:")]) {
+        printf("[SBMAT] MTMaterialLayer has no setRecipeName:, recipe cache can't be probed\n");
+        return 0;
+    }
 
     const struct mach_header_64 *mh = NULL;
     intptr_t slide = 0;
@@ -120,34 +133,45 @@ static uint64_t sbmat_cache_slot(NSString *probe)
     CFRelease(cf);
     Class settingsCls = objc_getClass("MTRecipeMaterialSettings");
 
-    const uint8_t *p = (const uint8_t *)(mh + 1);
-    for (uint32_t c = 0; c < mh->ncmds && !slot; c++) {
-        const struct load_command *lc = (const void *)p;
-        p += lc->cmdsize;
-        if (lc->cmd != LC_SEGMENT_64) continue;
-        const struct segment_command_64 *seg = (const void *)lc;
-        if (strncmp(seg->segname, "__DATA", 6) != 0) continue;   // __DATA, __DATA_DIRTY (statics)
-        const struct section_64 *sect = (const void *)(seg + 1);
-        for (uint32_t s = 0; s < seg->nsects && !slot; s++) {
-            const uintptr_t *w = (const uintptr_t *)(uintptr_t)(sect[s].addr + slide);
-            uint64_t words = sect[s].size / sizeof(uintptr_t);
-            for (uint64_t k = 0; k < words; k++) {
-                uintptr_t v = w[k];
-                // Only heap blocks are dereferenced, and only their isa read,
-                // until the class is known to be a dictionary.
-                if (!v || (v & 0xf) || !malloc_zone_from_ptr((const void *)v)) continue;
-                uintptr_t cls = (uintptr_t)ptrauth_strip((void *)(*(const uintptr_t *)v & objc_debug_isa_class_mask),
-                                                         ptrauth_key_asda);
-                if (cls != dictClasses[0] && cls != dictClasses[1]) continue;
-                id value = ((__bridge NSDictionary *)(void *)v)[probe];
-                if (value && (!settingsCls || [value isKindOfClass:settingsCls])) {
-                    slot = (uint64_t)(uintptr_t)&w[k];
-                    break;
+    NSString *foundProbe = nil;
+    // CoreMaterial's own names first (a bundle-less layer finds those
+    // unaided); the SpringBoard/SpringBoardHome names are later fallbacks.
+    for (NSString *probe in @[ @"dockDark", @"platters", @"modulesSheer",
+                               @"folderDark", @"folderExpandedBackgroundHome",
+                               @"homeScreenBackdrop-application" ]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setRecipeName:"), probe);
+        const uint8_t *p = (const uint8_t *)(mh + 1);
+        for (uint32_t c = 0; c < mh->ncmds && !slot; c++) {
+            const struct load_command *lc = (const void *)p;
+            p += lc->cmdsize;
+            if (lc->cmd != LC_SEGMENT_64) continue;
+            const struct segment_command_64 *seg = (const void *)lc;
+            if (strncmp(seg->segname, "__DATA", 6) != 0) continue;   // __DATA, __DATA_DIRTY (statics)
+            const struct section_64 *sect = (const void *)(seg + 1);
+            for (uint32_t s = 0; s < seg->nsects && !slot; s++) {
+                const uintptr_t *w = (const uintptr_t *)(uintptr_t)(sect[s].addr + slide);
+                uint64_t words = sect[s].size / sizeof(uintptr_t);
+                for (uint64_t k = 0; k < words; k++) {
+                    uintptr_t v = w[k];
+                    // Only heap blocks are dereferenced, and only their isa read,
+                    // until the class is known to be a dictionary.
+                    if (!v || (v & 0xf) || !malloc_zone_from_ptr((const void *)v)) continue;
+                    uintptr_t cls = (uintptr_t)ptrauth_strip((void *)(*(const uintptr_t *)v & objc_debug_isa_class_mask),
+                                                             ptrauth_key_asda);
+                    if (cls != dictClasses[0] && cls != dictClasses[1]) continue;
+                    id value = ((__bridge NSDictionary *)(void *)v)[probe];
+                    if (value && (!settingsCls || [value isKindOfClass:settingsCls])) {
+                        slot = (uint64_t)(uintptr_t)&w[k];
+                        break;
+                    }
                 }
             }
         }
+        if (slot) { foundProbe = probe; break; }
+        printf("[SBMAT] recipe cache probe %s: not in cache, trying next\n", probe.UTF8String);
     }
-    printf("[SBMAT] recipe cache variable: %s (0x%llx)\n", slot ? "found" : "not found", slot);
+    printf("[SBMAT] recipe cache variable: %s (0x%llx, probe %s)\n",
+           slot ? "found" : "not found", slot, (foundProbe ?: @"none").UTF8String);
     (void)layer;
     return slot;
 }
@@ -366,8 +390,19 @@ static int sbmat_reload_views_under(uint64_t root, NSSet<NSString *> *names, con
 }
 
 // Folder icons on the Home Screen and in the dock each have a material view
-// of their own (SBFolderIconImageView._backgroundView), kept as long as the
-// icon is: without a reload they keep whatever they were last built with.
+// of their own, kept as long as the icon is: without a reload they keep
+// whatever they were last built with. On iOS 27 neither link of the old
+// chain is an ivar any more: SBIconView._iconImageView is a method (reading
+// it as an ivar always gave 0) and SBFolderIconImageView/SBIconImageView
+// have no _backgroundView ivar (the folder background is glass --
+// applyGlass/shouldHaveGlass/effectView). So: _iconImageView by guarded
+// selector (ivar as the older-iOS fallback), then whatever MTMaterialViews
+// actually remain under the folder image view, reloaded when their recipe
+// is one of `names` (the folder item's recipes). Every recipe seen is
+// logged, and "folders but no material view at all" is logged as its own
+// line: that is the evidence that the folder background went glass-only,
+// the cache swap alone changes nothing there, and the item needs disabling
+// (or a glass-based variant) on that iOS instead of silently not working.
 static void sbmat_reload_folder_icons(NSSet<NSString *> *names)
 {
     uint64_t rootView = sbmat_root_folder_view();
@@ -384,23 +419,56 @@ static void sbmat_reload_folder_icons(NSSet<NSString *> *names)
     uint64_t iconViewCls = r_class("SBIconView"), folderImageCls = r_class("SBFolderIconImageView");
     uint64_t materialCls = r_class("MTMaterialView");
     static uint64_t icons[128];
-    int folders = 0, reloaded = 0;
-    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    int folders = 0, foldersWithMaterial = 0, materialViews = 0, matched = 0, reloaded = 0;
+    NSCountedSet<NSString *> *seen = [NSCountedSet set];
     for (int l = 0; l < nLists; l++) {
         int n = sb_collect_views_main(lists[l], iconViewCls, icons, 128);
         for (int i = 0; i < n; i++) {
-            uint64_t image = r_ivar_value(icons[i], "_iconImageView");
+            uint64_t image = r_responds_main(icons[i], "_iconImageView")
+                ? r_msg2_main(icons[i], "_iconImageView", 0, 0, 0, 0)
+                : r_ivar_value(icons[i], "_iconImageView");   // older iOS: ivar only
             if (!r_is_objc_ptr(image) || !r_msg2_main(image, "isKindOfClass:", folderImageCls, 0, 0, 0)) continue;
             folders++;
+            // The legacy _backgroundView (older iOS), or every material
+            // view under the folder image (iOS 27, if any remain).
+            uint64_t candidates[17];
+            int nCandidates = 0;
             uint64_t bg = r_ivar_value(image, "_backgroundView");
-            if (!r_is_objc_ptr(bg) || !r_msg2_main(bg, "isKindOfClass:", materialCls, 0, 0, 0)) continue;
-            NSString *recipe = sbmat_recipe_name(r_msg2_main(bg, "layer", 0, 0, 0, 0));
-            [seen addObject:recipe ?: @"?"];
-            if (recipe && [names containsObject:recipe] && sbmat_reload_view(bg, true)) reloaded++;
+            if (r_is_objc_ptr(bg) && r_msg2_main(bg, "isKindOfClass:", materialCls, 0, 0, 0))
+                candidates[nCandidates++] = bg;
+            // Only walk when the legacy ivar gave nothing (iOS 27): on
+            // older iOS the _backgroundView is the whole story, as before,
+            // and the walk under every folder icon is main-thread work.
+            if (!nCandidates) {
+                uint64_t under[16];
+                int nUnder = sb_collect_views_main(image, materialCls, under, 16);
+                for (int u = 0; u < nUnder; u++) candidates[nCandidates++] = under[u];
+            }
+            if (nCandidates) foldersWithMaterial++;
+            for (int c = 0; c < nCandidates; c++) {
+                materialViews++;
+                NSString *recipe = sbmat_recipe_name(r_msg2_main(candidates[c], "layer", 0, 0, 0, 0));
+                [seen addObject:recipe ?: @"?"];
+                if (recipe && [names containsObject:recipe]) {
+                    matched++;
+                    if (sbmat_reload_view(candidates[c], true)) reloaded++;
+                }
+            }
         }
     }
-    printf("[SBMAT] folder icons: %d page(s), %d folder(s) [%s], %d reloaded\n", nLists, folders,
-           [seen.allObjects componentsJoinedByString:@", "].UTF8String, reloaded);
+    NSMutableArray *list = [NSMutableArray array];
+    for (NSString *r in seen) [list addObject:[NSString stringWithFormat:@"%@x%lu", r, (unsigned long)[seen countForObject:r]]];
+    printf("[SBMAT] folder icons: %d page(s), %d folder(s), %d with material, %d material view(s) [%s], %d matched, %d reloaded\n",
+           nLists, folders, foldersWithMaterial, materialViews,
+           [list componentsJoinedByString:@", "].UTF8String, matched, reloaded);
+    if (folders && !materialViews)
+        printf("[SBMAT] folder icons: NO MTMaterialView under any folder icon (glass-only background?): "
+               "the folder recipes have nothing to reload, so Folder Background may not change the "
+               "folder icons on this iOS -- evidence for disabling the item here\n");
+    else if (materialViews && !matched)
+        printf("[SBMAT] folder icons: material view(s) present but none uses a folder recipe [%s]: "
+               "Folder Background reload has no target on this iOS\n",
+               [list componentsJoinedByString:@", "].UTF8String);
 }
 
 // The embedded display's window scene (SBWindowScene), or 0. The per-scene
@@ -421,11 +489,23 @@ static void sbmat_reload_control_center(NSSet<NSString *> *names)
     uint64_t scene = sbmat_embedded_display_window_scene();
     uint64_t cc = r_is_objc_ptr(scene) && r_responds_main(scene, "controlCenterController")
         ? r_msg2_main(scene, "controlCenterController", 0, 0, 0, 0) : 0;
-    if (!r_is_objc_ptr(cc)) cc = r_msg2_main(r_class("SBControlCenterController"), "sharedInstanceIfExists", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(cc)) {
+        // Older iOS only: iOS 27's SBControlCenterController declares no
+        // sharedInstanceIfExists, and sending it unguarded would raise in
+        // SpringBoard. The scene path above is the iOS 27 route.
+        uint64_t ccCls = r_class("SBControlCenterController");
+        cc = r_is_objc_ptr(ccCls) && r_responds_main(ccCls, "sharedInstanceIfExists")
+            ? r_msg2_main(ccCls, "sharedInstanceIfExists", 0, 0, 0, 0) : 0;
+    }
     uint64_t vc = r_is_objc_ptr(cc) && r_responds_main(cc, "viewController") ? r_msg2_main(cc, "viewController", 0, 0, 0, 0) : 0;
     if (!r_is_objc_ptr(vc) && r_is_objc_ptr(cc)) vc = r_ivar_value(cc, "_viewController");
     bool loaded = r_is_objc_ptr(vc) && r_msg2_main(vc, "isViewLoaded", 0, 0, 0, 0);
-    uint64_t window = r_is_objc_ptr(cc) ? r_ivar_value(cc, "_window") : 0;
+    // `window` is a declared @property on iOS 27 (SBControlCenterWindow *);
+    // there is no _window ivar (the only ivar is _invalidated), so the
+    // getter is the route, with the ivar kept for older iOS.
+    uint64_t window = r_is_objc_ptr(cc) && r_responds_main(cc, "window")
+        ? r_msg2_main(cc, "window", 0, 0, 0, 0)
+        : r_is_objc_ptr(cc) ? r_ivar_value(cc, "_window") : 0;
     printf("[SBMAT] Control Center: controller=%d viewController=%d viewLoaded=%d window=%d\n",
            r_is_objc_ptr(cc), r_is_objc_ptr(vc), loaded, r_is_objc_ptr(window));
     int n = sbmat_reload_views_under(loaded ? r_msg2_main(vc, "view", 0, 0, 0, 0) : 0, names, "Control Center view", false);
@@ -544,7 +624,7 @@ bool sbmat_apply_in_session(NSDictionary<NSString *, NSDictionary *> *config, NS
         }
     }
 
-    uint64_t slot = sbmat_cache_slot(@"dockDark");
+    uint64_t slot = sbmat_cache_slot();
     uint64_t cache = slot ? remote_read64(slot) : 0;
     if (!r_is_objc_ptr(cache) || !r_msg2(cache, "isKindOfClass:", r_class("NSDictionary"), 0, 0, 0)) {
         printf("[SBMAT] recipe cache: %s\n", slot ? "not a dictionary in SpringBoard" : "not found");
@@ -620,7 +700,14 @@ bool sbmat_apply_in_session(NSDictionary<NSString *, NSDictionary *> *config, NS
     uint64_t dockView = sbmat_dock_material_view();
     bool dockOK = dockView && sbmat_reload_view(dockView, true);
     NSSet<NSString *> *managed = [NSSet setWithArray:allNames];
-    sbmat_reload_folder_icons(managed);
+    // Folder icons: only the folder item's own recipes are reload targets
+    // (the walk under a folder icon can also meet mini-icon materials,
+    // which are not this item's to hide or recolor); other recipes seen
+    // there are still logged by the walk.
+    NSSet<NSString *> *folderNames = [NSSet set];
+    for (const SBMatItem *item = kSBMatItems; item->key; item++)
+        if (strcmp(item->key, "folder") == 0) folderNames = [NSSet setWithArray:sbmat_item_recipes(item)];
+    sbmat_reload_folder_icons(folderNames);
     sbmat_reload_control_center(managed);
     sbmat_reload_home_backdrop(managed);
     printf("[SBMAT] applied: %lu recipe(s) changed, dock %s\n", (unsigned long)files.count,

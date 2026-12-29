@@ -18,6 +18,7 @@
 #import "FileBrowserViewController.h"
 #import "LogTextView.h"
 #import <errno.h>
+#import <string.h>
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
@@ -347,6 +348,15 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
     return section >= 1 && (NSUInteger)section <= [self sbItemCount] ? &sbmat_items()[section - 1] : NULL;
 }
 
+// iOS 27: the dock background is glass (_glassView), not an
+// MTMaterialView, so material tint/blur cannot be applied to it.
+// Shown disabled with the reason instead of silently doing nothing.
+- (BOOL)sbItemUnavailable:(const SBMatItem *)item
+{
+    return item && strcmp(item->key, "dock") == 0 &&
+           NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27;
+}
+
 - (NSMutableDictionary<NSString *, NSDictionary *> *)sbConfig
 {
     if (!_sbConfig) {
@@ -426,7 +436,9 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
 
 - (void)sbApply
 {
-    NSDictionary *config = [self.sbConfig copy];
+    NSMutableDictionary *config = [self.sbConfig mutableCopy];
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27)
+        [config removeObjectForKey:@"dock"];
     __block NSString *why = nil;
     __weak typeof(self) weakSelf = self;
     [self runNamed:@"Applying" work:^BOOL{ return sbmat_apply_in_session(config, &why); }
@@ -456,6 +468,7 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
         case LaraToolSpringBoard: {
             if (section == 0) return 3;   // Apply, Reset All, Apply with Tweaks
             const SBMatItem *item = [self sbItemForSection:section];
+            if ([self sbItemUnavailable:item]) return 1;
             return item && [[self sbChoiceFor:item][@"mode"] integerValue] == SBMatModeColor ? 3 : 1;   // mode, tint, blur
         }
         case LaraToolHiddenSettings: {
@@ -486,6 +499,9 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section
 {
+    if (self.tool == LaraToolSpringBoard && [self sbItemUnavailable:[self sbItemForSection:section]])
+        return @"Not available on iOS 27: the dock background is glass there, "
+               @"so the material tint and blur can't be applied to it.";
     if (section != [self numberOfSectionsInTableView:tableView] - 1) return nil;
     NSString *about = nil;
     switch (self.tool) {
@@ -600,7 +616,7 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
                 UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[ @"Visible", @"Color", @"Disabled" ]];
                 seg.selectedSegmentIndex = MIN(MAX([[self sbChoiceFor:item][@"mode"] integerValue], 0), 2);
                 seg.tag = indexPath.section;
-                seg.enabled = !self.busy;
+                seg.enabled = !self.busy && ![self sbItemUnavailable:item];
                 [seg addTarget:self action:@selector(sbModeChanged:) forControlEvents:UIControlEventValueChanged];
                 seg.translatesAutoresizingMaskIntoConstraints = NO;
                 [cell.contentView addSubview:seg];
