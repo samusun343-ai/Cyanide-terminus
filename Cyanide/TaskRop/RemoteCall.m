@@ -5079,6 +5079,38 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
     fflush(stdout);
     usleep(30000);
 
+    // cfgOff field diagnostic (scan found 0 near-misses):
+    // raw stored value, de-offset candidate, PA page offset and
+    // alignment residual vs threads-zone geometry.
+    {
+        uint64_t cfgRaw = selfTask ? kread64(selfTask + off_task_threads_next) : 0;
+        uint64_t cfgCanon = cfgRaw ? rc_canonical_from_raw44(cfgRaw) : 0;
+        uint64_t cfgCand = (cfgCanon > off_thread_task_threads_next) ? cfgCanon - off_thread_task_threads_next : 0;
+        uint64_t cfgPA = 0, cfgPo = 0, cfgRem = 0;
+        if (cfgCand && rc_pa_for_canon(cfgCand, &cfgPA)) {
+            cfgPo = cfgPA & 0x3fffULL;
+            cfgRem = (cfgPo >= krw_thread_zone_hdr && krw_thread_zone_elemsize)
+                     ? (cfgPo - krw_thread_zone_hdr) % krw_thread_zone_elemsize : cfgPo;
+        }
+        printf("[td] cfg raw=%llx cand=%llx po=%llx rem=%llx\n",
+               (unsigned long long)cfgRaw, (unsigned long long)cfgCand,
+               (unsigned long long)cfgPo, (unsigned long long)cfgRem);
+        fflush(stdout);
+        usleep(30000);
+        NSString *docDir3 = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        if (docDir3) {
+            NSString *path = [docDir3 stringByAppendingPathComponent:@"trodiag.txt"];
+            FILE *tf = fopen(path.UTF8String, "a");
+            if (tf) {
+                fprintf(tf, "cfgDiag raw=%llx cand=%llx pa=%llx po=%llx rem=%llx\n",
+                        (unsigned long long)cfgRaw, (unsigned long long)cfgCand,
+                        (unsigned long long)cfgPA, (unsigned long long)cfgPo,
+                        (unsigned long long)cfgRem);
+                fclose(tf);
+            }
+        }
+    }
+
     // LDG probes v2: per-probe execution + fault-signal capture.
     // v1 cached "unavailable" after the tro fault, so ctl/head
     // ok=0 may have meant never-executed. usr control (LDG on a
@@ -5112,6 +5144,54 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                 fprintf(tf, "ldg2 usr ok=%d tag=%u sig=%d ctl ok=%d tag=%u sig=%d tro ok=%d tag=%u sig=%d\n",
                         ldgUsrOk, ldgUsr, ldgUsrSig, ldgCtlOk, ldgCtl, ldgCtlSig,
                         ldgTroOk, ldgTro, ldgTroSig);
+                fclose(tf);
+            }
+        }
+    }
+
+    // LDG tag-brute over physmap VAs: v2 showed usr-VA LDG ok but
+    // physmap LDG SIGSEGV. (B) operand tag-check: exactly one of
+    // 16 tag nibbles succeeds (= granule tag). (C) aperture
+    // mapping attribute: all 16 fault.
+    uint32_t ldgTroMask = 0, ldgCtlMask = 0;
+    uint8_t ldgTroRet = 0, ldgCtlRet = 0;
+    if (physOk && physBase && havePA) {
+        uint64_t baseVA = physBase + troPA;
+        for (int t = 0; t < 16; t++) {
+            uint64_t va = (baseVA & ~(0xfULL << 56)) | ((uint64_t)t << 56);
+            uint8_t tg = 0; int sg = 0;
+            if (krw_ldg_tag_probe(va, &tg, &sg)) {
+                ldgTroMask |= (1u << t);
+                ldgTroRet = tg;
+            }
+        }
+    }
+    if (physOk && physBase && selfTask) {
+        uint64_t cpa = 0;
+        if (rc_pa_for_canon(selfTask, &cpa)) {
+            uint64_t baseVA = physBase + cpa;
+            for (int t = 0; t < 16; t++) {
+                uint64_t va = (baseVA & ~(0xfULL << 56)) | ((uint64_t)t << 56);
+                uint8_t tg = 0; int sg = 0;
+                if (krw_ldg_tag_probe(va, &tg, &sg)) {
+                    ldgCtlMask |= (1u << t);
+                    ldgCtlRet = tg;
+                }
+            }
+        }
+    }
+    printf("[td] ldB troMask=%x troRet=%u ctlMask=%x ctlRet=%u\n",
+           ldgTroMask, ldgTroRet, ldgCtlMask, ldgCtlRet);
+    fflush(stdout);
+    usleep(30000);
+    {
+        NSString *docDir4 = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        if (docDir4) {
+            NSString *path = [docDir4 stringByAppendingPathComponent:@"trodiag.txt"];
+            FILE *tf = fopen(path.UTF8String, "a");
+            if (tf) {
+                fprintf(tf, "ldgB tro mask=%x ret=%u ctl mask=%x ret=%u\n",
+                        ldgTroMask, ldgTroRet, ldgCtlMask, ldgCtlRet);
                 fclose(tf);
             }
         }
