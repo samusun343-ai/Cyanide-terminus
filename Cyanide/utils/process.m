@@ -526,6 +526,15 @@ static bool pm_task_for_entry(uint64_t proc, uint64_t *taskOut) {
     if (!procmgr_is_kern_ptr(procRo) ||
         !kaddr_is_mapped(procRo, off_proc_ro_pr_task + 8)) return false;
     uint64_t task = kread64(procRo + off_proc_ro_pr_task);
+    // Stored pr_task may be PAC-signed (auth bits in 63:48; see
+    // kutils_task_from_raw): collapse PAC-shaped forms to canonical ff
+    // so funnel-gated consumers never present auth bits as a VA.
+    {
+        uint64_t tb = task >> 56;
+        if ((tb & 0xf0ULL) == 0xf0ULL && tb != 0xffULL &&
+            ((task >> 48) & 0xffULL) != 0xffULL)
+            task = 0xffff000000000000ULL | (task & 0x0000ffffffffffffULL);
+    }
     if (!procmgr_is_kern_ptr(task)) return false;
     *taskOut = task;
     return true;
