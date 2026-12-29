@@ -5059,6 +5059,41 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
     fflush(stdout);
     usleep(30000);
 
+    // LDG tag-read probes (see krw_ldg_tag): decide whether EL0
+    // LDG can read granule tags via the physmap alias. Control =
+    // task_self page (untagged zone -> expected tag 0).
+    int ldgTroOk = 0, ldgHeadOk = 0, ldgCtlOk = 0;
+    uint8_t ldgTro = 0, ldgHead = 0, ldgCtl = 0;
+    uint64_t physBase = krw_physmap_base();
+    if (physOk && physBase && havePA)
+        ldgTroOk = krw_ldg_tag(physBase + troPA, &ldgTro) ? 1 : 0;
+    if (physOk && physBase && samples[0].elemCanon) {
+        uint64_t hpa = 0;
+        if (rc_pa_for_canon(samples[0].elemCanon, &hpa))
+            ldgHeadOk = krw_ldg_tag(physBase + hpa, &ldgHead) ? 1 : 0;
+    }
+    if (physOk && physBase && selfTask) {
+        uint64_t cpa = 0;
+        if (rc_pa_for_canon(selfTask, &cpa))
+            ldgCtlOk = krw_ldg_tag(physBase + cpa, &ldgCtl) ? 1 : 0;
+    }
+    printf("[td] ld tro=%d/%u head=%d/%u ctl=%d/%u\n",
+           ldgTroOk, ldgTro, ldgHeadOk, ldgHead, ldgCtlOk, ldgCtl);
+    fflush(stdout);
+    usleep(30000);
+    {
+        NSString *docDir2 = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        if (docDir2) {
+            NSString *path = [docDir2 stringByAppendingPathComponent:@"trodiag.txt"];
+            FILE *tf = fopen(path.UTF8String, "a");
+            if (tf) {
+                fprintf(tf, "ldg tro ok=%d tag=%u head ok=%d tag=%u ctl ok=%d tag=%u\n",
+                        ldgTroOk, ldgTro, ldgHeadOk, ldgHead, ldgCtlOk, ldgCtl);
+                fclose(tf);
+            }
+        }
+    }
+
     // File-channel diagnostics (belt & suspenders): the stdout
     // logger has eaten every compound diagnostic from this
     // function for 5 runs; Documents/trodiag.txt rides the same
