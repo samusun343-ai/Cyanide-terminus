@@ -36,7 +36,6 @@ NSString *ios27_unavailable_key(NSString *enabledKey)
             kSettingsNSBarEnabled:           kLive,
             kSettingsNiceBarLiteEnabled:     kLive,
             kSettingsAxonLiteEnabled:        kLive,
-            kSettingsGravityLiteEnabled:     kLive,
             kSettingsThemerEnabled:          kLive,
             kSettingsSnowBoardLiteEnabled:   kLive,
             kSettingsLiveWPEnabled:          kLive,
