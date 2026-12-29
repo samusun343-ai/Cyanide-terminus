@@ -1164,7 +1164,9 @@ static void settings_each_springboard_cleanup_entry(void (^block)(const Settings
         { kSettingsGravityLiteEnabled, "Gravity Lite", settings_request_gravitylite_stop, settings_stop_gravitylite_registered, gravitylite_forget_remote_state, NULL, YES, YES },
         { kSettingsThemerEnabled, "Themer", settings_request_themer_stop, settings_stop_themer_registered, themer_forget_remote_state, settings_themer_running, YES, YES },
         { kSettingsSnowBoardLiteEnabled, "SnowBoard Lite", NULL, settings_stop_themer_registered, themer_forget_remote_state, NULL, YES, YES },
-        { kSettingsLiveWPEnabled, "LiveWP", settings_request_livewp_stop, settings_stop_livewp_registered, livewp_forget_remote_state, settings_livewp_running, YES, YES },
+        // BOTH NO: player/layers/observers live in SpringBoard (dim/undim
+        // pause/resume), so LiveWP must not pin the session on iOS 27.
+        { kSettingsLiveWPEnabled, "LiveWP", settings_request_livewp_stop, settings_stop_livewp_registered, livewp_forget_remote_state, settings_livewp_running, NO, NO },
         { kSettingsStageStripEnabled, "Stage Strip", settings_request_stagestrip_stop, settings_stop_stagestrip_registered, stagestrip_forget_remote_state, settings_stagestrip_running, YES, YES },
         // BOTH NO: Always On is SpringBoard-autonomous (NSTimers + notification
         // observers on SBLockScreenManager), so it must not pin the session.
@@ -6711,6 +6713,9 @@ static BOOL settings_livewp_should_play(void)
 
 static void settings_start_livewp_live_loop(void)
 {
+    // iOS 27: SpringBoard-side dim/undim observers pause/resume playback;
+    // the app repair loop would pin the session, so it does not run there.
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27) return;
     if (ios27_unavailable_key(kSettingsLiveWPEnabled)) return;
     if (!settings_device_supported() || settings_cleanup_in_progress()) return;
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
@@ -6753,6 +6758,7 @@ static void settings_start_livewp_live_loop(void)
 
 static void settings_pause_livewp_for_sleep_async(const char *reason)
 {
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27) return;
     if (!settings_device_supported() || settings_cleanup_in_progress()) return;
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     if (![d boolForKey:kSettingsLiveWPEnabled] || !g_springboard_rc_ready) return;
@@ -6771,6 +6777,7 @@ static void settings_pause_livewp_for_sleep_async(const char *reason)
 
 static void settings_resume_livewp_after_wake_async(const char *reason)
 {
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27) return;
     if (!settings_device_supported() || settings_cleanup_in_progress()) return;
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     if (![d boolForKey:kSettingsLiveWPEnabled] || !g_springboard_rc_ready) return;

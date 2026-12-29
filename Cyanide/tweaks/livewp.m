@@ -84,6 +84,193 @@ static bool livewp_attach_and_play(void);
 static void livewp_cleanup(void);
 
 // ============================================================================
+// MARK: - SpringBoard-resident state (iOS 27 autonomy)
+//
+// The player/layers/looper live in SpringBoard; keeping the only references in
+// app-side globals loses them across a session detach (stop/repair then find
+// nothing, the Gravity state-loss shape) and lets the looper deallocate. The
+// state dictionary is associated with UIApplication inside SpringBoard, which
+// retains everything, and pause/resume on screen dim/undim are driven by
+// NSInvocation observers registered there — no app loop, no pinned session.
+// SBLockScreenDimmed/UndimmedNotification are present in the iOS 27.0.1
+// (24A446) SpringBoard binary. Layer re-attachment after a window rebuild
+// still needs a repair pass in a session (apply/resume), as before.
+// ============================================================================
+
+static uint64_t livewp_state_owner(void)
+{
+    uint64_t appCls = r_class("UIApplication");
+    if (!r_is_objc_ptr(appCls)) return 0;
+    uint64_t app = r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0);
+    return r_is_objc_ptr(app) ? app : 0;
+}
+
+static uint64_t livewp_state_dict(void)
+{
+    uint64_t owner = livewp_state_owner();
+    uint64_t key = r_sel("cyanideLiveWPState");
+    if (!owner || !key) return 0;
+    uint64_t dict = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
+                                 owner, key, 0, 0, 0, 0, 0, 0);
+    return r_is_objc_ptr(dict) ? dict : 0;
+}
+
+static uint64_t livewp_dict_get(uint64_t dict, const char *keyName)
+{
+    if (!r_is_objc_ptr(dict) || !keyName) return 0;
+    uint64_t key = r_nsstr_retained(keyName);
+    if (!r_is_objc_ptr(key)) return 0;
+    uint64_t value = r_msg2_main(dict, "objectForKey:", key, 0, 0, 0);
+    r_msg2(key, "release", 0, 0, 0, 0);
+    return r_is_objc_ptr(value) ? value : 0;
+}
+
+static void livewp_dict_set(uint64_t dict, const char *keyName, uint64_t value)
+{
+    if (!r_is_objc_ptr(dict) || !keyName) return;
+    uint64_t key = r_nsstr_retained(keyName);
+    if (!r_is_objc_ptr(key)) return;
+    if (r_is_objc_ptr(value)) {
+        r_msg2_main(dict, "setObject:forKey:", value, key, 0, 0);
+    } else {
+        r_msg2_main(dict, "removeObjectForKey:", key, 0, 0, 0);
+    }
+    r_msg2(key, "release", 0, 0, 0, 0);
+}
+
+// Reacquire app-side globals from the SpringBoard state dictionary after a
+// detach. Returns true when a configured state was found.
+static bool livewp_reacquire_state(void)
+{
+    if (g_livewp_configured && r_is_objc_ptr(g_livewp_player)) return true;
+    uint64_t dict = livewp_state_dict();
+    if (!dict) return false;
+    uint64_t player = livewp_dict_get(dict, "player");
+    if (!player) return false;
+    g_livewp_player = player;
+    g_livewp_player_item = livewp_dict_get(dict, "item");
+    g_livewp_looper = livewp_dict_get(dict, "looper");
+    g_livewp_home_layer = livewp_dict_get(dict, "homeLayer");
+    g_livewp_lock_layer = livewp_dict_get(dict, "lockLayer");
+    g_livewp_home_window = livewp_dict_get(dict, "homeWindow");
+    g_livewp_lock_window = livewp_dict_get(dict, "lockWindow");
+    g_livewp_configured = true;
+    printf("[LIVEWP] reacquired SpringBoard state player=0x%llx homeLayer=0x%llx lockLayer=0x%llx\n",
+           (unsigned long long)g_livewp_player,
+           (unsigned long long)g_livewp_home_layer,
+           (unsigned long long)g_livewp_lock_layer);
+    return true;
+}
+
+static uint64_t livewp_noarg_invocation(uint64_t target, const char *selName)
+{
+    if (!r_is_objc_ptr(target) || !selName || !r_responds(target, selName)) return 0;
+    uint64_t sel = r_sel(selName);
+    if (!sel) return 0;
+    uint64_t signature = r_msg2_main(target, "methodSignatureForSelector:", sel, 0, 0, 0);
+    if (!r_is_objc_ptr(signature)) return 0;
+    uint64_t invCls = r_class("NSInvocation");
+    uint64_t invocation = r_is_objc_ptr(invCls)
+        ? r_msg2_main(invCls, "invocationWithMethodSignature:", signature, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(invocation)) return 0;
+    uint64_t retained = r_msg2_main(invocation, "retain", 0, 0, 0, 0);
+    if (r_is_objc_ptr(retained)) invocation = retained;
+    r_msg2_main(invocation, "setTarget:", target, 0, 0, 0);
+    r_msg2_main(invocation, "setSelector:", sel, 0, 0, 0);
+    r_msg2_main(invocation, "retainArguments", 0, 0, 0, 0);
+    return invocation;
+}
+
+static bool livewp_register_observer(uint64_t invocation, const char *name)
+{
+    if (!r_is_objc_ptr(invocation) || !name) return false;
+    uint64_t centerCls = r_class("NSNotificationCenter");
+    uint64_t center = r_is_objc_ptr(centerCls)
+        ? r_msg2_main(centerCls, "defaultCenter", 0, 0, 0, 0) : 0;
+    uint64_t invokeSel = r_sel("invoke");
+    uint64_t nameStr = r_nsstr_retained(name);
+    if (!r_is_objc_ptr(center) || !invokeSel || !r_is_objc_ptr(nameStr)) {
+        if (r_is_objc_ptr(nameStr)) r_msg2(nameStr, "release", 0, 0, 0, 0);
+        return false;
+    }
+    r_msg2_main(center, "addObserver:selector:name:object:",
+                invocation, invokeSel, nameStr, 0);
+    r_msg2(nameStr, "release", 0, 0, 0, 0);
+    return true;
+}
+
+static void livewp_remove_observer(uint64_t invocation)
+{
+    if (!r_is_objc_ptr(invocation)) return;
+    uint64_t centerCls = r_class("NSNotificationCenter");
+    uint64_t center = r_is_objc_ptr(centerCls)
+        ? r_msg2_main(centerCls, "defaultCenter", 0, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(center)) {
+        r_msg2_main(center, "removeObserver:", invocation, 0, 0, 0);
+    }
+}
+
+// Persist globals into the SpringBoard state dictionary and (re)register the
+// dim/undim observers. Called after a successful apply/attach.
+static bool livewp_publish_state(void)
+{
+    uint64_t owner = livewp_state_owner();
+    uint64_t key = r_sel("cyanideLiveWPState");
+    if (!owner || !key || !r_is_objc_ptr(g_livewp_player)) return false;
+
+    uint64_t old = livewp_state_dict();
+    if (old) {
+        livewp_remove_observer(livewp_dict_get(old, "pauseInv"));
+        livewp_remove_observer(livewp_dict_get(old, "resumeInv"));
+    }
+
+    uint64_t dictCls = r_class("NSMutableDictionary");
+    uint64_t dict = r_is_objc_ptr(dictCls)
+        ? r_msg2_main(dictCls, "dictionary", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(dict)) return false;
+    uint64_t retained = r_msg2_main(dict, "retain", 0, 0, 0, 0);
+    if (r_is_objc_ptr(retained)) dict = retained;
+
+    livewp_dict_set(dict, "player", g_livewp_player);
+    livewp_dict_set(dict, "item", g_livewp_player_item);
+    livewp_dict_set(dict, "looper", g_livewp_looper);
+    livewp_dict_set(dict, "homeLayer", g_livewp_home_layer);
+    livewp_dict_set(dict, "lockLayer", g_livewp_lock_layer);
+    livewp_dict_set(dict, "homeWindow", g_livewp_home_window);
+    livewp_dict_set(dict, "lockWindow", g_livewp_lock_window);
+
+    uint64_t pauseInv = livewp_noarg_invocation(g_livewp_player, "pause");
+    uint64_t resumeInv = livewp_noarg_invocation(g_livewp_player, "play");
+    bool observersOK = livewp_register_observer(pauseInv, "SBLockScreenDimmedNotification") &&
+                       livewp_register_observer(resumeInv, "SBLockScreenUndimmedNotification");
+    livewp_dict_set(dict, "pauseInv", pauseInv);
+    livewp_dict_set(dict, "resumeInv", resumeInv);
+    if (r_is_objc_ptr(pauseInv)) r_msg2(pauseInv, "release", 0, 0, 0, 0);
+    if (r_is_objc_ptr(resumeInv)) r_msg2(resumeInv, "release", 0, 0, 0, 0);
+
+    r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                 owner, key, dict, 1 /* RETAIN_NONATOMIC */, 0, 0, 0, 0);
+    r_msg2(dict, "release", 0, 0, 0, 0);
+    printf("[LIVEWP] published SpringBoard state observers=%d\n", observersOK);
+    return observersOK;
+}
+
+static void livewp_clear_published_state(void)
+{
+    uint64_t dict = livewp_state_dict();
+    if (dict) {
+        livewp_remove_observer(livewp_dict_get(dict, "pauseInv"));
+        livewp_remove_observer(livewp_dict_get(dict, "resumeInv"));
+    }
+    uint64_t owner = livewp_state_owner();
+    uint64_t key = r_sel("cyanideLiveWPState");
+    if (owner && key) {
+        r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                     owner, key, 0, 1 /* RETAIN_NONATOMIC */, 0, 0, 0, 0);
+    }
+}
+
+// ============================================================================
 // MARK: - Public Interface
 // ============================================================================
 
@@ -120,6 +307,7 @@ bool livewp_apply_in_session(void)
         goto out;
     }
 
+    (void)livewp_reacquire_state();
     if (g_livewp_configured) {
         uint64_t stopStartUs = livewp_now_us();
         livewp_stop_in_session();
@@ -152,6 +340,7 @@ bool livewp_apply_in_session(void)
 
     g_livewp_configured = true;
     g_livewp_paused = false;
+    (void)livewp_publish_state();
     log_user("[LIVEWP] OK: playing.\n");
     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][apply] end ok=1 total=%llums player=0x%llx homeLayer=0x%llx lockLayer=0x%llx\n",
                      livewp_elapsed_ms_since(startUs), g_livewp_player,
@@ -170,6 +359,7 @@ bool livewp_stop_in_session(void)
     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][stop] start configured=%d player=0x%llx homeLayer=0x%llx lockLayer=0x%llx\n",
                      g_livewp_configured ? 1 : 0, g_livewp_player,
                      g_livewp_home_layer, g_livewp_lock_layer);
+    (void)livewp_reacquire_state();
     if (!g_livewp_configured) {
         LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][stop] end ok=1 reason=not-configured total=%llums\n",
                          livewp_elapsed_ms_since(startUs));
@@ -185,6 +375,7 @@ bool livewp_stop_in_session(void)
     if (r_is_objc_ptr(g_livewp_lock_layer))
         r_msg2_main(g_livewp_lock_layer, "removeFromSuperlayer", 0, 0, 0, 0);
 
+    livewp_clear_published_state();
     livewp_cleanup();
     g_livewp_configured = false;
     g_livewp_paused = false;
@@ -201,6 +392,7 @@ bool livewp_repair_in_session(void)
     uint64_t startUs = livewp_now_us();
     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][repair] start configured=%d paused=%d\n",
                      g_livewp_configured ? 1 : 0, g_livewp_paused ? 1 : 0);
+    (void)livewp_reacquire_state();
     if (!g_livewp_configured) {
         LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][repair] end ok=0 reason=not-configured total=%llums\n",
                          livewp_elapsed_ms_since(startUs));
@@ -226,6 +418,7 @@ bool livewp_pause_in_session(void)
     uint64_t startUs = livewp_now_us();
     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][pause] start configured=%d paused=%d\n",
                      g_livewp_configured ? 1 : 0, g_livewp_paused ? 1 : 0);
+    (void)livewp_reacquire_state();
     if (!g_livewp_configured) {
         LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][pause] end ok=1 reason=not-configured total=%llums\n",
                          livewp_elapsed_ms_since(startUs));
@@ -256,6 +449,7 @@ bool livewp_resume_in_session(void)
     uint64_t startUs = livewp_now_us();
     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][resume] start configured=%d paused=%d\n",
                      g_livewp_configured ? 1 : 0, g_livewp_paused ? 1 : 0);
+    (void)livewp_reacquire_state();
     if (!g_livewp_configured) {
         LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][resume] end ok=0 reason=not-configured total=%llums\n",
                          livewp_elapsed_ms_since(startUs));
@@ -290,6 +484,7 @@ bool livewp_swap_video_in_session(NSString *videoPath)
     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][swap] start configured=%d player=0x%llx path=%s\n",
                      g_livewp_configured ? 1 : 0, g_livewp_player,
                      videoPath ? videoPath.UTF8String : "(null)");
+    (void)livewp_reacquire_state();
     if (!g_livewp_configured || !r_is_objc_ptr(g_livewp_player)) {
         log_user("[LIVEWP] swap: not configured\n");
         LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][swap] end ok=0 reason=not-configured total=%llums\n",

@@ -38,7 +38,8 @@ NSString *ios27_unavailable_key(NSString *enabledKey)
             kSettingsAxonLiteEnabled:        kLive,
             kSettingsThemerEnabled:          kLive,
             kSettingsSnowBoardLiteEnabled:   kLive,
-            kSettingsLiveWPEnabled:          kLive,
+            // LiveWP is SpringBoard-autonomous (state + dim/undim observers,
+            // cleanup entry NO/NO); not blocked.
             kSettingsStageStripEnabled:      kLive,
             // FastLockX Lite is SpringBoard-autonomous (timers + observers,
             // cleanup entry NO/NO) and adapted to 27.0.1; not blocked.
