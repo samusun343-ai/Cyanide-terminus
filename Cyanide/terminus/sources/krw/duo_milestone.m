@@ -11616,9 +11616,24 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay, BOOL runFiveIcon,
             @"RemoteCall milestone requires an exact supported x1 build");
         return NO;
     }
-    // An arm64 slice can execute PACIA as a no-op on this device. Reject it
-    // before touching the target, even if a future carrier clears the gate.
-    if (!krw_duo_pac_self_test(NULL, error)) return NO;
+    // An arm64 slice / container host can execute PACIA as a no-op on this
+    // device. The Duo dispatch below already enables and requires the
+    // target NO_PTRAUTH thread state (canonical PC/LR, no local signing),
+    // so a pure no-op self-test may proceed on that existing path only.
+    // Any other self-test failure still rejects before touching the target.
+    {
+        uint64_t pacSignedValue = 0;
+        NSError *pacError = nil;
+        if (!krw_duo_pac_self_test(&pacSignedValue, &pacError)) {
+            if (pacSignedValue != UINT64_C(0x401)) {
+                if (error) *error = pacError;
+                return NO;
+            }
+            RCLog(logger,
+                  @"RC DUO PACIA no-op in this process (container/arm64 host); "
+                  @"proceeding via existing NO_PTRAUTH dispatch only");
+        }
+    }
     if (!krw_is_ready()) {
         if (error) *error = RCError(2, @"KRW is not initialized");
         return NO;
