@@ -4806,6 +4806,51 @@ uint64_t rc_tro_tagged_from_raw(uint64_t v) {
 // Diagnostics go out as ONE long line: the app logger dropped the
 // per-sample print bursts on both 2026-12-29 runs (panics), while
 // the final decision line survived each time.
+// Element-alignment test for threads-zone elements (page-init IRG
+// zones): elemCanon must land exactly on hdr + idx*elemsize within
+// its page. Pure computation (PA via walker); no deref of elemCanon.
+static bool rc_threads_elem_aligned(uint64_t elemCanon, uint64_t *paOut)
+{
+    if (!elemCanon || !krw_thread_zone_elemsize || !krw_thread_zone_epp)
+        return false;
+    uint64_t pa = 0;
+    if (!rc_pa_for_canon(elemCanon, &pa))
+        return false;
+    uint64_t off = pa & 0x3fffULL;
+    if (off < krw_thread_zone_hdr)
+        return false;
+    if (((off - krw_thread_zone_hdr) % krw_thread_zone_elemsize) != 0)
+        return false;
+    if (((off - krw_thread_zone_hdr) / krw_thread_zone_elemsize) >= krw_thread_zone_epp)
+        return false;
+    if (paOut) *paOut = pa;
+    return true;
+}
+
+// Establish zone IRG tags for this boot: validate (addr-form,
+// seed-rule) against stored-pointer samples, then arm per-pointer
+// IRG computation (tro in rc_tro_tagged_from_raw, thread entries in
+// rc_retag_thread_entry). IRG is a pure register computation, so
+// validation is panic-free; anything unvalidated stays fail-closed
+// and tagged-form entries are NEVER dereferenced raw (device panic
+// 2026-12-29 082305: stored-form thread entry attempted tag d vs
+// granule 8 in the arm-candidate enumeration).
+//
+// Sample redesign (2026-12-29, static derivation + device data):
+//  - proc_ro is UNTAGGED (canonical reads work every boot), so proc
+//    pointers store ff-form and can never be "plain" samples; the
+//    kernproc global is also dead on this backend (raw reads 0).
+//    Both former kp samples were structurally void.
+//  - off_task_threads_next was wrong on 24A446 (runtime value hits
+//    an unrelated task field; its "queue head" fails threads-zone
+//    element alignment). Instead, SCAN the task struct for the
+//    unique offset whose next+prev pair both land element-aligned
+//    after subtracting off_thread_task_threads_next -- pure reads
+//    of the task page + PA walks, no element deref.
+//  - Held-out validation uses the queue TAIL (head.prev), readable
+//    from the task struct alone; no thread-element deref needed.
+// Diagnostics go out on [td] short lines (stdout) AND to
+// Documents/trodiag.txt (logger-independent file channel).
 static uint32_t rc_learn_tro_tag(uint64_t canonTro)
 {
     static int tried = 0;
@@ -4824,11 +4869,6 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
     // (single mega-line, then 3 %.*s chunks; the verdict printf
     // right after survived every run). Plain short lines in the
     // surviving style, each flushed.
-    // Logger pacing (30ms between diagnostic lines): 5 consecutive
-    // runs lost every compound/short diagnostic line printed in a
-    // tight burst before the verdict, while the burst-last verdict
-    // and kernel-read-separated zoneprobe lines survived. Add
-    // delays so each line lands in its own logger read window.
     // EMPIRICAL (full-log read 2026-12-29): in every uploaded log,
     // [RC]-tagged lines NEVER contain "0x" while [kutils]/[krw]
     // hex lines survive in bursts; the %d-only verdict line in
@@ -4848,49 +4888,93 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
     fflush(stdout);
     usleep(30000);
 
+    // IRG probe grid (hardware IRG is authoritative; the grid pins
+    // the software algorithm for offline solving). File channel is
+    // authoritative; [td] stdout lines may be dropped by logger.
+    static const uint64_t probeAddrs[8] = {
+        0x0ULL, 0x10ULL, 0x1000ULL, 0x12345000ULL,
+        0xfffffe0026000000ULL, 0xfffffe29dd8e9150ULL,
+        0x54bd2860ULL, 0xfffffe14dbe67b60ULL };
+    static const uint64_t probeSeeds[4] = {0xaaabULL, 0xd555ULL, 0x0ULL, 0x10ULL};
+    uint8_t probeTags[8][4];
+    memset(probeTags, 0xff, sizeof(probeTags));
+    for (int ai = 0; ai < 8; ai++)
+        for (int si = 0; si < 4; si++) {
+            uint8_t t = 0xff;
+            if (krw_irg_compute(probeAddrs[ai], probeSeeds[si], &t))
+                probeTags[ai][si] = t;
+        }
+    for (int ai = 0; ai < 8; ai++) {
+        printf("[td] pr%u %llx %llx %u %u %u %u\n", ai,
+               (unsigned long long)probeAddrs[ai],
+               (unsigned long long)probeSeeds[0], probeTags[ai][0],
+               probeTags[ai][1], probeTags[ai][2], probeTags[ai][3]);
+        fflush(stdout);
+    }
+    usleep(30000);
+
     struct IrgSample {
         const char *label; uint64_t raw; uint64_t elemCanon; uint64_t pa;
         uint8_t want; uint32_t elem, hdr, epp; int plain;
     };
     struct IrgSample samples[3];
     memset(samples, 0, sizeof(samples));
-    uint64_t kg = terminus_backend_kernproc_global();
-    uint64_t raw0 = kg ? kread64(kg) : 0;
-    uint64_t kernCanon = kg ? kread_ptr(kg) : 0;
-    samples[0].label = "kp-global";
-    samples[0].raw = raw0;
-    samples[0].elemCanon = raw0 ? rc_canonical_from_raw44(raw0) : 0;
-    samples[0].elem = krw_proc_zone_elemsize;
-    samples[0].hdr = krw_proc_zone_hdr;
-    samples[0].epp = krw_proc_zone_epp;
-    uint64_t raw1 = kernCanon ? kread64(kernCanon + off_proc_p_list_le_prev) : 0;
-    samples[1].label = "kp-leprev";
-    samples[1].raw = raw1;
-    samples[1].elemCanon = raw1 ? rc_canonical_from_raw44(raw1) : 0;
-    samples[1].elem = krw_proc_zone_elemsize;
-    samples[1].hdr = krw_proc_zone_hdr;
-    samples[1].epp = krw_proc_zone_epp;
+    samples[0].label = "thr-head";
+    samples[1].label = "thr-tail";
+    samples[2].label = "none";
+    samples[0].elem = samples[1].elem = krw_thread_zone_elemsize;
+    samples[0].hdr = samples[1].hdr = krw_thread_zone_hdr;
+    samples[0].epp = samples[1].epp = krw_thread_zone_epp;
+
+    // Scan task struct for the threads queue_head: candidate offset
+    // whose (next, prev) stored values both canonicalize to
+    // element-aligned threads after subtracting the chain offset.
     uint64_t selfTask = task_self();
-    uint64_t raw2 = selfTask ? kread64(selfTask + off_task_threads_next) : 0;
-    samples[2].label = "thr-queue";
-    samples[2].raw = raw2;
-    uint64_t e2canon = raw2 ? rc_canonical_from_raw44(raw2) : 0;
-    uint64_t e2elem = e2canon;
-    if (e2canon && off_thread_task_threads_next &&
-        e2canon > off_thread_task_threads_next) {
-        uint64_t cand = e2canon - off_thread_task_threads_next;
-        uint64_t paC = 0;
-        if (rc_pa_for_canon(cand, &paC)) {
-            uint64_t off = paC & 0x3fffULL;
-            if (off >= krw_thread_zone_hdr &&
-                ((off - krw_thread_zone_hdr) % krw_thread_zone_elemsize) == 0)
-                e2elem = cand;
+    uint32_t chosenOff = 0;
+    int headCands = 0;
+    uint64_t headElem = 0, tailElem = 0;
+    if (selfTask && krw_thread_zone_elemsize) {
+        uint32_t candOffs[129];
+        int nCandOff = 0;
+        if (off_task_threads_next >= 0x40 && off_task_threads_next < 0x400)
+            candOffs[nCandOff++] = off_task_threads_next;
+        for (uint32_t off = 0x40; off < 0x400; off += 8)
+            if (off != off_task_threads_next) candOffs[nCandOff++] = off;
+        for (int ci = 0; ci < nCandOff; ci++) {
+            uint32_t off = candOffs[ci];
+            uint64_t vN = kread64(selfTask + off);
+            uint64_t eN = vN ? rc_canonical_from_raw44(vN) : 0;
+            uint64_t candN = (eN > off_thread_task_threads_next) ? eN - off_thread_task_threads_next : 0;
+            if (!candN || !rc_threads_elem_aligned(candN, NULL)) continue;
+            uint64_t vP = kread64(selfTask + off + 8);
+            uint64_t eP = vP ? rc_canonical_from_raw44(vP) : 0;
+            uint64_t candP = (eP > off_thread_task_threads_next) ? eP - off_thread_task_threads_next : 0;
+            if (!candP || !rc_threads_elem_aligned(candP, NULL)) continue;
+            headCands++;
+            if (!chosenOff) {
+                chosenOff = off;
+                headElem = candN;
+                tailElem = candP;
+                samples[0].raw = vN;
+                samples[0].elemCanon = candN;
+                samples[1].raw = vP;
+                samples[1].elemCanon = candP;
+            }
+        }
+        if (headCands != 1) {
+            chosenOff = 0;
+            memset(samples, 0, sizeof(samples));
+            samples[0].label = "thr-head";
+            samples[1].label = "thr-tail";
+            samples[2].label = "none";
+            samples[0].elem = samples[1].elem = krw_thread_zone_elemsize;
+            samples[0].hdr = samples[1].hdr = krw_thread_zone_hdr;
+            samples[0].epp = samples[1].epp = krw_thread_zone_epp;
         }
     }
-    samples[2].elemCanon = e2elem;
-    samples[2].elem = krw_thread_zone_elemsize;
-    samples[2].hdr = krw_thread_zone_hdr;
-    samples[2].epp = krw_thread_zone_epp;
+    printf("[td] d1b headOff=%x cands=%d\n", chosenOff, headCands);
+    fflush(stdout);
+    usleep(30000);
 
     int nPlain = 0;
     for (int i = 0; i < 3; i++) {
@@ -4900,10 +4984,12 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
         sp->plain = (top >= 0xf0 && top <= 0xfe && sp->want != 0 &&
                      sp->elemCanon != 0);
         if (sp->plain && rc_pa_for_canon(sp->elemCanon, &sp->pa)) nPlain++;
-        else sp->plain = 0;
-        printf("[td] d2 %s raw=%llx want=%u plain=%d pa=%llx\n",
+        else sp->pa = 0;
+        if (sp->plain && !sp->pa) sp->plain = 0;
+        printf("[td] d2 %s raw=%llx want=%u plain=%d pa=%llx elem=%llx\n",
                sp->label, (unsigned long long)sp->raw, sp->want,
-               sp->plain, (unsigned long long)sp->pa);
+               sp->plain, (unsigned long long)sp->pa,
+               (unsigned long long)sp->elemCanon);
         fflush(stdout);
         usleep(30000);
     }
@@ -4931,29 +5017,40 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
             if (nPlain > 0 && matchCnt[form][rule] == nPlain) {
                 nMatch++; bestForm = form; bestRule = rule;
             }
-    // Held-out verification (audit-stability #2): predict the tag of
-    // a proc element NOT used in fitting (kernproc's le_next
-    // neighbour). Pure computation over one extra qword read of the
-    // same class as sample[1]. A single-sample unanimous fit matches
-    // by chance ~27% of the time (6 combos x 1/15) -- never arm on
-    // that alone: require nPlain>=2 unanimous, or a held-out hit.
+    // Held-out verification: the queue TAIL element was not used in
+    // fitting when only the head was plain... when both are plain
+    // the unanimous count already covers both; held-out here means
+    // predicting tail under the best combo fitted on head alone.
+    // Recompute head-only fit for a clean held-out test.
     int heldMatch = 0, heldAvail = 0;
-    uint64_t heldRaw = 0;
-    uint8_t heldWant = 0, heldPred = 0xff;
-    if (nMatch == 1 && kernCanon && is_kaddr_valid(kernCanon)) {
-        heldRaw = kread64(kernCanon + off_proc_p_list_le_next);
-        uint64_t heldElem = heldRaw ? rc_canonical_from_raw44(heldRaw) : 0;
-        uint8_t htop = (uint8_t)(heldRaw >> 56);
-        heldWant = (uint8_t)(htop & 0xfULL);
-        uint64_t heldPA = 0;
-        if (heldElem && heldElem != samples[1].elemCanon &&
-            htop >= 0xf0 && htop <= 0xfe && heldWant != 0 &&
-            rc_pa_for_canon(heldElem, &heldPA) &&
-            rc_irg_tag_at(bestForm, bestRule, heldElem, heldPA,
-                          krw_proc_zone_elemsize, krw_proc_zone_hdr,
-                          krw_proc_zone_epp, &heldPred)) {
-            heldAvail = 1;
-            heldMatch = (heldPred == heldWant);
+    uint64_t heldRaw = samples[1].raw;
+    uint8_t heldWant = samples[1].want, heldPred = 0xff;
+    {
+        int headOnlyCnt[2][3] = {{0}};
+        int hf = -1, hr = -1, hn = 0;
+        if (samples[0].plain) {
+            for (int form = 0; form < 2; form++)
+                for (int rule = 0; rule < 3; rule++) {
+                    uint8_t t = 0xff;
+                    if (rc_irg_tag_at(form, rule, samples[0].elemCanon, samples[0].pa,
+                                      samples[0].elem, samples[0].hdr,
+                                      samples[0].epp, &t) &&
+                        t == samples[0].want)
+                        headOnlyCnt[form][rule]++;
+                }
+            for (int form = 0; form < 2; form++)
+                for (int rule = 0; rule < 3; rule++)
+                    if (headOnlyCnt[form][rule] == 1) { hn++; hf = form; hr = rule; }
+        }
+        if (hn == 1 && samples[1].plain && samples[1].elemCanon != samples[0].elemCanon) {
+            uint8_t t = 0xff;
+            if (rc_irg_tag_at(hf, hr, samples[1].elemCanon, samples[1].pa,
+                              samples[1].elem, samples[1].hdr,
+                              samples[1].epp, &t)) {
+                heldAvail = 1;
+                heldPred = t;
+                heldMatch = (t == samples[1].want);
+            }
         }
     }
     printf("[td] d4 unan=%d heldRaw=%llx heldWant=%u heldPred=%u held=%d/%d\n",
@@ -4980,6 +5077,14 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                         krw_tro_zone_elemsize, krw_tro_zone_hdr, krw_tro_zone_epp,
                         krw_proc_zone_elemsize, krw_proc_zone_hdr, krw_proc_zone_epp,
                         krw_thread_zone_elemsize, krw_thread_zone_hdr, krw_thread_zone_epp);
+                for (int ai = 0; ai < 8; ai++)
+                    fprintf(tf, "probe addr=%llx seeds=aaab,d555,0,10 tags=%u,%u,%u,%u\n",
+                            (unsigned long long)probeAddrs[ai],
+                            probeTags[ai][0], probeTags[ai][1],
+                            probeTags[ai][2], probeTags[ai][3]);
+                fprintf(tf, "headOff=%x headCands=%d cfgOff=%x ttNext=%x\n",
+                        chosenOff, headCands, off_task_threads_next,
+                        off_thread_task_threads_next);
                 for (int i = 0; i < 3; i++)
                     fprintf(tf, "sample %s raw=%llx want=%u plain=%d pa=%llx elemCanon=%llx\n",
                             samples[i].label, (unsigned long long)samples[i].raw,
@@ -4994,6 +5099,7 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
             }
         }
     }
+
     bool confirm = (nPlain >= 2) || (heldAvail && heldMatch);
     if (!havePA || nMatch != 1 || !confirm) {
         printf("[RC] tro tag learn: NOT arming (havePA=%d unanimous=%d confirm=%d nPlain=%d held=%d/%d); fail-closed\n",
