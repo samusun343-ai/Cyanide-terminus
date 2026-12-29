@@ -28,6 +28,7 @@
 
 #import <stdio.h>
 #import <string.h>
+#import <unistd.h>
 
 static uint64_t sbis_assoc_get(uint64_t owner, const char *keyName)
 {
@@ -96,41 +97,119 @@ static uint64_t sbis_noarg_invocation(uint64_t target, const char *selName)
     return invocation;
 }
 
-// Proper route first: SBPrototypeController owns an XPC connection to the
-// prototyping UI server (PTUIServer showPrototypingUI/addPrototypingWindow,
-// com.apple.internal.prototyped). Ask it to create the connection and send
-// showPrototypingUI through the proxy. Returns true only when a proxy
-// existed and accepted the message; the daemon is internal-build
-// infrastructure, so on customer builds this normally fails and the
-// in-process overlay below is the fallback.
+// Proper route only, mirroring the system's own sequence in the
+// 27.0.1 SpringBoard binary (disassembly of SBPrototypeController):
+//   - Key events (volume+ =1, volume- =2, ringer switch =3, ringer
+//     button =4) go _handlePrototypingEvent: -> _shouldSendEvent:
+//     (gate: SBPlatformController.isInternalInstall, then a second
+//     per-event check) -> _sendEvent: -> proxy handlePrototypingEvent:.
+//   - _updateRemoteEditingState (same internal gate, then a second
+//     boolean) does: _createConnection if needed, proxy
+//     launchForRemoteEditing, then _acquireRemotePrototypingAssertion.
+//   - _createConnection builds NSXPCConnection to the mach service
+//     com.apple.internal.prototyped (options 0x1000 privileged), sets
+//     _PTUIServerInterface as remote interface, _PTUIClientInterface
+//     as exported interface with the controller as exported object,
+//     and resumes.
+//   - The UI itself is the prototyped daemon's scene, hosted by
+//     SpringBoard through SBPrototypeToolsSceneController (workspace
+//     com.apple.SpringBoard.SceneWorkspace.PrototypeTools, jobLabel
+//     com.apple.internal.prototyped, traits role PrototypeTools,
+//     hostLevel = base + 265, _canShowWhileLocked, requiresKeyboard):
+//     a system overlay above the home screen, lock screen and apps,
+//     not a window inside Cyanide and not a home-screen icon.
+// The XPC proxy accepts messages even when the daemon does not exist
+// (customer builds have no prototyped job), and the messages are
+// fire-and-forget, so "sent" proves nothing. Success is therefore
+// judged by the connection's processIdentifier becoming non-zero
+// after the show request; otherwise this fails loudly with the gate
+// values in the log. No substitute UI is shown.
+static int sbis_connection_pid(uint64_t connection)
+{
+    if (!r_is_objc_ptr(connection) ||
+        !r_responds(connection, "processIdentifier")) return -1;
+    uint64_t pid = r_msg2_main(connection, "processIdentifier", 0, 0, 0, 0);
+    return (int)(int64_t)pid;
+}
+
+static void sbis_log_gates(uint64_t controller)
+{
+    uint64_t platformCls = r_class("SBPlatformController");
+    uint64_t platform = r_is_objc_ptr(platformCls)
+        ? r_msg2_main(platformCls, "sharedInstance", 0, 0, 0, 0) : 0;
+    int internal = -1;
+    if (r_is_objc_ptr(platform) && r_responds(platform, "isInternalInstall"))
+        internal = (r_msg2_main(platform, "isInternalInstall", 0, 0, 0, 0) & 0xff) ? 1 : 0;
+    printf("[SBINTERNAL] diag: gate isInternalInstall=%d\n", internal);
+    if (r_is_objc_ptr(controller) && r_responds(controller, "_shouldSendEvent:")) {
+        for (uint64_t event = 1; event <= 4; event++) {
+            uint64_t should = r_msg2_main(controller, "_shouldSendEvent:",
+                                          event, 0, 0, 0);
+            printf("[SBINTERNAL] diag: gate _shouldSendEvent:%llu=%d\n",
+                   (unsigned long long)event, (should & 0xff) ? 1 : 0);
+        }
+    }
+}
+
 static bool sbis_try_proper_route(uint64_t controller)
 {
     if (!r_is_objc_ptr(controller)) return false;
-    if (r_responds(controller, "_createConnection"))
+    sbis_log_gates(controller);
+
+    // Reuse a live connection; _createConnection unconditionally
+    // replaces the ivar, which would drop a working session.
+    uint64_t connection = r_ivar_value(controller,
+                                       "_prototypingUIServerConnection");
+    if (!r_is_objc_ptr(connection) &&
+        r_responds(controller, "_createConnection")) {
         r_msg2_main(controller, "_createConnection", 0, 0, 0, 0);
-    uint64_t connection = 0;
-    // _prototypingUIServerConnection ivar
-    {
-        uint64_t name = r_alloc_str("_prototypingUIServerConnection");
-        (void)name;
-        if (name) r_free(name);
+        connection = r_ivar_value(controller,
+                                  "_prototypingUIServerConnection");
     }
-    connection = r_ivar_value(controller, "_prototypingUIServerConnection");
-    printf("[SBINTERNAL] diag: proper route connection=0x%llx\n",
-           (unsigned long long)connection);
+    printf("[SBINTERNAL] diag: proper route connection=0x%llx pid=%d\n",
+           (unsigned long long)connection, sbis_connection_pid(connection));
     if (!r_is_objc_ptr(connection)) return false;
     if (!r_responds(connection, "remoteObjectProxy")) return false;
     uint64_t proxy = r_msg2_main(connection, "remoteObjectProxy", 0, 0, 0, 0);
     printf("[SBINTERNAL] diag: proper route proxy=0x%llx\n",
            (unsigned long long)proxy);
     if (!r_is_objc_ptr(proxy)) return false;
-    if (r_responds(proxy, "addPrototypingWindow"))
-        r_msg2_main(proxy, "addPrototypingWindow", 0, 0, 0, 0);
-    if (r_responds(proxy, "showPrototypingUI")) {
-        r_msg2_main(proxy, "showPrototypingUI", 0, 0, 0, 0);
-        log_user("[SBINTERNAL] showPrototypingUI sent via PTUIServer proxy.\n");
-        return true;
+
+    // System sequence: launch the daemon for remote editing, keep it
+    // alive with the background assertion, add its window, then show.
+    if (r_responds(proxy, "launchForRemoteEditing")) {
+        r_msg2_main(proxy, "launchForRemoteEditing", 0, 0, 0, 0);
+        printf("[SBINTERNAL] diag: launchForRemoteEditing sent\n");
     }
+    if (r_responds(controller, "_acquireRemotePrototypingAssertion")) {
+        r_msg2_main(controller, "_acquireRemotePrototypingAssertion",
+                    0, 0, 0, 0);
+        printf("[SBINTERNAL] diag: remote prototyping assertion acquired\n");
+    }
+    if (r_responds(proxy, "addPrototypingWindow")) {
+        r_msg2_main(proxy, "addPrototypingWindow", 0, 0, 0, 0);
+        printf("[SBINTERNAL] diag: addPrototypingWindow sent\n");
+    }
+    if (!r_responds(proxy, "showPrototypingUI")) return false;
+    r_msg2_main(proxy, "showPrototypingUI", 0, 0, 0, 0);
+    printf("[SBINTERNAL] diag: showPrototypingUI sent, waiting for daemon\n");
+
+    // The daemon is launched on demand by the mach service lookup;
+    // give it a bounded window to appear, then judge by pid.
+    for (int i = 0; i < 20; i++) {
+        int pid = sbis_connection_pid(connection);
+        if (pid > 0) {
+            log_user("[SBINTERNAL] Prototyping UI daemon connected "
+                     "(pid=%d); UI is the system overlay scene "
+                     "(PrototypeTools workspace).\n", pid);
+            return true;
+        }
+        usleep(250000);
+    }
+    log_user("[SBINTERNAL] Prototyping UI daemon did not connect "
+             "(pid=%d): the com.apple.internal.prototyped service is "
+             "not running in this environment. Nothing was shown; "
+             "no substitute UI.\n", sbis_connection_pid(connection));
     return false;
 }
 
@@ -150,6 +229,10 @@ bool sb_internal_settings_hide_in_session(void)
             r_msg2_main(proxy, "hidePrototypingUI", 0, 0, 0, 0);
             printf("[SBINTERNAL] hidePrototypingUI sent via PTUIServer proxy\n");
         }
+        if (r_is_objc_ptr(controller) &&
+            r_responds(controller, "_invalidateRemotePrototypingAssertion"))
+            r_msg2_main(controller, "_invalidateRemotePrototypingAssertion",
+                        0, 0, 0, 0);
     }
     uint64_t app = sbis_app();
     if (!app) return false;
