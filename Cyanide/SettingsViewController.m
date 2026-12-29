@@ -10201,6 +10201,13 @@ static void settings_schedule_live_apply_for_key(NSString *key)
     }
 
     if (settings_key_is_sbinternal(key)) {
+        printf("[SBINTERNAL] live apply reached: enabled=%d rcReady=%d\n",
+               [d boolForKey:kSettingsSBInternalSettingsEnabled],
+               g_springboard_rc_ready);
+        if ([d boolForKey:kSettingsSBInternalSettingsEnabled] && !g_springboard_rc_ready) {
+            printf("[SBINTERNAL] enabled but SpringBoard session not ready; "
+                   "will show when tweaks run.\n");
+        }
         if ([d boolForKey:kSettingsSBInternalSettingsEnabled] && g_springboard_rc_ready) {
             dispatch_async(dispatch_get_global_queue(0, 0), ^{
                 @synchronized (settings_rc_lock()) {
@@ -18280,6 +18287,11 @@ static const NSInteger kPasscodePreviewRow = 1;
     return @[
         @{ @"kind": @"info", @"title": @"SpringBoard Internal Settings",
            @"subtitle": @"SpringBoard's own prototype/internal settings UI (SBPrototypeController + PTUISettingsController from the real SpringBoard binary). Enable the tweak to show it; disable to hide it." },
+        @{ @"kind": @"toggle", @"key": kSettingsSBInternalSettingsEnabled,
+           @"title": @"Enable SB Internal Settings",
+           @"subtitle": @"Shows SpringBoard's internal settings overlay. Requires the SpringBoard session (Run tweaks first if it does not appear)." },
+        @{ @"kind": @"button", @"title": @"Show internal settings now", @"action": @"sbinternal-show" },
+        @{ @"kind": @"button", @"title": @"Hide internal settings", @"action": @"sbinternal-hide" },
         @{ @"kind": @"info", @"title": @"Domain",
            @"subtitle": domain.length ? domain : @"SpringBoard root settings" },
         @{ @"kind": @"button", @"title": @"Choose domain…", @"action": @"sbinternal-domain" },
@@ -24035,6 +24047,16 @@ void cyanide_present_contact(UIViewController *host)
         if (![row[@"kind"] isEqualToString:@"button"]) return;
         if ([row[@"action"] isEqualToString:@"sbinternal-domain"]) {
             [self presentSBInternalDomainPicker];
+        } else if ([row[@"action"] isEqualToString:@"sbinternal-show"] ||
+                   [row[@"action"] isEqualToString:@"sbinternal-hide"]) {
+            BOOL show = [row[@"action"] isEqualToString:@"sbinternal-show"];
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            [d setBool:show forKey:kSettingsSBInternalSettingsEnabled];
+            [d synchronize];
+            printf("[SBINTERNAL] %s requested from section button (rcReady=%d)\n",
+                   show ? "show" : "hide", g_springboard_rc_ready);
+            settings_schedule_live_apply_for_key(kSettingsSBInternalSettingsEnabled);
+            [self reloadSectionOrAll:SectionSBInternalSettings];
         }
         return;
     }
