@@ -14,6 +14,7 @@
 #import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
+#import <time.h>
 #import <unistd.h>
 
 typedef struct {
@@ -41,6 +42,21 @@ typedef struct {
 
 static uint64_t s_gravity_ptrs[8];
 static volatile int s_gravity_ptr_count = 0;
+// Activate/Deactivate/Restore repeat tolerance is judged from these
+// counters in the diag log (one test run must show every cycle).
+static int s_apply_count = 0;
+static int s_stop_count = 0;
+// Set when the watchdog restored for editing/jiggle and owes a
+// re-apply once editing ends.
+static bool s_pending_reapply = false;
+static int s_pending_attempts = 0;
+
+static double gl_now_seconds(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
 static const uint64_t kGravityLiteOverlayTag = 0x47524156ULL; // "GRAV"
 
 static uint64_t gl_safe_msg(uint64_t obj, const char *selName,
@@ -81,6 +97,40 @@ static uint64_t gl_icon_controller(void)
         usleep(100000);
     }
     return 0;
+}
+
+// Single-attempt controller lookup for the watchdog/pulse paths: the
+// retrying form above can stall the motion queue for ~0.5s when
+// SpringBoard is unreachable, which the tilt/shake feed must not pay.
+static uint64_t gl_icon_controller_quick(void)
+{
+    uint64_t cls = r_class("SBIconController");
+    if (!r_is_objc_ptr(cls)) return 0;
+    uint64_t ctrl = r_msg(cls, r_sel("sharedInstance"), 0, 0, 0, 0);
+    if (r_is_objc_ptr(ctrl)) return ctrl;
+    return gl_safe_msg(cls, "sharedInstanceIfExists", 0, 0, 0, 0);
+}
+
+static bool gl_get_bool(uint64_t obj, const char *selName)
+{
+    if (!r_is_objc_ptr(obj) || !r_responds_main(obj, selName)) return false;
+    return (r_msg2_main(obj, selName, 0, 0, 0, 0) & 0xff) != 0;
+}
+
+// Widget classification on iOS 27.0.1 (SpringBoardHome 24A446):
+// a widget/stack on the Home Screen is an SBWidgetIcon model
+// (SBWidgetIcon : SBLeafIcon) shown by a plain SBIconView
+// (SBIconView.icon, SBIcon -isWidgetIcon / -isWidgetStackIcon).
+// There is no separate widget view class to capture: the widget's
+// SBIconView is a direct SBIconListView subview like any icon, so
+// live in-place physics already covers widgets when they are
+// classified and counted instead of treated as anonymous icons.
+static bool gl_icon_view_is_widget(uint64_t iconView)
+{
+    uint64_t icon = gl_safe_msg(iconView, "icon", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(icon)) return false;
+    return gl_get_bool(icon, "isWidgetIcon") ||
+           gl_get_bool(icon, "isWidgetStackIcon");
 }
 
 static uint64_t gl_icon_manager(uint64_t ctrl)
@@ -813,6 +863,14 @@ static bool gl_add_custom_boundary(uint64_t collision, GL_CGRect boundaryRect)
 // back on stop. If anything fails before the group is complete, the
 // overlay is removed and alpha was never touched, so the Home Screen
 // is exactly as it was.
+static bool gl_install_behaviors(uint64_t animator, uint64_t items,
+                                 uint64_t widgetItems,
+                                 GravityLiteConfig config,
+                                 GL_CGRect boundaryRect,
+                                 uint64_t *collisionOut,
+                                 uint64_t *itemBehaviorOut,
+                                 uint64_t *widgetBehaviorOut,
+                                 uint64_t *gravityOut);
 static bool gl_build_group_snapshot(uint64_t groups,
                            uint64_t listView,
                            uint64_t iconViewCls,
@@ -823,8 +881,6 @@ static bool gl_build_group_snapshot(uint64_t groups,
     uint64_t itemViews[ICON_CAP] = {0};
     int iconCount = sb_collect_views_main(listView, iconViewCls, itemViews, ICON_CAP);
     if (iconCount <= 0) {
-        // Fall back to the selector-candidate collection for list views
-        // whose icon views are not plain subviews.
         uint32_t oldCollectSettle = r_settle_us(0);
         iconCount = gl_icon_views_from_list(listView, iconViewCls, itemViews, ICON_CAP);
         r_settle_us(oldCollectSettle);
@@ -836,146 +892,106 @@ static bool gl_build_group_snapshot(uint64_t groups,
     uint64_t originalAlphaNumber = gl_number_with_double(originalAlpha);
     if (!r_is_objc_ptr(originalAlphaNumber)) return false;
 
+    GL_CGRect listBounds = {0};
+    gl_get_rect(listView, "bounds", &listBounds);
+
     GL_CGRect overlayFrame = {0};
     uint64_t overlay = gl_overlay_for_list_view(listView, &overlayFrame);
-    if (!r_is_objc_ptr(overlay)) return false;
+    if (!r_is_objc_ptr(overlay)) { gl_release(originalAlphaNumber); return false; }
 
     uint64_t snapshots = gl_new_remote("NSMutableArray");
+    uint64_t widgetSnapshots = gl_new_remote("NSMutableArray");
     uint64_t liveItems = gl_new_remote("NSMutableArray");
     uint64_t liveParents = gl_new_remote("NSMutableArray");
     uint64_t liveFrames = gl_new_remote("NSMutableArray");
-    if (!r_is_objc_ptr(snapshots) ||
-        !r_is_objc_ptr(liveItems) ||
-        !r_is_objc_ptr(liveParents) ||
+    if (!r_is_objc_ptr(snapshots) || !r_is_objc_ptr(widgetSnapshots) ||
+        !r_is_objc_ptr(liveItems) || !r_is_objc_ptr(liveParents) ||
         !r_is_objc_ptr(liveFrames)) {
         r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
         gl_release(overlay);
+        gl_release(originalAlphaNumber);
         if (snapshots) gl_release(snapshots);
+        if (widgetSnapshots) gl_release(widgetSnapshots);
         if (liveItems) gl_release(liveItems);
         if (liveParents) gl_release(liveParents);
         if (liveFrames) gl_release(liveFrames);
         return false;
     }
 
-    int added = 0;
-    int expected = 0;
+    int added = 0, expected = 0, widgetCount = 0, miniIgnored = 0;
     bool captureFailed = false;
-    // Settle pending layout once, before any snapshot: a snapshot taken
-    // mid-layout is the known blank/refused case, and forcing
-    // afterScreenUpdates:YES per icon would pay a render pass per icon.
+    const char *failReason = "";
     gl_safe_msg(listView, "layoutIfNeeded", 0, 0, 0, 0);
     uint32_t oldSettle = r_settle_us(0);
     GL_CGRect overlayBounds = {0.0, 0.0, overlayFrame.w, overlayFrame.h};
     for (int i = 0; i < iconCount; i++) {
         uint64_t icon = itemViews[i];
         if (!r_is_objc_ptr(icon) || gl_view_is_hidden(icon)) continue;
-
         GL_CGRect iconBounds;
         GL_CGRect iconInOverlay;
         if (!gl_get_rect(icon, "bounds", &iconBounds) || !gl_rect_valid(iconBounds)) continue;
+        // Folder mini-icons / badges are not Home Screen items.
+        if (iconBounds.w < 40.0 || iconBounds.h < 40.0) { miniIgnored++; continue; }
         if (!gl_convert_rect_to_view(icon, iconBounds, overlay, &iconInOverlay) ||
             !gl_rect_valid(iconInOverlay)) continue;
         if (!gl_rect_overlaps_bounds(iconInOverlay, overlayBounds)) continue;
 
-        expected++;
-        // Widgets included: snapshot them like everything else. Moving a
-        // live widget/icon view is exactly what this path exists to avoid.
-        uint64_t snapshot = gl_snapshot_for_view(icon,
-                                                 iconBounds,
-                                                 iconInOverlay);
-        if (!r_is_objc_ptr(snapshot)) {
-            // A missing snapshot would leave a hole once the list is
-            // hidden. Abort the whole group instead of applying a
-            // partial Home Screen.
+        bool isWidget = gl_icon_view_is_widget(icon);
+        if (isWidget && !config.includeWidgets) {
+            // Snapshot hides the whole list (alpha 0): excluding a
+            // widget here would make it vanish. Refuse the snapshot
+            // group instead of applying a partial Home Screen.
             captureFailed = true;
+            failReason = "widgets-excluded";
+            break;
+        }
+        expected++;
+        if (isWidget) widgetCount++;
+        uint64_t snapshot = gl_snapshot_for_view(icon, iconBounds, iconInOverlay);
+        if (!r_is_objc_ptr(snapshot)) {
+            captureFailed = true;
+            failReason = "snapshot-refused";
             break;
         }
         r_msg2_main(overlay, "addSubview:", snapshot, 0, 0, 0);
         gl_array_add(snapshots, snapshot);
+        if (isWidget) gl_array_add(widgetSnapshots, snapshot);
         added++;
     }
     r_settle_us(oldSettle);
 
-    if (captureFailed || added <= 0 || added != expected) {
-        printf("[GRAVITY] snapshot capture incomplete for %s (%d/%d); not applying.\n",
-               isDock ? "dock" : "home screen", added, expected);
-        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
-        gl_release(overlay);
-        gl_release(snapshots);
-        gl_release(liveItems);
-        gl_release(liveParents);
-        gl_release(liveFrames);
-        return false;
+    uint64_t animator = 0, collision = 0, itemBehavior = 0;
+    uint64_t widgetBehavior = 0, gravity = 0;
+    bool installed = false;
+    if (!captureFailed && added > 0 && added == expected) {
+        animator = gl_animator_for_reference_view(overlay);
+        GL_CGRect snapBoundary = isDock
+            ? (GL_CGRect){overlayBounds.x, overlayBounds.y - 720.0,
+                          overlayBounds.w, overlayBounds.h + 720.0}
+            : (GL_CGRect){0, 0, 0, 0};
+        if (isDock) gl_set_bool(overlay, "setClipsToBounds:", false);
+        installed = r_is_objc_ptr(animator) &&
+            gl_install_behaviors(animator, snapshots, widgetSnapshots, config,
+                                 snapBoundary, &collision, &itemBehavior,
+                                 &widgetBehavior, &gravity);
+        if (!installed) failReason = "behavior-install";
     }
-
-    uint64_t animator = gl_animator_for_reference_view(overlay);
-    if (!r_is_objc_ptr(animator)) {
-        printf("[GRAVITY] Could not start physics for this icon group.\n");
+    if (!installed) {
+        printf("[GRAVITY] snapshot capture incomplete for %s (%d/%d widgets=%d miniIgnored=%d reason=%s); not applying.\n",
+               isDock ? "dock" : "home screen", added, expected, widgetCount,
+               miniIgnored, failReason[0] ? failReason : "empty");
+        if (r_is_objc_ptr(animator))
+            r_msg2_main(animator, "removeAllBehaviors", 0, 0, 0, 0);
         r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
-        gl_release(overlay);
-        gl_release(snapshots);
-        gl_release(liveItems);
-        gl_release(liveParents);
-        gl_release(liveFrames);
-        return false;
-    }
-
-    uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", snapshots);
-    uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", snapshots);
-    uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", snapshots);
-    if (!r_is_objc_ptr(collision) || !r_is_objc_ptr(itemBehavior) ||
-        !r_is_objc_ptr(gravity)) {
-        printf("[GRAVITY] behavior creation failed (collision=%d item=%d gravity=%d); not applying.\n",
-               r_is_objc_ptr(collision), r_is_objc_ptr(itemBehavior),
-               r_is_objc_ptr(gravity));
         if (collision) gl_release(collision);
         if (itemBehavior) gl_release(itemBehavior);
+        if (widgetBehavior) gl_release(widgetBehavior);
         if (gravity) gl_release(gravity);
-        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
-        gl_release(animator);
+        if (animator) gl_release(animator);
         gl_release(overlay);
+        gl_release(originalAlphaNumber);
         gl_release(snapshots);
-        gl_release(liveItems);
-        gl_release(liveParents);
-        gl_release(liveFrames);
-        return false;
-    }
-    GL_CGRect snapBoundary = isDock
-        ? (GL_CGRect){overlayBounds.x, overlayBounds.y - 720.0,
-                      overlayBounds.w, overlayBounds.h + 720.0}
-        : (GL_CGRect){0, 0, 0, 0};
-    if (isDock) gl_set_bool(overlay, "setClipsToBounds:", false);
-    gl_set_bool(collision, "setTranslatesReferenceBoundsIntoBoundary:",
-                !gl_add_custom_boundary(collision, snapBoundary));
-    if (r_responds_main(collision, "setCollisionMode:")) {
-        r_msg2_main(collision, "setCollisionMode:", 3, 0, 0, 0);
-    }
-    r_msg2_main(animator, "addBehavior:", collision, 0, 0, 0);
-
-    gl_set_double(itemBehavior, "setElasticity:", config.bounce);
-    gl_set_double(itemBehavior, "setFriction:", config.friction);
-    gl_set_double(itemBehavior, "setDensity:", 1.0);
-    gl_set_double(itemBehavior, "setResistance:", config.resistance);
-    gl_set_double(itemBehavior, "setAngularResistance:", config.angularResistance);
-    gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
-    r_msg2_main(animator, "addBehavior:", itemBehavior, 0, 0, 0);
-
-    gl_set_double(gravity, "setAngle:", M_PI_2);
-    gl_set_double(gravity, "setMagnitude:", config.magnitude);
-    r_msg2_main(animator, "addBehavior:", gravity, 0, 0, 0);
-
-    uint64_t behaviorCount = gl_array_count(gl_safe_msg(animator, "behaviors", 0, 0, 0, 0));
-    if (behaviorCount < 3) {
-        printf("[GRAVITY] animator has %llu behavior(s), expected 3; not applying.\n",
-               (unsigned long long)behaviorCount);
-        r_msg2_main(animator, "removeAllBehaviors", 0, 0, 0, 0);
-        r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
-        gl_release(collision);
-        gl_release(itemBehavior);
-        gl_release(gravity);
-        gl_release(animator);
-        gl_release(overlay);
-        gl_release(snapshots);
+        gl_release(widgetSnapshots);
         gl_release(liveItems);
         gl_release(liveParents);
         gl_release(liveFrames);
@@ -988,10 +1004,13 @@ static bool gl_build_group_snapshot(uint64_t groups,
         r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
         gl_release(collision);
         gl_release(itemBehavior);
+        if (widgetBehavior) gl_release(widgetBehavior);
         gl_release(gravity);
         gl_release(animator);
         gl_release(overlay);
+        gl_release(originalAlphaNumber);
         gl_release(snapshots);
+        gl_release(widgetSnapshots);
         gl_release(liveItems);
         gl_release(liveParents);
         gl_release(liveFrames);
@@ -1000,16 +1019,31 @@ static bool gl_build_group_snapshot(uint64_t groups,
     gl_dict_set(group, "animator", animator);
     gl_dict_set(group, "gravity", gravity);
     gl_dict_set(group, "itemBehavior", itemBehavior);
+    if (widgetBehavior) gl_dict_set(group, "widgetBehavior", widgetBehavior);
     gl_dict_set(group, "collision", collision);
     gl_dict_set(group, "snapshots", snapshots);
+    gl_dict_set(group, "items", snapshots);
+    gl_dict_set(group, "widgetItems", widgetSnapshots);
     gl_dict_set(group, "liveItems", liveItems);
     gl_dict_set(group, "liveParents", liveParents);
     gl_dict_set(group, "liveFrames", liveFrames);
     gl_dict_set(group, "listView", listView);
     gl_dict_set(group, "overlay", overlay);
     gl_dict_set(group, "originalAlpha", originalAlphaNumber);
+    uint64_t mode = gl_number_with_double(0.0); // 0 = snapshot
+    uint64_t dockFlag = gl_number_with_double(isDock ? 1.0 : 0.0);
+    uint64_t widgetsNum = gl_number_with_double((double)widgetCount);
+    uint64_t boundsValue = gl_value_with_rect(listBounds);
+    if (mode) gl_dict_set(group, "mode", mode);
+    if (dockFlag) gl_dict_set(group, "isDock", dockFlag);
+    if (widgetsNum) gl_dict_set(group, "widgetCount", widgetsNum);
+    if (boundsValue) gl_dict_set(group, "listBounds", boundsValue);
     gl_array_add(groups, group);
     gl_release(group);
+    if (mode) gl_release(mode);
+    if (dockFlag) gl_release(dockFlag);
+    if (widgetsNum) gl_release(widgetsNum);
+    if (boundsValue) gl_release(boundsValue);
 
     int n = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_RELAXED);
     if (n < 8) {
@@ -1021,25 +1055,28 @@ static bool gl_build_group_snapshot(uint64_t groups,
     // installed and recorded for restore.
     gl_set_double(listView, "setAlpha:", 0.0);
 
+    uint64_t behaviorCount = gl_array_count(gl_safe_msg(animator, "behaviors", 0, 0, 0, 0));
     gl_log_group_diag("snapshot", isDock, listView, animator, gravity, snapshots, expected);
-    printf("[GRAVITY] Captured %s snapshots: %d/%d item(s) (%.0f×%.0f pt), behaviors=%llu\n",
-           isDock ? "dock" : "home screen",
-           added, expected,
-           overlayFrame.w, overlayFrame.h,
-           (unsigned long long)behaviorCount);
+    printf("[GRAVITY] Captured %s snapshots: %d/%d item(s) widgets=%d miniIgnored=%d (%.0fx%.0f pt), behaviors=%llu overlayClips=%d\n",
+           isDock ? "dock" : "home screen", added, expected, widgetCount,
+           miniIgnored, overlayFrame.w, overlayFrame.h,
+           (unsigned long long)behaviorCount,
+           gl_get_bool(overlay, "clipsToBounds") ? 1 : 0);
 
     gl_release(collision);
     gl_release(itemBehavior);
+    if (widgetBehavior) gl_release(widgetBehavior);
     gl_release(gravity);
     gl_release(animator);
     gl_release(overlay);
+    gl_release(originalAlphaNumber);
     gl_release(snapshots);
+    gl_release(widgetSnapshots);
     gl_release(liveItems);
     gl_release(liveParents);
     gl_release(liveFrames);
     return true;
 }
-
 
 // Live in-place group build: the real SBIconViews fall.
 //
@@ -1079,23 +1116,35 @@ static bool gl_build_group_snapshot(uint64_t groups,
 // the same restore, so Deactivate/Restore returns the exact layout
 // SpringBoard itself recomputes from its untouched model.
 // boundaryRect: see gl_add_custom_boundary (dock upward expansion).
+// Installs collision + gravity over all items, one item behavior for
+// plain icons and, when widgets are present, a second item behavior
+// for widget items (no rotation, more friction/resistance: a tumbling
+// 4x2 widget is unreadable and sweeps the whole page). Expected
+// behavior count is 3, or 4 with widgets; anything less rolls back.
 static bool gl_install_behaviors(uint64_t animator, uint64_t items,
+                                 uint64_t widgetItems,
                                  GravityLiteConfig config,
                                  GL_CGRect boundaryRect,
                                  uint64_t *collisionOut,
                                  uint64_t *itemBehaviorOut,
+                                 uint64_t *widgetBehaviorOut,
                                  uint64_t *gravityOut)
 {
+    bool hasWidgets = gl_array_count(widgetItems) > 0;
     uint64_t collision = gl_alloc_init_with_items("UICollisionBehavior", items);
     uint64_t itemBehavior = gl_alloc_init_with_items("UIDynamicItemBehavior", items);
+    uint64_t widgetBehavior = hasWidgets
+        ? gl_alloc_init_with_items("UIDynamicItemBehavior", widgetItems) : 0;
     uint64_t gravity = gl_alloc_init_with_items("UIGravityBehavior", items);
     if (!r_is_objc_ptr(collision) || !r_is_objc_ptr(itemBehavior) ||
+        (hasWidgets && !r_is_objc_ptr(widgetBehavior)) ||
         !r_is_objc_ptr(gravity)) {
-        printf("[GRAVITY] behavior creation failed (collision=%d item=%d gravity=%d); not applying.\n",
+        printf("[GRAVITY] behavior creation failed (collision=%d item=%d widget=%d gravity=%d); not applying.\n",
                r_is_objc_ptr(collision), r_is_objc_ptr(itemBehavior),
-               r_is_objc_ptr(gravity));
+               r_is_objc_ptr(widgetBehavior), r_is_objc_ptr(gravity));
         if (collision) gl_release(collision);
         if (itemBehavior) gl_release(itemBehavior);
+        if (widgetBehavior) gl_release(widgetBehavior);
         if (gravity) gl_release(gravity);
         return false;
     }
@@ -1114,22 +1163,38 @@ static bool gl_install_behaviors(uint64_t animator, uint64_t items,
     gl_set_bool(itemBehavior, "setAllowsRotation:", config.allowsRotation);
     r_msg2_main(animator, "addBehavior:", itemBehavior, 0, 0, 0);
 
+    if (hasWidgets) {
+        gl_set_double(widgetBehavior, "setElasticity:", config.bounce);
+        gl_set_double(widgetBehavior, "setFriction:",
+                      fmin(1.0, config.friction + 0.25));
+        gl_set_double(widgetBehavior, "setDensity:", 1.0);
+        gl_set_double(widgetBehavior, "setResistance:",
+                      config.resistance + 0.5);
+        gl_set_double(widgetBehavior, "setAngularResistance:", 10.0);
+        gl_set_bool(widgetBehavior, "setAllowsRotation:", false);
+        r_msg2_main(animator, "addBehavior:", widgetBehavior, 0, 0, 0);
+    }
+
     gl_set_double(gravity, "setAngle:", M_PI_2);
     gl_set_double(gravity, "setMagnitude:", config.magnitude);
     r_msg2_main(animator, "addBehavior:", gravity, 0, 0, 0);
 
+    uint64_t expected = hasWidgets ? 4 : 3;
     uint64_t behaviorCount = gl_array_count(gl_safe_msg(animator, "behaviors", 0, 0, 0, 0));
-    if (behaviorCount < 3) {
-        printf("[GRAVITY] animator has %llu behavior(s), expected 3; not applying.\n",
-               (unsigned long long)behaviorCount);
+    if (behaviorCount < expected) {
+        printf("[GRAVITY] animator has %llu behavior(s), expected %llu; not applying.\n",
+               (unsigned long long)behaviorCount,
+               (unsigned long long)expected);
         r_msg2_main(animator, "removeAllBehaviors", 0, 0, 0, 0);
         gl_release(collision);
         gl_release(itemBehavior);
+        if (widgetBehavior) gl_release(widgetBehavior);
         gl_release(gravity);
         return false;
     }
     *collisionOut = collision;
     *itemBehaviorOut = itemBehavior;
+    *widgetBehaviorOut = widgetBehavior;
     *gravityOut = gravity;
     return true;
 }
@@ -1177,8 +1242,7 @@ static bool gl_build_group_live(uint64_t groups,
                isDock ? "dock" : "home screen");
         return false;
     }
-    if (r_responds_main(listView, "isEditing") &&
-        (r_msg2_main(listView, "isEditing", 0, 0, 0, 0) & 0xff)) {
+    if (gl_get_bool(listView, "isEditing")) {
         printf("[GRAVITY] live path: %s is in editing mode; snapshot fallback.\n",
                isDock ? "dock" : "home screen");
         return false;
@@ -1195,18 +1259,32 @@ static bool gl_build_group_live(uint64_t groups,
     }
     gl_safe_msg(listView, "layoutIfNeeded", 0, 0, 0, 0);
 
-    uint64_t icons = gl_new_remote("NSMutableArray");
+    // items = physics items (direct subviews of listView);
+    // iconViews = the SBIconViews they belong to (== items except for
+    // a nested widget, where the item is its direct-subview ancestor
+    // container and the pause assertion stays keyed to the icon view).
+    uint64_t items = gl_new_remote("NSMutableArray");
+    uint64_t iconViews = gl_new_remote("NSMutableArray");
+    uint64_t widgetItems = gl_new_remote("NSMutableArray");
     uint64_t frames = gl_new_remote("NSMutableArray");
     uint64_t assertions = gl_new_remote("NSMutableArray");
-    if (!r_is_objc_ptr(icons) || !r_is_objc_ptr(frames) || !r_is_objc_ptr(assertions)) {
-        if (icons) gl_release(icons);
+    if (!r_is_objc_ptr(items) || !r_is_objc_ptr(iconViews) ||
+        !r_is_objc_ptr(widgetItems) || !r_is_objc_ptr(frames) ||
+        !r_is_objc_ptr(assertions)) {
+        if (items) gl_release(items);
+        if (iconViews) gl_release(iconViews);
+        if (widgetItems) gl_release(widgetItems);
         if (frames) gl_release(frames);
         if (assertions) gl_release(assertions);
         return false;
     }
 
-    int expected = 0;
+    int expected = 0, widgetCount = 0, nestedWidgets = 0;
+    int miniIgnored = 0, widgetsExcluded = 0;
     bool captureFailed = false;
+    const char *failReason = "";
+    uint64_t seenItems[ICON_CAP] = {0};
+    int seenCount = 0;
     uint64_t reason = gl_key("Cyanide Gravity Lite");
     uint32_t oldSettle = r_settle_us(0);
     for (int i = 0; i < iconCount; i++) {
@@ -1214,14 +1292,63 @@ static bool gl_build_group_live(uint64_t groups,
         if (!r_is_objc_ptr(icon) || gl_view_is_hidden(icon)) continue;
         GL_CGRect frame;
         if (!gl_get_rect(icon, "frame", &frame) || !gl_rect_valid(frame)) continue;
-        if (!gl_rect_overlaps_bounds(frame, listBounds)) continue;
-        expected++;
-        // Only direct subviews: anything nested belongs to a container
-        // whose own layout we do not pause.
+        // Folder mini-icons / accessories are not Home Screen items;
+        // counting them would poison the whole live group.
+        if (frame.w < 40.0 || frame.h < 40.0) { miniIgnored++; continue; }
+        bool isWidget = gl_icon_view_is_widget(icon);
+        if (isWidget && !config.includeWidgets) { widgetsExcluded++; continue; }
+
         uint64_t parent = gl_safe_msg(icon, "superview", 0, 0, 0, 0);
-        uint64_t frameValue = gl_value_with_rect(frame);
-        if (parent != listView || !r_is_objc_ptr(frameValue) || !r_is_objc_ptr(reason)) {
-            captureFailed = true;
+        uint64_t item = icon;
+        GL_CGRect itemFrame = frame;
+        if (parent != listView) {
+            // Nested view: only a widget may ride its direct-subview
+            // ancestor container, and only under strict checks
+            // (unique ancestor, sane size vs the widget itself).
+            // Anything else fails the group to the snapshot path
+            // rather than fighting a container layout we do not pause.
+            if (!isWidget) {
+                captureFailed = true; failReason = "nested-nonwidget"; break;
+            }
+            uint64_t ancestor = parent;
+            int depth = 0;
+            while (r_is_objc_ptr(ancestor) && depth < 6 &&
+                   gl_safe_msg(ancestor, "superview", 0, 0, 0, 0) != listView) {
+                ancestor = gl_safe_msg(ancestor, "superview", 0, 0, 0, 0);
+                depth++;
+            }
+            GL_CGRect iconBounds, iconInList, ancestorFrame;
+            bool ok = r_is_objc_ptr(ancestor) && ancestor != listView &&
+                gl_get_rect(icon, "bounds", &iconBounds) &&
+                gl_convert_rect_to_view(icon, iconBounds, listView, &iconInList) &&
+                gl_get_rect(ancestor, "frame", &ancestorFrame) &&
+                gl_rect_valid(ancestorFrame) &&
+                !gl_ptr_seen(ancestor, seenItems, seenCount);
+            if (ok) {
+                double ratio = (ancestorFrame.w * ancestorFrame.h) /
+                               fmax(1.0, iconInList.w * iconInList.h);
+                ok = ratio > 0.5 && ratio < 2.5;
+            }
+            if (!ok) {
+                captureFailed = true; failReason = "nested-widget-ancestor"; break;
+            }
+            item = ancestor;
+            itemFrame = ancestorFrame;
+            nestedWidgets++;
+            printf("[GRAVITY] diag nested widget: icon=0x%llx item=0x%llx depth=%d itemFrame=%.0f,%.0f %.0fx%.0f\n",
+                   (unsigned long long)icon, (unsigned long long)item, depth + 1,
+                   itemFrame.x, itemFrame.y, itemFrame.w, itemFrame.h);
+        } else if (!gl_rect_overlaps_bounds(frame, listBounds)) {
+            continue; // prefetched/off-page icon in the same list
+        }
+        if (gl_ptr_seen(item, seenItems, seenCount)) {
+            captureFailed = true; failReason = "duplicate-item"; break;
+        }
+        expected++;
+        if (isWidget) widgetCount++;
+        uint64_t frameValue = gl_value_with_rect(itemFrame);
+        if (!r_is_objc_ptr(frameValue) || !r_is_objc_ptr(reason)) {
+            captureFailed = true; failReason = "frame-value";
             if (frameValue) gl_release(frameValue);
             break;
         }
@@ -1230,14 +1357,17 @@ static bool gl_build_group_live(uint64_t groups,
         bool paused = r_is_objc_ptr(assertion) &&
             (r_msg2_main(listView, "isLayoutPausedForIconView:", icon, 0, 0, 0) & 0xff);
         if (!paused) {
-            captureFailed = true;
+            captureFailed = true; failReason = "pause-assertion";
             gl_release(frameValue);
             if (r_is_objc_ptr(assertion)) {
                 gl_safe_msg(listView, "removePauseLayoutAssertion:", assertion, 0, 0, 0);
             }
             break;
         }
-        gl_array_add(icons, icon);
+        seenItems[seenCount++] = item;
+        gl_array_add(items, item);
+        gl_array_add(iconViews, icon);
+        if (isWidget) gl_array_add(widgetItems, item);
         gl_array_add(frames, frameValue);
         gl_array_add(assertions, assertion);
         gl_release(frameValue);
@@ -1245,30 +1375,37 @@ static bool gl_build_group_live(uint64_t groups,
     r_settle_us(oldSettle);
     if (reason) gl_release(reason);
 
-    int added = (int)gl_array_count(icons);
+    int added = (int)gl_array_count(items);
     if (captureFailed || added <= 0 || added != expected) {
-        printf("[GRAVITY] live capture incomplete for %s (%d/%d); snapshot fallback.\n",
-               isDock ? "dock" : "home screen", added, expected);
-        gl_rollback_live_group(listView, 0, icons, frames, assertions);
-        gl_release(icons);
+        printf("[GRAVITY] live capture incomplete for %s (%d/%d widgets=%d nestedWidgets=%d miniIgnored=%d widgetsExcluded=%d reason=%s); snapshot fallback.\n",
+               isDock ? "dock" : "home screen", added, expected, widgetCount,
+               nestedWidgets, miniIgnored, widgetsExcluded,
+               failReason[0] ? failReason : "empty");
+        gl_rollback_live_group(listView, 0, items, frames, assertions);
+        gl_release(items);
+        gl_release(iconViews);
+        gl_release(widgetItems);
         gl_release(frames);
         gl_release(assertions);
         return false;
     }
 
     uint64_t animator = gl_animator_for_reference_view(listView);
-    uint64_t collision = 0, itemBehavior = 0, gravity = 0;
+    uint64_t collision = 0, itemBehavior = 0, widgetBehavior = 0, gravity = 0;
     if (!r_is_objc_ptr(animator) ||
-        !gl_install_behaviors(animator, icons, config,
+        !gl_install_behaviors(animator, items, widgetItems, config,
                               isDock ? (GL_CGRect){listBounds.x, listBounds.y - 720.0,
                                                    listBounds.w, listBounds.h + 720.0}
                                      : (GL_CGRect){0, 0, 0, 0},
-                              &collision, &itemBehavior, &gravity)) {
+                              &collision, &itemBehavior, &widgetBehavior,
+                              &gravity)) {
         printf("[GRAVITY] live physics install failed for %s; snapshot fallback.\n",
                isDock ? "dock" : "home screen");
-        gl_rollback_live_group(listView, animator, icons, frames, assertions);
+        gl_rollback_live_group(listView, animator, items, frames, assertions);
         if (animator) gl_release(animator);
-        gl_release(icons);
+        gl_release(items);
+        gl_release(iconViews);
+        gl_release(widgetItems);
         gl_release(frames);
         gl_release(assertions);
         return false;
@@ -1276,29 +1413,33 @@ static bool gl_build_group_live(uint64_t groups,
 
     uint64_t group = gl_new_remote("NSMutableDictionary");
     if (!r_is_objc_ptr(group)) {
-        gl_rollback_live_group(listView, animator, icons, frames, assertions);
+        gl_rollback_live_group(listView, animator, items, frames, assertions);
         gl_release(collision);
         gl_release(itemBehavior);
+        if (widgetBehavior) gl_release(widgetBehavior);
         gl_release(gravity);
         gl_release(animator);
-        gl_release(icons);
+        gl_release(items);
+        gl_release(iconViews);
+        gl_release(widgetItems);
         gl_release(frames);
         gl_release(assertions);
         return false;
     }
-    // Reordering/drag while physics owns center/transform is the one
-    // user gesture that fights the animator; disable it for the group
-    // and restore the exact original value on stop. Taps still work:
-    // the real icons stay interactive, as in the original Gravity.
+    // Reordering/drag while physics owns center/transform fights the
+    // animator; disable it for the group and restore the exact
+    // original on stop. Taps still work (real icons stay interactive).
+    // Long-press editing is handled by the watchdog: it restores
+    // before jiggle layout can fight physics, then re-applies after.
     double originalAllowsReordering = 1.0;
     if (r_responds_main(listView, "allowsReordering")) {
-        originalAllowsReordering =
-            (r_msg2_main(listView, "allowsReordering", 0, 0, 0, 0) & 0xff) ? 1.0 : 0.0;
+        originalAllowsReordering = gl_get_bool(listView, "allowsReordering") ? 1.0 : 0.0;
         gl_set_bool(listView, "setAllowsReordering:", false);
     }
     // Dock icons bouncing above the dock strip must not be clipped by
-    // the dock list view (or its container). Save and clear clipsToBounds
-    // on both; stop restores the exact originals.
+    // the dock list view or its container; save/clear both, restore
+    // exact originals on stop. The watchdog re-clears if SpringBoard
+    // resets them during a transition.
     uint64_t clipViews = 0, clipValues = 0;
     if (isDock) {
         clipViews = gl_new_remote("NSMutableArray");
@@ -1308,7 +1449,7 @@ static bool gl_build_group_live(uint64_t groups,
         for (int ci = 0; ci < 2; ci++) {
             uint64_t v = chain[ci];
             if (!r_is_objc_ptr(v) || !r_responds_main(v, "clipsToBounds")) continue;
-            double was = (r_msg2_main(v, "clipsToBounds", 0, 0, 0, 0) & 0xff) ? 1.0 : 0.0;
+            double was = gl_get_bool(v, "clipsToBounds") ? 1.0 : 0.0;
             uint64_t num = gl_number_with_double(was);
             if (r_is_objc_ptr(clipViews) && r_is_objc_ptr(clipValues) &&
                 r_is_objc_ptr(num)) {
@@ -1322,22 +1463,35 @@ static bool gl_build_group_live(uint64_t groups,
         }
     }
     uint64_t mode = gl_number_with_double(1.0); // 1 = live in-place
+    uint64_t dockFlag = gl_number_with_double(isDock ? 1.0 : 0.0);
+    uint64_t widgetsNum = gl_number_with_double((double)widgetCount);
+    uint64_t boundsValue = gl_value_with_rect(listBounds);
     uint64_t reordering = gl_number_with_double(originalAllowsReordering);
     gl_dict_set(group, "animator", animator);
     gl_dict_set(group, "gravity", gravity);
     gl_dict_set(group, "itemBehavior", itemBehavior);
+    if (widgetBehavior) gl_dict_set(group, "widgetBehavior", widgetBehavior);
     gl_dict_set(group, "collision", collision);
-    gl_dict_set(group, "icons", icons);
+    gl_dict_set(group, "items", items);
+    gl_dict_set(group, "icons", items);
+    gl_dict_set(group, "iconViews", iconViews);
+    gl_dict_set(group, "widgetItems", widgetItems);
     gl_dict_set(group, "originalFrames", frames);
     gl_dict_set(group, "pauseAssertions", assertions);
     gl_dict_set(group, "listView", listView);
     if (mode) gl_dict_set(group, "mode", mode);
+    if (dockFlag) gl_dict_set(group, "isDock", dockFlag);
+    if (widgetsNum) gl_dict_set(group, "widgetCount", widgetsNum);
+    if (boundsValue) gl_dict_set(group, "listBounds", boundsValue);
     if (reordering) gl_dict_set(group, "originalAllowsReordering", reordering);
     if (r_is_objc_ptr(clipViews)) gl_dict_set(group, "clipViews", clipViews);
     if (r_is_objc_ptr(clipValues)) gl_dict_set(group, "clipValues", clipValues);
     gl_array_add(groups, group);
     gl_release(group);
     if (mode) gl_release(mode);
+    if (dockFlag) gl_release(dockFlag);
+    if (widgetsNum) gl_release(widgetsNum);
+    if (boundsValue) gl_release(boundsValue);
     if (reordering) gl_release(reordering);
     if (clipViews) gl_release(clipViews);
     if (clipValues) gl_release(clipValues);
@@ -1347,22 +1501,25 @@ static bool gl_build_group_live(uint64_t groups,
         s_gravity_ptrs[n] = gravity;
         __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
     }
-    // Kick: make the animator adopt current item state explicitly.
-    for (uint64_t i = 0; i < gl_array_count(icons); i++) {
-        uint64_t icon = gl_array_object(icons, i);
-        if (r_is_objc_ptr(icon)) {
-            gl_safe_msg(animator, "updateItemUsingCurrentState:", icon, 0, 0, 0);
+    for (uint64_t i = 0; i < gl_array_count(items); i++) {
+        uint64_t item = gl_array_object(items, i);
+        if (r_is_objc_ptr(item)) {
+            gl_safe_msg(animator, "updateItemUsingCurrentState:", item, 0, 0, 0);
         }
     }
-    gl_log_group_diag("in-place", isDock, listView, animator, gravity, icons, expected);
-    printf("[GRAVITY] Live %s icons under physics: %d/%d item(s) (%.0f×%.0f pt)\n",
-           isDock ? "dock" : "home screen", added, expected,
+    gl_log_group_diag("in-place", isDock, listView, animator, gravity, items, expected);
+    printf("[GRAVITY] Live %s icons under physics: %d/%d item(s) widgets=%d nestedWidgets=%d miniIgnored=%d widgetsExcluded=%d allowsReordering=0 (%.0fx%.0f pt)\n",
+           isDock ? "dock" : "home screen", added, expected, widgetCount,
+           nestedWidgets, miniIgnored, widgetsExcluded,
            listBounds.w, listBounds.h);
     gl_release(collision);
     gl_release(itemBehavior);
+    if (widgetBehavior) gl_release(widgetBehavior);
     gl_release(gravity);
     gl_release(animator);
-    gl_release(icons);
+    gl_release(items);
+    gl_release(iconViews);
+    gl_release(widgetItems);
     gl_release(frames);
     gl_release(assertions);
     return true;
@@ -1380,34 +1537,45 @@ static bool gl_build_group(uint64_t groups,
     return gl_build_group_snapshot(groups, listView, iconViewCls, config, isDock);
 }
 
+// Restore contract (the pass condition): behaviors off, transforms
+// identity, live item frames back to the captured originals, any
+// item SpringBoard moved out of its list re-added to that list,
+// pause assertions removed, allowsReordering / clipsToBounds /
+// alpha restored to the exact saved values, overlay removed, then
+// SpringBoard's own layout recomputes placement from its untouched
+// model (page, Dock, folder and widget arrangement included).
+// Idempotent: stopping with no state only sweeps orphan overlays.
 bool gravitylite_stop_in_session(void)
 {
     __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
     memset(s_gravity_ptrs, 0, sizeof(s_gravity_ptrs));
+    s_stop_count++;
 
     uint64_t ctrl = gl_icon_controller();
     if (!r_is_objc_ptr(ctrl)) {
-        printf("[GRAVITY] stop: SBIconController missing\n");
+        printf("[GRAVITY] stop #%d: SBIconController missing\n", s_stop_count);
         return false;
     }
 
     uint64_t state = gl_get_state(ctrl);
     if (!r_is_objc_ptr(state)) {
         int orphans = gl_cleanup_gravity_overlays_in_app_windows();
-        if (orphans > 0)
-            printf("[GRAVITY] stop: removed %d orphaned overlay(s).\n", orphans);
+        printf("[GRAVITY] diag stop #%d: no state, orphanOverlaysRemoved=%d\n",
+               s_stop_count, orphans);
         return true;
     }
 
     uint64_t groups = gl_dict_get(state, "groups");
     uint64_t count = gl_array_count(groups);
     if (count > 64) count = 64;
-    int restoredIcons = 0;
+    int restoredIcons = 0, repairedParents = 0, assertionsRemoved = 0;
+    int clipsRestored = 0;
     for (uint64_t i = 0; i < count; i++) {
         uint64_t group = gl_array_object(groups, i);
         uint64_t animator  = gl_dict_get(group, "animator");
-        uint64_t icons     = gl_dict_get(group, "icons");
-        uint64_t snapshots = gl_dict_get(group, "snapshots");
+        uint64_t items     = gl_dict_get(group, "items");
+        if (!r_is_objc_ptr(items)) items = gl_dict_get(group, "icons");
+        if (!r_is_objc_ptr(items)) items = gl_dict_get(group, "snapshots");
         uint64_t liveItems = gl_dict_get(group, "liveItems");
         uint64_t liveParents = gl_dict_get(group, "liveParents");
         uint64_t liveFrames = gl_dict_get(group, "liveFrames");
@@ -1416,32 +1584,38 @@ bool gravitylite_stop_in_session(void)
         uint64_t originalFrames  = gl_dict_get(group, "originalFrames");
         uint64_t listView  = gl_dict_get(group, "listView");
         uint64_t overlay   = gl_dict_get(group, "overlay");
+        double modeValue = -1, dockValue = -1, widgetValue = 0;
+        gl_get_double(gl_dict_get(group, "mode"), "doubleValue", &modeValue);
+        gl_get_double(gl_dict_get(group, "isDock"), "doubleValue", &dockValue);
+        gl_get_double(gl_dict_get(group, "widgetCount"), "doubleValue", &widgetValue);
+        bool isLive = modeValue > 0.5 || r_is_objc_ptr(pauseAssertions);
 
         if (r_is_objc_ptr(animator)) {
             r_msg2_main(animator, "removeAllBehaviors", 0, 0, 0, 0);
         }
 
-        uint64_t resetItems = r_is_objc_ptr(icons) ? icons : snapshots;
-        uint64_t n = gl_array_count(resetItems);
+        uint64_t n = gl_array_count(items);
         if (n > 256) n = 256;
         for (uint64_t j = 0; j < n; j++) {
-            uint64_t item = gl_array_object(resetItems, j);
+            uint64_t item = gl_array_object(items, j);
             if (!r_is_objc_ptr(item)) continue;
             gl_reset_transform(item);
             restoredIcons++;
         }
 
-        // Live in-place group: frames back, pause assertions removed,
-        // reordering restored, then SpringBoard's own layout (below)
-        // recomputes the exact original arrangement from its model.
-        if (r_is_objc_ptr(pauseAssertions) && r_is_objc_ptr(listView)) {
-            uint64_t fn = gl_array_count(icons);
-            if (fn > 256) fn = 256;
-            for (uint64_t j = 0; j < fn; j++) {
-                uint64_t item = gl_array_object(icons, j);
+        if (isLive && r_is_objc_ptr(listView)) {
+            for (uint64_t j = 0; j < n; j++) {
+                uint64_t item = gl_array_object(items, j);
+                if (!r_is_objc_ptr(item)) continue;
+                // Repair: an item no longer in its list (transition
+                // moved it) goes back before frames/layout, never
+                // left orphaned in a foreign container.
+                if (gl_safe_msg(item, "superview", 0, 0, 0, 0) != listView) {
+                    r_msg2_main(listView, "addSubview:", item, 0, 0, 0);
+                    repairedParents++;
+                }
                 GL_CGRect frame;
-                if (r_is_objc_ptr(item) &&
-                    gl_rect_from_value(gl_array_object(originalFrames, j), &frame) &&
+                if (gl_rect_from_value(gl_array_object(originalFrames, j), &frame) &&
                     gl_rect_valid(frame)) {
                     gl_set_rect(item, "setFrame:", frame);
                 }
@@ -1453,6 +1627,7 @@ bool gravitylite_stop_in_session(void)
                 if (r_is_objc_ptr(assertion)) {
                     gl_safe_msg(listView, "removePauseLayoutAssertion:",
                                 assertion, 0, 0, 0);
+                    assertionsRemoved++;
                 }
             }
             uint64_t reordering = gl_dict_get(group, "originalAllowsReordering");
@@ -1473,34 +1648,46 @@ bool gravitylite_stop_in_session(void)
                     gl_get_double(gl_array_object(clipValues, j),
                                   "doubleValue", &stored)) {
                     gl_set_bool(v, "setClipsToBounds:", stored > 0.5);
+                    clipsRestored++;
                 }
             }
         }
         gl_restore_live_items(liveItems, liveParents, liveFrames);
         gl_set_array_views_alpha(sources, 1.0);
+        double alphaRestored = -1;
         if (r_is_objc_ptr(listView)) {
-            // Only snapshot groups hid the list; live groups never
-            // touched alpha and must not have it forced to 1.
             uint64_t alphaNumber = gl_dict_get(group, "originalAlpha");
             if (r_is_objc_ptr(alphaNumber)) {
                 double stored = 1.0;
                 if (gl_get_double(alphaNumber, "doubleValue", &stored)) {
                     gl_set_double(listView, "setAlpha:", stored);
+                    alphaRestored = stored;
                 }
             }
             gl_layout_list_view(listView);
         }
-
         if (r_is_objc_ptr(overlay)) {
             r_msg2_main(overlay, "removeFromSuperview", 0, 0, 0, 0);
         }
+        // Restore verification sample: first live item frame vs its
+        // captured original (layout animation may still be settling,
+        // so this is a diag delta, not a pass/fail gate).
+        GL_CGRect sampleNow = {0}, sampleOrig = {0};
+        if (isLive && n > 0) {
+            gl_get_rect(gl_array_object(items, 0), "frame", &sampleNow);
+            gl_rect_from_value(gl_array_object(originalFrames, 0), &sampleOrig);
+        }
+        printf("[GRAVITY] diag stop group %llu/%llu mode=%s dock=%d items=%llu widgets=%.0f alphaRestored=%.2f sampleDelta=%.1f,%.1f\n",
+               (unsigned long long)(i + 1), (unsigned long long)count,
+               isLive ? "live" : "snapshot", dockValue > 0.5 ? 1 : 0,
+               (unsigned long long)n, widgetValue, alphaRestored,
+               sampleNow.x - sampleOrig.x, sampleNow.y - sampleOrig.y);
     }
     gl_set_state(ctrl, 0);
     int orphans = gl_cleanup_gravity_overlays_in_app_windows();
-    if (orphans > 0)
-        printf("[GRAVITY] Cleaned up %d orphaned overlay(s) and restored %d icons.\n", orphans, restoredIcons);
-    else
-        printf("[GRAVITY] Restored %d icons to the home screen.\n", restoredIcons);
+    printf("[GRAVITY] Restored %d icons (stop #%d groups=%llu assertionsRemoved=%d repairedParents=%d clipsRestored=%d orphanOverlays=%d).\n",
+           restoredIcons, s_stop_count, (unsigned long long)count,
+           assertionsRemoved, repairedParents, clipsRestored, orphans);
     return true;
 }
 
@@ -1514,6 +1701,16 @@ bool gravitylite_apply_in_session(GravityLiteConfig config)
     if (!(config.resistance >= 0.0)) config.resistance = 0.0;
     if (!(config.angularResistance >= 0.0)) config.angularResistance = 0.0;
     if (!(config.explosionForce > 0.0)) config.explosionForce = 1.0;
+    if (!(config.shakeSensitivity > 0.0)) config.shakeSensitivity = 1.0;
+    if (config.shakeSensitivity > 3.0) config.shakeSensitivity = 3.0;
+    s_apply_count++;
+    s_pending_reapply = false;
+    printf("[GRAVITY] diag apply #%d config dock=%d widgets=%d shake=%d shakeSensitivity=%.2f magnitude=%.2f bounce=%.2f friction=%.2f resistance=%.2f angular=%.2f rotation=%d\n",
+           s_apply_count, config.includeDock ? 1 : 0,
+           config.includeWidgets ? 1 : 0, config.shakeEnabled ? 1 : 0,
+           config.shakeSensitivity, config.magnitude, config.bounce,
+           config.friction, config.resistance, config.angularResistance,
+           config.allowsRotation ? 1 : 0);
 
     uint64_t ctrl = gl_icon_controller();
     if (!r_is_objc_ptr(ctrl)) {
@@ -1538,10 +1735,22 @@ bool gravitylite_apply_in_session(GravityLiteConfig config)
     // what scrambled the Home Screen; see gl_build_group_live.
     printf("[GRAVITY] Using iOS %d live in-place path (snapshot fallback).\n",
            iosMajor > 0 ? iosMajor : 0);
-    printf("[GRAVITY] build=in-place-v2 (22b5851+) path=live-in-place-first\n");
+    printf("[GRAVITY] build=in-place-v3 path=live-in-place-first widgets=live shake=feed watchdog=on\n");
     printf("[GRAVITY] Resolving SpringBoard icon lists...\n");
 
     uint64_t mgr = gl_icon_manager(ctrl);
+    // Editing/jiggle owns icon layout (drag, placeholders, delete
+    // badges). Applying physics into it -- live or snapshot -- risks
+    // a half-broken Home Screen, so refuse whole and let the
+    // watchdog re-apply after editing ends. SBHIconManager.isEditing
+    // and SBIconListView.isEditing are both declared in 24A446.
+    if (gl_get_bool(mgr, "isEditing")) {
+        printf("[GRAVITY] apply #%d refused: editing mode (iconManager.isEditing=1); not applying, re-apply pending.\n",
+               s_apply_count);
+        s_pending_reapply = true;
+        s_pending_attempts = 0;
+        return false;
+    }
 
     uint64_t state = gl_new_remote("NSMutableDictionary");
     uint64_t groups = gl_new_remote("NSMutableArray");
@@ -1656,14 +1865,19 @@ bool gravitylite_apply_in_session(GravityLiteConfig config)
     return true;
 }
 
-bool gravitylite_explosion_in_session(double force)
+bool gravitylite_pulse_in_session(double force, double angle)
 {
     if (!(force > 0.0)) force = 1.0;
+    if (force > 20.0) force = 20.0;
+    if (!(angle == angle)) angle = M_PI_2;
 
-    uint64_t ctrl = gl_icon_controller();
+    uint64_t ctrl = gl_icon_controller_quick();
     uint64_t state = r_is_objc_ptr(ctrl) ? gl_get_state(ctrl) : 0;
-    if (!r_is_objc_ptr(state)) return false;
-
+    if (!r_is_objc_ptr(state)) {
+        printf("[GRAVITY] diag pulse: no state (force=%.2f angle=%.2f)\n",
+               force, angle);
+        return false;
+    }
     uint64_t pushCls = r_class("UIPushBehavior");
     if (!r_is_objc_ptr(pushCls)) return false;
 
@@ -1671,34 +1885,42 @@ bool gravitylite_explosion_in_session(double force)
     uint64_t count = gl_array_count(groups);
     if (count > 64) count = 64;
 
-    int pulses = 0;
+    int pulses = 0, itemsTotal = 0;
     for (uint64_t i = 0; i < count; i++) {
         uint64_t group = gl_array_object(groups, i);
-        uint64_t animator  = gl_dict_get(group, "animator");
-        uint64_t snapshots = gl_dict_get(group, "icons");
-        if (!r_is_objc_ptr(snapshots)) snapshots = gl_dict_get(group, "snapshots");
-        if (!r_is_objc_ptr(animator) || !r_is_objc_ptr(snapshots)) continue;
+        uint64_t animator = gl_dict_get(group, "animator");
+        uint64_t items = gl_dict_get(group, "items");
+        if (!r_is_objc_ptr(items)) items = gl_dict_get(group, "icons");
+        if (!r_is_objc_ptr(items)) items = gl_dict_get(group, "snapshots");
+        if (!r_is_objc_ptr(animator) || !r_is_objc_ptr(items)) continue;
 
+        // One instantaneous push at a time per group: a shake storm
+        // replaces the previous push instead of stacking behaviors.
         gl_remove_push_behaviors(animator);
-
         uint64_t obj = r_msg2(pushCls, "alloc", 0, 0, 0, 0);
         uint64_t push = r_is_objc_ptr(obj)
-            ? r_msg2_main(obj, "initWithItems:mode:", snapshots, 1, 0, 0)
+            ? r_msg2_main(obj, "initWithItems:mode:", items, 1, 0, 0)
             : 0;
         if (!r_is_objc_ptr(push)) continue;
-
-        double angle = ((double)arc4random_uniform(62832) / 10000.0);
         gl_set_double(push, "setAngle:", angle);
         gl_set_double(push, "setMagnitude:", force);
         r_msg2_main(animator, "addBehavior:", push, 0, 0, 0);
         gl_set_bool(push, "setActive:", true);
         gl_release(push);
         pulses++;
+        itemsTotal += (int)gl_array_count(items);
     }
-
-    if (pulses > 0)
-        printf("[GRAVITY] Shake pulse applied to %d group(s).\n", pulses);
+    printf("[GRAVITY] diag pulse force=%.2f angle=%.2f groups=%d items=%d\n",
+           force, angle, pulses, itemsTotal);
     return pulses > 0;
+}
+
+bool gravitylite_explosion_in_session(double force)
+{
+    double angle = ((double)arc4random_uniform(62832) / 10000.0);
+    bool ok = gravitylite_pulse_in_session(force, angle);
+    if (ok) printf("[GRAVITY] Shake pulse applied (explosion).\n");
+    return ok;
 }
 
 // Rebuild the local gravity-behavior pointer cache from the state
@@ -1748,8 +1970,335 @@ bool gravitylite_update_gravity_angle_in_session(double angle, double magnitude)
     return true;
 }
 
+// In-place slider update: elasticity/friction/resistance/angular/
+// rotation on the running item behaviors, base magnitude on the
+// gravity behaviors (the tilt feed keeps overriding magnitude/angle
+// at its budgeted rate). No re-capture, icons keep falling. Dock or
+// widget composition changes cannot be done in place and return
+// false so Settings falls back to a full re-apply.
+bool gravitylite_update_config_in_session(GravityLiteConfig config)
+{
+    if (!(config.magnitude > 0.0)) config.magnitude = 1.0;
+    if (!(config.bounce >= 0.0)) config.bounce = 0.0;
+    if (config.bounce > 1.0) config.bounce = 1.0;
+    if (!(config.friction >= 0.0)) config.friction = 0.0;
+    if (config.friction > 1.0) config.friction = 1.0;
+    if (!(config.resistance >= 0.0)) config.resistance = 0.0;
+    if (!(config.angularResistance >= 0.0)) config.angularResistance = 0.0;
+
+    uint64_t ctrl = gl_icon_controller_quick();
+    uint64_t state = r_is_objc_ptr(ctrl) ? gl_get_state(ctrl) : 0;
+    if (!r_is_objc_ptr(state)) {
+        printf("[GRAVITY] diag update-config: no state; full re-apply needed\n");
+        return false;
+    }
+    uint64_t groups = gl_dict_get(state, "groups");
+    uint64_t count = gl_array_count(groups);
+    if (count == 0 || count > 64) return false;
+
+    bool hasDock = false;
+    for (uint64_t i = 0; i < count; i++) {
+        double dockValue = 0;
+        gl_get_double(gl_dict_get(gl_array_object(groups, i), "isDock"),
+                      "doubleValue", &dockValue);
+        if (dockValue > 0.5) hasDock = true;
+    }
+    if (hasDock != config.includeDock) {
+        printf("[GRAVITY] diag update-config: dock composition changed (has=%d want=%d); full re-apply needed\n",
+               hasDock ? 1 : 0, config.includeDock ? 1 : 0);
+        return false;
+    }
+
+    int updated = 0;
+    double readElasticity = -1, readMagnitude = -1;
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t group = gl_array_object(groups, i);
+        uint64_t itemBehavior = gl_dict_get(group, "itemBehavior");
+        uint64_t widgetBehavior = gl_dict_get(group, "widgetBehavior");
+        uint64_t gravity = gl_dict_get(group, "gravity");
+        if (r_is_objc_ptr(itemBehavior)) {
+            gl_set_double(itemBehavior, "setElasticity:", config.bounce);
+            gl_set_double(itemBehavior, "setFriction:", config.friction);
+            gl_set_double(itemBehavior, "setResistance:", config.resistance);
+            gl_set_double(itemBehavior, "setAngularResistance:",
+                          config.angularResistance);
+            gl_set_bool(itemBehavior, "setAllowsRotation:",
+                        config.allowsRotation);
+            gl_get_double(itemBehavior, "elasticity", &readElasticity);
+            updated++;
+        }
+        if (r_is_objc_ptr(widgetBehavior)) {
+            gl_set_double(widgetBehavior, "setElasticity:", config.bounce);
+            gl_set_double(widgetBehavior, "setFriction:",
+                          fmin(1.0, config.friction + 0.25));
+            gl_set_double(widgetBehavior, "setResistance:",
+                          config.resistance + 0.5);
+            gl_set_bool(widgetBehavior, "setAllowsRotation:", false);
+        }
+        if (r_is_objc_ptr(gravity)) {
+            gl_set_double(gravity, "setMagnitude:", config.magnitude);
+            gl_get_double(gravity, "magnitude", &readMagnitude);
+        }
+    }
+    printf("[GRAVITY] diag update-config groups=%d/%llu magnitude=%.2f(read %.2f) bounce=%.2f(read %.2f) friction=%.2f resistance=%.2f angular=%.2f\n",
+           updated, (unsigned long long)count, config.magnitude,
+           readMagnitude, config.bounce, readElasticity, config.friction,
+           config.resistance, config.angularResistance);
+    return updated > 0;
+}
+
+// The list Gravity should be attached to right now: the open
+// folder's list, else the current root page. 27.0.1 declared:
+// SBHIconManager.hasOpenFolder/_currentFolderController/
+// currentRootIconList, SBFolderController.currentIconListView,
+// SBRootFolderController.currentIconListView (via SBFolderController).
+static uint64_t gl_desired_home_list(uint64_t ctrl, uint64_t mgr,
+                                     bool *folderOpenOut)
+{
+    bool folderOpen = gl_get_bool(mgr, "hasOpenFolder") ||
+                      gl_get_bool(ctrl, "hasOpenFolder");
+    if (folderOpenOut) *folderOpenOut = folderOpen;
+    if (folderOpen) {
+        uint64_t folderFC = gl_safe_msg(mgr, "_currentFolderController", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(folderFC))
+            folderFC = gl_safe_msg(ctrl, "_currentFolderController", 0, 0, 0, 0);
+        uint64_t list = gl_safe_msg(folderFC, "currentIconListView", 0, 0, 0, 0);
+        // Folder open but its list unreachable: unknown, not "root
+        // page" -- returning the root list here would re-apply in a
+        // loop against a folder capture that is actually correct.
+        return r_is_objc_ptr(list) ? list : 0;
+    }
+    uint64_t list = gl_safe_msg(mgr, "currentRootIconList", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(list)) {
+        uint64_t rootFC = gl_root_folder_controller(ctrl, mgr);
+        list = gl_safe_msg(rootFC, "currentIconListView", 0, 0, 0, 0);
+    }
+    return list;
+}
+
+// Transition watchdog. No code runs inside SpringBoard between
+// RemoteCall sessions, so transitions (page swipe, folder open/
+// close, rotation/resize, editing/jiggle, drag) cannot be observed
+// at the moment they happen; instead the existing motion feed calls
+// this at a low rate (Settings gates it to ~1/1.5s, inside the tilt
+// budget, never per-frame) and every dangerous transition is
+// answered the same safe way: full restore first, then re-apply
+// against the new layout -- never a half-moved group left behind.
+// Benign drift SpringBoard causes itself (clipsToBounds reset,
+// allowsReordering turned back on, snapshot alpha reset) is repaired
+// in place. Page/folder/bounds mismatches need two consecutive
+// probes so a mid-scroll/mid-rotation sample cannot trigger a
+// re-capture of a transient layout; editing, behavior loss, purged
+// list, item-parent loss and Dock composition act immediately.
+int gravitylite_healthcheck_in_session(GravityLiteConfig config)
+{
+    static double lastReapplyAt = 0;
+    static int mismatchStreak = 0;
+    static int lastLoggedReason = -1;
+
+    uint64_t ctrl = gl_icon_controller_quick();
+    if (!r_is_objc_ptr(ctrl)) {
+        printf("[GRAVITY] diag watchdog: controller missing\n");
+        return GL_HEALTH_UNSAFE;
+    }
+    uint64_t mgr = gl_icon_manager(ctrl);
+    uint64_t state = gl_get_state(ctrl);
+
+    if (!r_is_objc_ptr(state)) {
+        if (!s_pending_reapply) return GL_HEALTH_NO_STATE;
+        if (gl_get_bool(mgr, "isEditing")) {
+            if (lastLoggedReason != 100) {
+                printf("[GRAVITY] diag watchdog: still editing, re-apply pending\n");
+                lastLoggedReason = 100;
+            }
+            return GL_HEALTH_STOPPED_EDITING;
+        }
+        double now = gl_now_seconds();
+        if (now - lastReapplyAt < 2.0) return GL_HEALTH_STOPPED_EDITING;
+        if (++s_pending_attempts > 5) {
+            printf("[GRAVITY] diag watchdog: pending re-apply gave up after 5 attempts\n");
+            s_pending_reapply = false;
+            s_pending_attempts = 0;
+            return GL_HEALTH_UNSAFE;
+        }
+        lastReapplyAt = now;
+        printf("[GRAVITY] diag watchdog: editing ended, re-applying (attempt %d/5)\n",
+               s_pending_attempts);
+        bool ok = gravitylite_apply_in_session(config);
+        lastLoggedReason = -1;
+        if (ok) s_pending_attempts = 0;
+        else s_pending_reapply = true;
+        return ok ? GL_HEALTH_REAPPLIED : GL_HEALTH_UNSAFE;
+    }
+
+    bool folderOpen = false;
+    uint64_t desired = gl_desired_home_list(ctrl, mgr, &folderOpen);
+    uint64_t groups = gl_dict_get(state, "groups");
+    uint64_t count = gl_array_count(groups);
+    if (count == 0 || count > 64) {
+        printf("[GRAVITY] diag watchdog: state with %llu group(s); restoring\n",
+               (unsigned long long)count);
+        gravitylite_stop_in_session();
+        s_pending_reapply = true;
+        return GL_HEALTH_UNSAFE;
+    }
+
+    // Editing/jiggle/drag: restore immediately, re-apply after.
+    bool editing = gl_get_bool(mgr, "isEditing");
+    uint64_t homeList = 0;
+    bool hasDock = false;
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t group = gl_array_object(groups, i);
+        uint64_t listView = gl_dict_get(group, "listView");
+        double dockValue = 0;
+        gl_get_double(gl_dict_get(group, "isDock"), "doubleValue", &dockValue);
+        if (dockValue > 0.5) hasDock = true;
+        else if (!homeList) homeList = listView;
+        if (gl_get_bool(listView, "isEditing")) editing = true;
+    }
+    if (!homeList && count > 0)
+        homeList = gl_dict_get(gl_array_object(groups, 0), "listView");
+    if (editing) {
+        printf("[GRAVITY] diag watchdog transition=editing folderOpen=%d: restoring, re-apply pending\n",
+               folderOpen ? 1 : 0);
+        gravitylite_stop_in_session();
+        s_pending_reapply = true;
+        s_pending_attempts = 0;
+        mismatchStreak = 0;
+        lastLoggedReason = -1;
+        return GL_HEALTH_STOPPED_EDITING;
+    }
+
+    // Mid page-scroll: defer judgment until it settles.
+    uint64_t rootFC = gl_root_folder_controller(ctrl, mgr);
+    if (gl_get_bool(rootFC, "isScrolling") ||
+        gl_get_bool(rootFC, "isScrollTracking")) {
+        if (lastLoggedReason != 101) {
+            printf("[GRAVITY] diag watchdog: page scrolling, deferring\n");
+            lastLoggedReason = 101;
+        }
+        return GL_HEALTH_OK;
+    }
+
+    enum {
+        R_PAGE_OR_FOLDER = 1, R_BOUNDS = 2, R_BEHAVIORS = 4,
+        R_PARENT = 8, R_PURGED = 16, R_DOCK = 32,
+    };
+    int reasons = 0, repairs = 0;
+    if (r_is_objc_ptr(desired) && r_is_objc_ptr(homeList) &&
+        desired != homeList) {
+        reasons |= R_PAGE_OR_FOLDER;
+    }
+    if (hasDock != config.includeDock) reasons |= R_DOCK;
+
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t group = gl_array_object(groups, i);
+        uint64_t listView = gl_dict_get(group, "listView");
+        uint64_t animator = gl_dict_get(group, "animator");
+        uint64_t items = gl_dict_get(group, "items");
+        if (!r_is_objc_ptr(items)) items = gl_dict_get(group, "icons");
+        double modeValue = -1;
+        gl_get_double(gl_dict_get(group, "mode"), "doubleValue", &modeValue);
+        bool isLive = modeValue > 0.5;
+
+        if (!r_is_objc_ptr(listView) || gl_get_bool(listView, "isPurged") ||
+            !r_is_objc_ptr(gl_view_window(listView))) {
+            // A list with no window can also mean an app is in front
+            // and the Home Screen is merely occluded; only a purged
+            // list or a desired-list change proves it is gone.
+            if (gl_get_bool(listView, "isPurged")) reasons |= R_PURGED;
+        }
+        GL_CGRect storedBounds = {0}, nowBounds = {0};
+        if (gl_rect_from_value(gl_dict_get(group, "listBounds"), &storedBounds) &&
+            gl_rect_valid(storedBounds) &&
+            gl_get_rect(listView, "bounds", &nowBounds) &&
+            gl_rect_valid(nowBounds) &&
+            (fabs(nowBounds.w - storedBounds.w) > 1.0 ||
+             fabs(nowBounds.h - storedBounds.h) > 1.0)) {
+            reasons |= R_BOUNDS;
+        }
+        uint64_t expectedBehaviors =
+            r_is_objc_ptr(gl_dict_get(group, "widgetBehavior")) ? 4 : 3;
+        uint64_t behaviorCount =
+            gl_array_count(gl_safe_msg(animator, "behaviors", 0, 0, 0, 0));
+        if (!r_is_objc_ptr(animator) || behaviorCount < expectedBehaviors) {
+            reasons |= R_BEHAVIORS;
+        }
+        if (isLive) {
+            if (gl_get_bool(listView, "allowsReordering")) {
+                gl_set_bool(listView, "setAllowsReordering:", false);
+                repairs++;
+            }
+            // Sample parents (first 8 items): a transition that
+            // moved items out of the list breaks restore-by-layout.
+            uint64_t n = gl_array_count(items);
+            if (n > 8) n = 8;
+            for (uint64_t j = 0; j < n; j++) {
+                uint64_t item = gl_array_object(items, j);
+                if (r_is_objc_ptr(item) &&
+                    gl_safe_msg(item, "superview", 0, 0, 0, 0) != listView) {
+                    reasons |= R_PARENT;
+                    break;
+                }
+            }
+            uint64_t clipViews = gl_dict_get(group, "clipViews");
+            uint64_t cn = gl_array_count(clipViews);
+            if (cn > 8) cn = 8;
+            for (uint64_t j = 0; j < cn; j++) {
+                uint64_t v = gl_array_object(clipViews, j);
+                if (r_is_objc_ptr(v) && gl_get_bool(v, "clipsToBounds")) {
+                    gl_set_bool(v, "setClipsToBounds:", false);
+                    repairs++;
+                }
+            }
+        } else {
+            double alpha = 1.0;
+            if (r_is_objc_ptr(gl_dict_get(group, "originalAlpha")) &&
+                gl_get_double(listView, "alpha", &alpha) && alpha > 0.01) {
+                gl_set_double(listView, "setAlpha:", 0.0);
+                repairs++;
+            }
+        }
+    }
+    if (repairs > 0) {
+        printf("[GRAVITY] diag watchdog repairs=%d (clips/reordering/alpha re-asserted)\n",
+               repairs);
+    }
+    if (reasons == 0) {
+        mismatchStreak = 0;
+        lastLoggedReason = -1;
+        return GL_HEALTH_OK;
+    }
+
+    bool immediate = (reasons & (R_BEHAVIORS | R_PARENT | R_PURGED | R_DOCK)) != 0;
+    mismatchStreak++;
+    if (!immediate && mismatchStreak < 2) {
+        printf("[GRAVITY] diag watchdog mismatch reasons=0x%x folderOpen=%d streak=%d (debounce)\n",
+               reasons, folderOpen ? 1 : 0, mismatchStreak);
+        return GL_HEALTH_OK;
+    }
+    double now = gl_now_seconds();
+    if (now - lastReapplyAt < 4.0) {
+        printf("[GRAVITY] diag watchdog mismatch reasons=0x%x throttled (last re-apply %.1fs ago)\n",
+               reasons, now - lastReapplyAt);
+        return GL_HEALTH_OK;
+    }
+    lastReapplyAt = now;
+    mismatchStreak = 0;
+    printf("[GRAVITY] diag watchdog transition reasons=0x%x folderOpen=%d desired=0x%llx captured=0x%llx: restore + re-apply\n",
+           reasons, folderOpen ? 1 : 0, (unsigned long long)desired,
+           (unsigned long long)homeList);
+    // gravitylite_apply_in_session stops/restores first, so the
+    // transition never leaves a half-applied group behind.
+    bool ok = gravitylite_apply_in_session(config);
+    if (!ok) s_pending_reapply = true;
+    lastLoggedReason = -1;
+    return ok ? GL_HEALTH_REAPPLIED : GL_HEALTH_UNSAFE;
+}
+
 void gravitylite_forget_remote_state(void)
 {
+    printf("[GRAVITY] diag forget remote state (lock/session drop); physics state stays in SpringBoard for reacquire\n");
     __atomic_store_n(&s_gravity_ptr_count, 0, __ATOMIC_SEQ_CST);
     memset(s_gravity_ptrs, 0, sizeof(s_gravity_ptrs));
 }

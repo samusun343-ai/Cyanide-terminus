@@ -698,6 +698,9 @@ NSString * const kSettingsGravityLiteBouncePct = @"GravityLiteBouncePct";
 NSString * const kSettingsGravityLiteFrictionPct = @"GravityLiteFrictionPct";
 NSString * const kSettingsGravityLiteResistancePct = @"GravityLiteResistancePct";
 NSString * const kSettingsGravityLiteAngularResistancePct = @"GravityLiteAngularResistancePct";
+NSString * const kSettingsGravityLiteWidgetsEnabled = @"GravityLiteWidgetsEnabled";
+NSString * const kSettingsGravityLiteShakeEnabled = @"GravityLiteShakeEnabled";
+NSString * const kSettingsGravityLiteShakeSensitivityPct = @"GravityLiteShakeSensitivityPct";
 
 NSString * const kSettingsStageStripEnabled = @"StageStripEnabled";
 
@@ -846,6 +849,15 @@ static volatile int g_gravitylite_start_worker_running = 0;
 static volatile int g_gravity_motion_stop_requested = 1;
 static volatile uint64_t g_gravity_motion_generation = 0;
 static CMMotionManager *g_gravity_motion_manager = nil;
+// Live motion parameters, read by the feed handlers on every sample
+// so slider/shake changes take effect without restarting the feed
+// or re-applying physics. Written by settings_start_gravity_motion
+// and the live-settings handler; read on the motion queue.
+static volatile double g_gravity_motion_magnitude = 2.2;
+static volatile double g_gravity_motion_explosion_force = 7.0;
+static volatile int g_gravity_shake_enabled = 1;
+static volatile double g_gravity_shake_threshold = 1.4; // g, userAcceleration
+static volatile int g_gravity_probe_force = 0;
 static volatile int g_themer_live_running = 0;
 // Set when a start request lands while the loop is still stopping (a screen
 // wake right after a lock, before the previous loop has exited). The exiting
@@ -893,9 +905,110 @@ static BOOL settings_gravity_motion_should_send(double angle, double magnitude)
     return YES;
 }
 
-static void settings_start_gravity_motion(double magnitude, double explosionForce)
+// Shake detection on the existing motion feed (no second sensor
+// loop, no extra RemoteCall rate): deviceMotion.userAcceleration is
+// already gravity-isolated, so a shake is a peak over the threshold
+// followed by a fall below the re-arm level. One directed pulse per
+// shake, 0.8s cooldown, force scaled by the peak; the pulse replaces
+// any previous push behavior per group. This stays far inside the
+// tilt-feed budget (~12 sends/s) and never touches the circuit
+// breaker, which only gates apply attempts.
+static void settings_gravity_shake_sample(double ax, double ay, double az,
+                                          uint64_t generation,
+                                          CMMotionManager *mm)
 {
-    (void)explosionForce;
+    static BOOL armed = YES;
+    static double lastPulseAt = 0;
+    if (!g_gravity_shake_enabled) return;
+    double peak = hypot(hypot(ax, ay), az);
+    double threshold = g_gravity_shake_threshold;
+    if (peak < threshold * 0.45) { armed = YES; return; }
+    if (!armed || peak < threshold) return;
+    double now = NSDate.date.timeIntervalSince1970;
+    if (now - lastPulseAt < 0.8) return;
+    armed = NO;
+    lastPulseAt = now;
+    double force = 3.0 + (peak / threshold - 1.0) * 4.0;
+    if (force < 3.0) force = 3.0;
+    if (force > 10.0) force = 10.0;
+    // Icons fly opposite the device acceleration (inertia), in
+    // UIGravityBehavior angle convention (pi/2 = screen bottom).
+    double angle = atan2(ay, -ax);
+    printf("[GRAVITY] diag shake detected peak=%.2fg threshold=%.2fg force=%.2f angle=%.2f\n",
+           peak, threshold, force, angle);
+    @synchronized (settings_rc_lock()) {
+        if (!settings_gravity_motion_can_remote_call(generation, mm)) return;
+        BOOL ok = gravitylite_pulse_in_session(force, angle);
+        printf("[GRAVITY] diag shake pulse result=%d\n", ok);
+    }
+}
+
+// Transition watchdog probe, piggybacked on the motion feed at a
+// low rate (1.5s; 0.7s while an editing re-apply is pending; 5s
+// after repeated unsafe results). It is the only extra RemoteCall
+// load beyond the budgeted tilt feed, and it is what makes page
+// swipe / folder / rotation / editing safe without injected code.
+static GravityLiteConfig settings_gravitylite_config_from_defaults(NSUserDefaults *d);
+static void settings_gravity_health_probe_if_due(uint64_t generation,
+                                                 CMMotionManager *mm)
+{
+    static double lastProbeAt = 0;
+    static int unsafeStreak = 0;
+    static int lastStatus = -1;
+    double now = NSDate.date.timeIntervalSince1970;
+    double interval = (lastStatus == GL_HEALTH_STOPPED_EDITING) ? 0.7
+                    : (unsafeStreak >= 2) ? 5.0 : 1.5;
+    if (!g_gravity_probe_force && now - lastProbeAt < interval) return;
+    g_gravity_probe_force = 0;
+    lastProbeAt = now;
+    GravityLiteConfig config =
+        settings_gravitylite_config_from_defaults(NSUserDefaults.standardUserDefaults);
+    int status;
+    @synchronized (settings_rc_lock()) {
+        if (!settings_gravity_motion_can_remote_call(generation, mm)) return;
+        status = gravitylite_healthcheck_in_session(config);
+    }
+    if (status != lastStatus) {
+        printf("[GRAVITY] diag watchdog status=%d (0=ok 1=reapplied 2=editing-pending 3=unsafe 4=no-state)\n",
+               status);
+        lastStatus = status;
+    }
+    if (status == GL_HEALTH_UNSAFE) {
+        unsafeStreak++;
+        if (unsafeStreak >= 3) {
+            printf("[GRAVITY] diag watchdog unsafe x3: stopping motion feed, Gravity marked not applied (re-Activate to retry)\n");
+            unsafeStreak = 0;
+            lastStatus = -1;
+            settings_mark_tweak_applied(kSettingsGravityLiteEnabled, NO);
+            // Stop outside the handler's own queue turn is not
+            // required: stopping updates from the handler is safe.
+            __sync_lock_test_and_set(&g_gravity_motion_stop_requested, 1);
+            __sync_add_and_fetch(&g_gravity_motion_generation, 1);
+            [mm stopDeviceMotionUpdates];
+            [mm stopAccelerometerUpdates];
+            if (g_gravity_motion_manager == mm) g_gravity_motion_manager = nil;
+        }
+    } else if (status == GL_HEALTH_OK || status == GL_HEALTH_REAPPLIED) {
+        unsafeStreak = 0;
+    }
+}
+
+static void settings_gravity_motion_apply_params(GravityLiteConfig config)
+{
+    g_gravity_motion_magnitude = config.magnitude;
+    g_gravity_motion_explosion_force = config.explosionForce;
+    g_gravity_shake_enabled = config.shakeEnabled ? 1 : 0;
+    double sensitivity = config.shakeSensitivity > 0.0
+        ? config.shakeSensitivity : 1.0;
+    double threshold = 1.4 / sensitivity;
+    if (threshold < 0.45) threshold = 0.45;
+    if (threshold > 3.5) threshold = 3.5;
+    g_gravity_shake_threshold = threshold;
+}
+
+static void settings_start_gravity_motion(GravityLiteConfig config)
+{
+    settings_gravity_motion_apply_params(config);
     if (g_gravity_motion_manager) {
         [g_gravity_motion_manager stopDeviceMotionUpdates];
         [g_gravity_motion_manager stopAccelerometerUpdates];
@@ -905,6 +1018,7 @@ static void settings_start_gravity_motion(double magnitude, double explosionForc
     g_gravity_motion_manager = mm;
     uint64_t generation = __sync_add_and_fetch(&g_gravity_motion_generation, 1);
     __sync_lock_test_and_set(&g_gravity_motion_stop_requested, 0);
+    g_gravity_probe_force = 1;
     NSOperationQueue *q = [[NSOperationQueue alloc] init];
     q.maxConcurrentOperationCount = 1;
 
@@ -912,13 +1026,19 @@ static void settings_start_gravity_motion(double magnitude, double explosionForc
         mm.deviceMotionUpdateInterval = 0.08;
         [mm startDeviceMotionUpdatesToQueue:q withHandler:^(CMDeviceMotion *motion, NSError *err) {
             if (!motion || err || !settings_gravity_motion_can_remote_call(generation, mm)) return;
+            settings_gravity_shake_sample(motion.userAcceleration.x,
+                                          motion.userAcceleration.y,
+                                          motion.userAcceleration.z,
+                                          generation, mm);
+            settings_gravity_health_probe_if_due(generation, mm);
+            if (!settings_gravity_motion_can_remote_call(generation, mm)) return;
+            double magnitude = g_gravity_motion_magnitude;
             // gravity.x/y are already isolated from user movement.
             double tilt = hypot(motion.gravity.x, motion.gravity.y);
             double angle = (tilt < 0.14) ? M_PI_2 : atan2(-motion.gravity.y, motion.gravity.x);
             double effectiveMagnitude = magnitude * ((tilt < 0.14)
                                                      ? 0.65
                                                      : (0.90 + fmin(tilt, 1.0) * 0.60));
-
             if (!settings_gravity_motion_should_send(angle, effectiveMagnitude)) return;
             @synchronized (settings_rc_lock()) {
                 if (!settings_gravity_motion_can_remote_call(generation, mm)) return;
@@ -929,6 +1049,22 @@ static void settings_start_gravity_motion(double magnitude, double explosionForc
         mm.accelerometerUpdateInterval = 0.08;
         [mm startAccelerometerUpdatesToQueue:q withHandler:^(CMAccelerometerData *data, NSError *err) {
             if (!data || err || !settings_gravity_motion_can_remote_call(generation, mm)) return;
+            // No gravity isolation here: shake is judged from the
+            // sample-to-sample jerk, threshold scaled down.
+            static double px = 0, py = 0, pz = 0;
+            static BOOL havePrev = NO;
+            if (havePrev) {
+                settings_gravity_shake_sample(
+                    (data.acceleration.x - px) * 2.0,
+                    (data.acceleration.y - py) * 2.0,
+                    (data.acceleration.z - pz) * 2.0,
+                    generation, mm);
+            }
+            px = data.acceleration.x; py = data.acceleration.y;
+            pz = data.acceleration.z; havePrev = YES;
+            settings_gravity_health_probe_if_due(generation, mm);
+            if (!settings_gravity_motion_can_remote_call(generation, mm)) return;
+            double magnitude = g_gravity_motion_magnitude;
             double tilt = hypot(data.acceleration.x, data.acceleration.y);
             double angle = (tilt < 0.14) ? M_PI_2 : atan2(-data.acceleration.y, data.acceleration.x);
             double effectiveMagnitude = magnitude * ((tilt < 0.14)
@@ -941,8 +1077,9 @@ static void settings_start_gravity_motion(double magnitude, double explosionForc
             }
         }];
     }
-    printf("[GRAVITY] Accelerometer active — tilt-only icon physics (magnitude=%.1fx)\n",
-           magnitude);
+    printf("[GRAVITY] Accelerometer active — tilt+shake icon physics (magnitude=%.1fx source=%s shake=%d threshold=%.2fg watchdog=1.5s)\n",
+           config.magnitude, mm.deviceMotionAvailable ? "deviceMotion" : "accelerometer",
+           g_gravity_shake_enabled, g_gravity_shake_threshold);
 }
 
 static void settings_stop_gravity_motion(void)
@@ -1266,8 +1403,8 @@ static void settings_each_springboard_cleanup_entry(void (^block)(const Settings
         // BOTH NO: an observer that lives in SpringBoard on its own.
         { kSettingsSwitcherAutoCloseEnabled, "Auto-Close Switcher Cards", NULL, settings_stop_autoclose_registered, autoclose_forget_remote_state, NULL, NO, NO },
         { kSettingsGravityLiteEnabled, "Gravity Lite", settings_request_gravitylite_stop, settings_stop_gravitylite_registered, gravitylite_forget_remote_state, NULL, YES, YES },
-        { kSettingsThemerEnabled, "Themer", settings_request_themer_stop, settings_stop_themer_registered, themer_forget_remote_state, settings_themer_running, YES, YES },
-        { kSettingsSnowBoardLiteEnabled, "SnowBoard Lite", NULL, settings_stop_themer_registered, themer_forget_remote_state, NULL, YES, YES },
+        { kSettingsThemerEnabled, "Themer", settings_request_themer_stop, settings_stop_themer_registered, themer_forget_remote_state, settings_themer_running, NO, NO },
+        { kSettingsSnowBoardLiteEnabled, "SnowBoard Lite", NULL, settings_stop_themer_registered, themer_forget_remote_state, NULL, NO, NO },
         // BOTH NO: player/layers/observers live in SpringBoard (dim/undim
         // pause/resume), so LiveWP must not pin the session on iOS 27.
         { kSettingsLiveWPEnabled, "LiveWP", settings_request_livewp_stop, settings_stop_livewp_registered, livewp_forget_remote_state, settings_livewp_running, NO, NO },
@@ -5513,15 +5650,21 @@ static GravityLiteConfig settings_gravitylite_config_from_defaults(NSUserDefault
     if (resistancePct < 0) resistancePct = 0;
     if (angularResistancePct < 0) angularResistancePct = 0;
 
+    NSInteger shakeSensitivityPct =
+        [d integerForKey:kSettingsGravityLiteShakeSensitivityPct];
+    if (shakeSensitivityPct <= 0) shakeSensitivityPct = 100;
     GravityLiteConfig config = {
         .includeDock = [d boolForKey:kSettingsGravityLiteDockEnabled],
         .allowsRotation = true,
+        .includeWidgets = [d boolForKey:kSettingsGravityLiteWidgetsEnabled],
+        .shakeEnabled = [d boolForKey:kSettingsGravityLiteShakeEnabled],
         .magnitude = (double)magnitudePct / 45.0,
         .bounce = (double)bouncePct / 100.0,
         .friction = (double)frictionPct / 100.0,
         .resistance = (double)resistancePct / 100.0,
         .angularResistance = (double)angularResistancePct / 100.0,
         .explosionForce = 7.0,
+        .shakeSensitivity = (double)shakeSensitivityPct / 100.0,
     };
     return config;
 }
@@ -5570,7 +5713,9 @@ static void settings_restart_gravity_motion_if_active(const char *reason)
     if (g_gravity_motion_stop_requested == 0 && g_gravity_motion_manager) return;
 
     GravityLiteConfig config = settings_gravitylite_config_from_defaults(d);
-    settings_start_gravity_motion(config.magnitude, config.explosionForce);
+    settings_start_gravity_motion(config);
+    g_gravity_probe_force = 1;
+    printf("[GRAVITY] diag post-lock/awake: tilt+shake feed restarted, watchdog probe forced (state reacquire on first probe)\n");
     printf("[GRAVITY] accelerometer loop restarted%s%s\n",
            reason ? ": " : "", reason ?: "");
 }
@@ -5675,9 +5820,15 @@ static void settings_apply_armed_gravitylite_once_async(const char *reason)
             } while (settings_now_us() < applyDeadline);
 
             if (ok) {
-                settings_start_gravity_motion(appliedConfig.magnitude,
-                                              appliedConfig.explosionForce);
+                settings_start_gravity_motion(appliedConfig);
                 log_user("[OK] Gravity Lite active.\n");
+            } else if ([d boolForKey:kSettingsGravityLiteEnabled]) {
+                // e.g. apply refused while editing: keep the feed
+                // (and watchdog) alive so it re-applies when the
+                // transition ends instead of dying silently.
+                settings_mark_tweak_applied(kSettingsGravityLiteEnabled, YES);
+                settings_start_gravity_motion(appliedConfig);
+                log_user("[WARN] Gravity Lite apply deferred; watchdog will retry.\n");
             } else {
                 log_user("[WARN] Gravity Lite did not start cleanly.\n");
             }
@@ -7149,6 +7300,9 @@ static void settings_start_axonlite_live_loop(void)
 
 static void settings_start_themer_live_loop(void)
 {
+    // iOS 27: Themer is SpringBoard-autonomous; the app-side live loop
+    // must not pin the session. Older iOS keeps the loop.
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27) return;
     if (ios27_unavailable_key(kSettingsThemerEnabled)) return;
     if (!settings_device_supported()) return;
     if (settings_cleanup_in_progress()) return;
@@ -7326,6 +7480,7 @@ static void settings_start_themer_live_loop(void)
 static void settings_schedule_themer_repair_burst_internal(const char *reason, BOOL force)
 {
     (void)force;
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27) return;
     if (!settings_device_supported()) return;
     if (settings_cleanup_in_progress()) return;
 
@@ -9384,7 +9539,25 @@ static BOOL settings_key_is_gravitylite(NSString *key)
            [key isEqualToString:kSettingsGravityLiteBouncePct] ||
            [key isEqualToString:kSettingsGravityLiteFrictionPct] ||
            [key isEqualToString:kSettingsGravityLiteResistancePct] ||
+           [key isEqualToString:kSettingsGravityLiteAngularResistancePct] ||
+           [key isEqualToString:kSettingsGravityLiteWidgetsEnabled] ||
+           [key isEqualToString:kSettingsGravityLiteShakeEnabled] ||
+           [key isEqualToString:kSettingsGravityLiteShakeSensitivityPct];
+}
+
+static BOOL settings_key_is_gravitylite_slider(NSString *key)
+{
+    return [key isEqualToString:kSettingsGravityLiteMagnitudePct] ||
+           [key isEqualToString:kSettingsGravityLiteBouncePct] ||
+           [key isEqualToString:kSettingsGravityLiteFrictionPct] ||
+           [key isEqualToString:kSettingsGravityLiteResistancePct] ||
            [key isEqualToString:kSettingsGravityLiteAngularResistancePct];
+}
+
+static BOOL settings_key_is_gravitylite_shake(NSString *key)
+{
+    return [key isEqualToString:kSettingsGravityLiteShakeEnabled] ||
+           [key isEqualToString:kSettingsGravityLiteShakeSensitivityPct];
 }
 
 static BOOL settings_key_is_location_sim(NSString *key)
@@ -10251,29 +10424,56 @@ static void settings_schedule_live_apply_for_key(NSString *key)
     }
 
     if (settings_key_is_gravitylite(key)) {
+        // Shake on/off + sensitivity are local to the motion feed:
+        // instant, no RemoteCall, no re-apply.
+        if (settings_key_is_gravitylite_shake(key)) {
+            GravityLiteConfig config = settings_gravitylite_config_from_defaults(d);
+            settings_gravity_motion_apply_params(config);
+            printf("[SETTINGS] live Gravity Lite shake update shake=%d sensitivity=%.2f threshold=%.2fg (instant, no re-apply)\n",
+                   g_gravity_shake_enabled, config.shakeSensitivity,
+                   g_gravity_shake_threshold);
+            settings_notify_package_queue_changed_async();
+            return;
+        }
         if ([d boolForKey:kSettingsGravityLiteEnabled] && g_springboard_rc_ready) {
+            BOOL sliderOnly = settings_key_is_gravitylite_slider(key);
             dispatch_async(dispatch_get_global_queue(0, 0), ^{
                 bool ok = false;
                 bool appliedNow = false;
                 GravityLiteConfig config = {0};
                 @synchronized (settings_rc_lock()) {
                     if (settings_cleanup_in_progress() || !g_springboard_rc_ready) return;
+                    config = settings_gravitylite_config_from_defaults(d);
+                    // Sliders update the running behaviors in place
+                    // (foreground or background): icons keep falling,
+                    // no stop/re-capture, no re-Activate. Only a
+                    // composition change (Dock/Widgets toggle, or no
+                    // live state) falls through to the full path.
+                    if (sliderOnly &&
+                        settings_tweak_is_applied(kSettingsGravityLiteEnabled) &&
+                        gravitylite_update_config_in_session(config)) {
+                        settings_gravity_motion_apply_params(config);
+                        printf("[SETTINGS] live Gravity Lite slider update in place (no re-apply)\n");
+                        settings_notify_package_queue_changed_async();
+                        return;
+                    }
                     // Foreground: arm for background start (the async
                     // worker starts the tilt feed). Background: apply
-                    // now and start the tilt feed below. There used to
-                    // be a second, unreachable copy of this handler that
-                    // was the only one starting/stopping the feed.
+                    // now and start the tilt feed below.
                     appliedNow = !settings_app_state_is_foreground();
                     ok = appliedNow
                         ? settings_apply_gravitylite_from_defaults_locked(d)
                         : settings_arm_gravitylite_for_background_start_locked(d, "live settings");
-                    config = settings_gravitylite_config_from_defaults(d);
                     settings_mark_tweak_applied(kSettingsGravityLiteEnabled,
                                                 ok && [d boolForKey:kSettingsGravityLiteEnabled]);
-                    printf("[SETTINGS] live Gravity Lite apply result=%d\n", ok);
+                    printf("[SETTINGS] live Gravity Lite apply result=%d sliderOnly=%d\n",
+                           ok, sliderOnly);
                 }
-                if (ok && appliedNow) {
-                    settings_start_gravity_motion(config.magnitude, config.explosionForce);
+                if (appliedNow) {
+                    // Start the feed even on a deferred apply
+                    // (editing refusal): the watchdog re-applies.
+                    if (!ok) settings_mark_tweak_applied(kSettingsGravityLiteEnabled, YES);
+                    settings_start_gravity_motion(config);
                 }
                 settings_notify_package_queue_changed_async();
             });
@@ -10648,6 +10848,9 @@ void settings_register_defaults(void)
         kSettingsGravityLiteFrictionPct: @50,
         kSettingsGravityLiteResistancePct: @50,
         kSettingsGravityLiteAngularResistancePct: @0,
+        kSettingsGravityLiteWidgetsEnabled: @YES,
+        kSettingsGravityLiteShakeEnabled: @YES,
+        kSettingsGravityLiteShakeSensitivityPct: @100,
 
         kSettingsStageStripEnabled: @NO,
 
@@ -11705,8 +11908,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                                                     ok && [d boolForKey:kSettingsGravityLiteEnabled]);
                         if (ok) {
                             log_user("[GRAVITY] Starting tilt sensor feed...\n");
-                            settings_start_gravity_motion(glConfig.magnitude,
-                                                          glConfig.explosionForce);
+                            settings_start_gravity_motion(glConfig);
                         }
                         if (ok) {
                             log_user("[OK] Gravity Lite active.\n");
@@ -17624,6 +17826,20 @@ static NSUInteger settings_tab_index_for_title(UITabBarController *tab, NSString
         @{ @"kind": @"toggle",
            @"key": kSettingsGravityLiteDockEnabled,
            @"title": @"Include Dock" },
+        @{ @"kind": @"toggle",
+           @"key": kSettingsGravityLiteWidgetsEnabled,
+           @"title": @"Include Widgets" },
+        @{ @"kind": @"toggle",
+           @"key": kSettingsGravityLiteShakeEnabled,
+           @"title": @"Shake to bounce" },
+        @{ @"kind": @"slider",
+           @"key": kSettingsGravityLiteShakeSensitivityPct,
+           @"title": @"Shake sensitivity",
+           @"min": @25,
+           @"max": @200,
+           @"step": @5,
+           @"unit": @"%",
+           @"default": @100 },
         [self tweakWebAppRow:@"gravitylite"],
         @{ @"kind": @"slider",
            @"key": kSettingsGravityLiteMagnitudePct,
@@ -18286,6 +18502,8 @@ static const NSInteger kPasscodePreviewRow = 1;
         [out addObject:@{@"title": @"Friction",     @"value": [NSString stringWithFormat:@"%ld%%", (long)[d integerForKey:kSettingsGravityLiteFrictionPct]]}];
         [out addObject:@{@"title": @"Resistance",   @"value": [NSString stringWithFormat:@"%ld%%", (long)[d integerForKey:kSettingsGravityLiteResistancePct]]}];
         [out addObject:@{@"title": @"Spin resist.", @"value": [NSString stringWithFormat:@"%ld%%", (long)[d integerForKey:kSettingsGravityLiteAngularResistancePct]]}];
+        [out addObject:@{@"title": @"Widgets",      @"value": [d boolForKey:kSettingsGravityLiteWidgetsEnabled] ? @"Included" : @"Excluded"}];
+        [out addObject:@{@"title": @"Shake",        @"value": [d boolForKey:kSettingsGravityLiteShakeEnabled] ? [NSString stringWithFormat:@"On (%ld%%)", (long)[d integerForKey:kSettingsGravityLiteShakeSensitivityPct]] : @"Off"}];
     }
     return out;
 }
@@ -22506,7 +22724,7 @@ void cyanide_present_contact(UIViewController *host)
             // Gravity keeps it open for its tilt feed.
             settings_mark_tweak_applied(kSettingsGravityLiteEnabled, ok);
             if (ok) {
-                settings_start_gravity_motion(config.magnitude, config.explosionForce);
+                settings_start_gravity_motion(config);
                 log_user("[OK] Gravity Lite active.\n");
             }
             return ok;
