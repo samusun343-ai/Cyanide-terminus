@@ -347,9 +347,41 @@ static bool stagestrip_ensure_open_method(void)
     return true;
 }
 
+// iOS 27 (24A446): _SBSLaunchApplicationWithIdentifier is still exported by
+// SpringBoardServices (verified in the extracted dylib), so the C entry
+// point remains primary. If it ever fails to resolve, fall back to
+// SpringBoard's own -launchApplicationWithIdentifier:suspended: (declared
+// in the 27.0.1 SpringBoard header). Semantic difference: the fallback goes
+// through SpringBoard's app-launch path instead of the SBS C function; the
+// suspended flag keeps its meaning, but launch options/origin handling is
+// SpringBoard's default. The gesture IMP trick above cannot use this
+// fallback (it needs a bare C function pointer), so tap-to-open still
+// depends on the SBS symbol resolving.
+static bool stagestrip_launch_via_springboard(const char *bid, bool suspended)
+{
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = r_is_objc_ptr(appCls)
+        ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(app) ||
+        !r_responds(app, "launchApplicationWithIdentifier:suspended:")) {
+        printf("[STAGE] launch: no SpringBoard launch fallback bid=%s\n", bid);
+        return false;
+    }
+    uint64_t bidStr = r_nsstr_retained(bid);
+    if (!r_is_objc_ptr(bidStr)) return false;
+    uint64_t ok = r_msg2_main(app, "launchApplicationWithIdentifier:suspended:",
+                              bidStr, suspended ? 1 : 0, 0, 0);
+    r_msg2_main(bidStr, "release", 0, 0, 0, 0);
+    printf("[STAGE] launch: via SpringBoard bid=%s suspended=%d result=%llu\n",
+           bid, suspended ? 1 : 0, ok & 0xff);
+    return (ok & 0xff) != 0;
+}
+
 static bool stagestrip_launch_suspended(const char *bid)
 {
     if (!bid || !*bid) return false;
+    if (!stagestrip_resolve_launch_addr())
+        return stagestrip_launch_via_springboard(bid, true);
 
     uint64_t bidStr = r_nsstr_retained(bid);
     if (!r_is_objc_ptr(bidStr)) return false;
@@ -367,6 +399,8 @@ static bool stagestrip_launch_suspended(const char *bid)
 static bool stagestrip_launch_foreground(const char *bid)
 {
     if (!bid || !*bid) return false;
+    if (!stagestrip_resolve_launch_addr())
+        return stagestrip_launch_via_springboard(bid, false);
 
     uint64_t bidStr = r_nsstr_retained(bid);
     if (!r_is_objc_ptr(bidStr)) return false;
@@ -593,6 +627,14 @@ static uint64_t stagestrip_fetch_icon_image(const char *bid)
         }
         uint64_t model = gStripIconCacheModel;
         if (r_is_objc_ptr(model)) {
+            // iOS 27 (24A446): SBHIconModel declares
+            // applicationIconForBundleIdentifier:; the legacy
+            // expectedIconForDisplayIdentifier: is absent from the
+            // SpringBoard/SpringBoardHome binaries and stays only as an
+            // old-version fallback. Semantic difference: "expected" also
+            // vended a placeholder icon for apps not yet in the model,
+            // while applicationIconForBundleIdentifier: may return nil
+            // for those (caller then uses the letter placeholder).
             uint64_t icon = 0;
             if (r_responds(model, "applicationIconForBundleIdentifier:")) {
                 icon = r_msg2_main(model, "applicationIconForBundleIdentifier:", bidStr, 0, 0, 0);
@@ -603,6 +645,22 @@ static uint64_t stagestrip_fetch_icon_image(const char *bid)
             if (r_is_objc_ptr(icon)) {
                 if (r_responds(icon, "iconImage")) {
                     img = r_msg2_main(icon, "iconImage", 0, 0, 0, 0);
+                }
+                // iOS 27 successor for getIconImage:/generateIconImage:
+                // (both absent from the 27.0.1 binaries): SBIcon declares
+                // -iconImageWithInfo:(SBIconImageInfo). The struct is
+                // {CGSize size; double scale; double continuousCornerRadius}
+                // per the SpringBoardHome header shape and the
+                // iconImageInfo{Width,Height,Scale,ContinuousCornerRadius}
+                // field names in the binary; field semantics are inferred,
+                // not yet vphone-verified. Size/scale match Path 1
+                // (format 2 = 60pt home-screen icon at scale 2).
+                if (!r_is_objc_ptr(img) && r_responds(icon, "iconImageWithInfo:")) {
+                    struct { double w; double h; double scale; double cornerRadius; }
+                        info = { 60.0, 60.0, 2.0, 13.5 };
+                    img = r_msg2_main_raw(icon, "iconImageWithInfo:",
+                                          &info, sizeof(info),
+                                          NULL, 0, NULL, 0, NULL, 0);
                 }
                 if (!r_is_objc_ptr(img) && r_responds(icon, "getIconImage:")) {
                     img = r_msg2_main(icon, "getIconImage:", 2, 0, 0, 0);
@@ -885,8 +943,21 @@ static uint64_t stagestrip_make_live_preview(uint64_t scene, double w, double h)
         if (r_is_objc_ptr(host)) printf("[STAGE] live: host via initWithScene:\n");
     }
     if (!r_is_objc_ptr(host) && r_responds(alloc, "initWithSceneLayer:")) {
+        // iOS 27 (24A446): clientLayer is absent from the extracted
+        // FrontBoard/UIKitCore/SpringBoard binaries; reach the scene's
+        // layer via layerManager.layers.firstObject (same route the
+        // scene-host path below already uses), keeping clientLayer and
+        // layer as old-version fallbacks.
         uint64_t layer = 0;
-        if (r_responds(scene, "clientLayer"))
+        if (r_responds(scene, "layerManager")) {
+            uint64_t layerManager = r_msg2_main(scene, "layerManager", 0, 0, 0, 0);
+            uint64_t layers = r_is_objc_ptr(layerManager) && r_responds(layerManager, "layers")
+                ? r_msg2_main(layerManager, "layers", 0, 0, 0, 0)
+                : 0;
+            if (r_is_objc_ptr(layers) && r_responds(layers, "firstObject"))
+                layer = r_msg2_main(layers, "firstObject", 0, 0, 0, 0);
+        }
+        if (!r_is_objc_ptr(layer) && r_responds(scene, "clientLayer"))
             layer = r_msg2_main(scene, "clientLayer", 0, 0, 0, 0);
         if (!r_is_objc_ptr(layer) && r_responds(scene, "layer"))
             layer = r_msg2_main(scene, "layer", 0, 0, 0, 0);
@@ -1089,34 +1160,75 @@ static bool stagestrip_assert_live_rendering_for_scene(uint64_t scene, const cha
     }
 
     if (!r_is_objc_ptr(bls) && r_is_objc_ptr(manager)) {
+        // iOS 27 (24A446), verified in the extracted SpringBoardFoundation
+        // dylib: SBFAlwaysOnLiveRenderingAssertionProvider really has
+        // assertionProvider / _assertionManagerForScene: /
+        // acquireLiveRenderingAssertionForFBSScene:reason:, the manager is
+        // built via initWithBacklight:assertionProvider:attributesProvider:
+        // (so _assertionProvider/_attributesProvider ivars exist on it),
+        // SBFAlwaysOnLiveRenderingBLSAssertionProvider still implements
+        // -acquireWithExplanation:attributes:, and the attributes providers
+        // implement assertionAttributes. BacklightServices' BLSAssertion
+        // itself only exposes the class method
+        // +acquireWithExplanation:observer:attributes: and
+        // -restartTimeoutTimer. So: keep the 2-arg acquire on the SBF
+        // provider first, then the 3-arg observer form (observer=nil:
+        // semantic difference is no acquire/fail/cancel callbacks; the
+        // assertion object is still returned synchronously — unverified
+        // on device), then BLSAssertion's class method as last resort.
         uint64_t attributesProvider = r_ivar_value(manager, "_attributesProvider");
+        if (!r_is_objc_ptr(attributesProvider))
+            attributesProvider = r_ivar_value(provider, "_attributesProvider");
         uint64_t assertionProvider = r_responds(provider, "assertionProvider")
             ? r_msg2_main(provider, "assertionProvider", 0, 0, 0, 0)
             : r_ivar_value(provider, "_assertionProvider");
+        if (!r_is_objc_ptr(assertionProvider))
+            assertionProvider = r_ivar_value(manager, "_assertionProvider");
         uint64_t attrs = r_is_objc_ptr(attributesProvider) &&
                          r_responds(attributesProvider, "assertionAttributes")
             ? r_msg2_main(attributesProvider, "assertionAttributes", 0, 0, 0, 0)
             : 0;
-        if (r_is_objc_ptr(assertionProvider) && r_is_objc_ptr(attrs) &&
-            r_responds(assertionProvider, "acquireWithExplanation:attributes:")) {
+        if (r_is_objc_ptr(attrs)) {
             uint64_t manualReason = r_nsstr_retained("Cyanide StageStrip direct BLS live render");
-            if (r_is_objc_ptr(manualReason)) {
+            const char *route = NULL;
+            if (r_is_objc_ptr(manualReason) && r_is_objc_ptr(assertionProvider) &&
+                r_responds(assertionProvider, "acquireWithExplanation:attributes:")) {
                 bls = r_msg2_main(assertionProvider, "acquireWithExplanation:attributes:",
                                   manualReason, attrs, 0, 0);
-                r_msg2_main(manualReason, "release", 0, 0, 0, 0);
-                if (r_is_objc_ptr(bls)) {
-                    uint64_t blsKey = r_sel("cyanideStageStripBLSLiveRenderingAssertion");
-                    if (blsKey) {
-                        r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
-                                     scene, blsKey, bls, 1 /* RETAIN_NONATOMIC */,
-                                     0, 0, 0, 0);
-                    }
-                    printf("[STAGE] live-render: direct BLS assertion=0x%llx attrs=0x%llx\n",
-                           bls, attrs);
-                } else {
-                    printf("[STAGE] live-render: direct BLS acquire returned nil attrs=0x%llx\n",
-                           attrs);
+                route = "provider acquireWithExplanation:attributes:";
+            }
+            if (!r_is_objc_ptr(bls) && r_is_objc_ptr(manualReason) &&
+                r_is_objc_ptr(assertionProvider) &&
+                r_responds(assertionProvider, "acquireWithExplanation:observer:attributes:")) {
+                bls = r_msg2_main(assertionProvider,
+                                  "acquireWithExplanation:observer:attributes:",
+                                  manualReason, 0, attrs, 0);
+                route = "provider acquireWithExplanation:observer:attributes:";
+            }
+            if (!r_is_objc_ptr(bls) && r_is_objc_ptr(manualReason)) {
+                uint64_t blsCls = r_class("BLSAssertion");
+                if (r_is_objc_ptr(blsCls) &&
+                    r_responds(blsCls, "acquireWithExplanation:observer:attributes:")) {
+                    bls = r_msg2_main(blsCls,
+                                      "acquireWithExplanation:observer:attributes:",
+                                      manualReason, 0, attrs, 0);
+                    route = "+[BLSAssertion acquireWithExplanation:observer:attributes:]";
                 }
+            }
+            if (r_is_objc_ptr(manualReason))
+                r_msg2_main(manualReason, "release", 0, 0, 0, 0);
+            if (r_is_objc_ptr(bls)) {
+                uint64_t blsKey = r_sel("cyanideStageStripBLSLiveRenderingAssertion");
+                if (blsKey) {
+                    r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                                 scene, blsKey, bls, 1 /* RETAIN_NONATOMIC */,
+                                 0, 0, 0, 0);
+                }
+                printf("[STAGE] live-render: direct BLS assertion=0x%llx attrs=0x%llx via %s\n",
+                       bls, attrs, route ? route : "?");
+            } else {
+                printf("[STAGE] live-render: direct BLS acquire returned nil provider=0x%llx attrs=0x%llx\n",
+                       assertionProvider, attrs);
             }
         } else {
             printf("[STAGE] live-render: direct BLS unavailable provider=0x%llx attrs=0x%llx\n",
@@ -1221,6 +1333,13 @@ static bool stagestrip_set_scene_settings_live(uint64_t scene, const char *bid)
         touched = true;
         if (r_responds(settings, "setForeground:"))
             r_msg2_main(settings, "setForeground:", 1, 0, 0, 0);
+        // iOS 27 (24A446): setBackgrounded: is absent from the extracted
+        // FrontBoard/UIKitCore/SpringBoard binaries (only the
+        // isBackgrounded getter string remains), so on 27 the
+        // foreground/occluded pair above/below carries the meaning;
+        // setBackgrounded: stays as an old-version fallback. Semantic
+        // difference: "not backgrounded" and "foreground + not occluded"
+        // are not proven identical on 27 — device verification pending.
         if (r_responds(settings, "setBackgrounded:"))
             r_msg2_main(settings, "setBackgrounded:", 0, 0, 0, 0);
         if (r_responds(settings, "setOccluded:"))
@@ -1232,15 +1351,34 @@ static bool stagestrip_set_scene_settings_live(uint64_t scene, const char *bid)
                             NULL, 0, NULL, 0, NULL, 0);
         }
 
+        // iOS 27 (24A446): updateClientSettings:withTransitionContext:,
+        // _applyClientSettings: and _applySettings: are absent from the
+        // extracted FrontBoard/SpringBoard/UIKitCore binaries.
+        // updateSettings:withTransitionContext:, setClientSettings: and
+        // setSettings: are present in FrontBoard; updateClientSettings:
+        // appears as a string in SpringBoard/UIKitCore/SpringBoardServices
+        // (owner class unconfirmed). Commit order therefore prefers the
+        // client-named routes for clientSettings and only falls through
+        // to updateSettings:withTransitionContext: last: that route
+        // collapses the client/settings distinction (the clientSettings
+        // object is pushed through the settings channel), which may
+        // overwrite the settings commit from the other getter iteration.
+        // Old names stay first for old-version compatibility.
         if (strcmp(getters[i], "clientSettings") == 0) {
             if (r_responds(scene, "updateClientSettings:withTransitionContext:")) {
                 r_msg2_main(scene, "updateClientSettings:withTransitionContext:", settings, 0, 0, 0);
+                committed = true;
+            } else if (r_responds(scene, "updateClientSettings:")) {
+                r_msg2_main(scene, "updateClientSettings:", settings, 0, 0, 0);
                 committed = true;
             } else if (r_responds(scene, "_applyClientSettings:")) {
                 r_msg2_main(scene, "_applyClientSettings:", settings, 0, 0, 0);
                 committed = true;
             } else if (r_responds(scene, "setClientSettings:")) {
                 r_msg2_main(scene, "setClientSettings:", settings, 0, 0, 0);
+                committed = true;
+            } else if (r_responds(scene, "updateSettings:withTransitionContext:")) {
+                r_msg2_main(scene, "updateSettings:withTransitionContext:", settings, 0, 0, 0);
                 committed = true;
             }
         } else if (r_responds(scene, "updateSettings:withTransitionContext:")) {
@@ -2584,13 +2722,16 @@ static void stagestrip_refresh_host_view_geometry(uint64_t view, double w, doubl
 
     struct { double w; double h; } refSize = { w, h };
     int64_t orient = 1; // UIInterfaceOrientationPortrait
-    if (r_responds(view, "_setReferenceSize:")) {
-        r_msg2_main_raw(view, "_setReferenceSize:",
-                        &refSize, sizeof(refSize),
-                        NULL, 0, NULL, 0, NULL, 0);
-    }
+    // iOS 27 (24A446): setReferenceSize: is the successor (present in the
+    // SpringBoard binary); _setReferenceSize: is absent there and stays
+    // only as an old-version fallback. Previously both were sent when
+    // both responded; now exactly one is sent, new name first.
     if (r_responds(view, "setReferenceSize:")) {
         r_msg2_main_raw(view, "setReferenceSize:",
+                        &refSize, sizeof(refSize),
+                        NULL, 0, NULL, 0, NULL, 0);
+    } else if (r_responds(view, "_setReferenceSize:")) {
+        r_msg2_main_raw(view, "_setReferenceSize:",
                         &refSize, sizeof(refSize),
                         NULL, 0, NULL, 0, NULL, 0);
     }
@@ -3774,12 +3915,23 @@ static int stagestrip_collect_all_installed_apps(char bidOut[][128],
     // iteration (over 270+ apps that's ~1600 round-trips, ~50s at 30ms each).
     bool respAppType = false, respLaunchProhibited = false, respAppTags = false;
     bool respBundleId = false, respLocalizedName = false, respLocalizedShortName = false;
+    // iOS 27 (24A446): launchProhibited was not found in any extracted
+    // binary (LaunchServices itself is unextracted, so this is not proof
+    // of removal); isLaunchProhibited is the rename candidate (string in
+    // UserNotificationsKit, setLaunchProhibited: in UIKitCore). Prefer the
+    // old getter, fall back to the is- form; both are BOOL getters with
+    // the same meaning if the rename hypothesis holds.
+    const char *launchProhibitedSel = "launchProhibited";
     {
         uint64_t firstProxy = (count > 0)
             ? r_msg2_main(apps, "objectAtIndex:", 0, 0, 0, 0) : 0;
         if (r_is_objc_ptr(firstProxy)) {
             respAppType            = r_responds(firstProxy, "applicationType");
             respLaunchProhibited   = r_responds(firstProxy, "launchProhibited");
+            if (!respLaunchProhibited && r_responds(firstProxy, "isLaunchProhibited")) {
+                respLaunchProhibited = true;
+                launchProhibitedSel = "isLaunchProhibited";
+            }
             respAppTags            = r_responds(firstProxy, "appTags");
             respBundleId           = r_responds(firstProxy, "bundleIdentifier");
             respLocalizedName      = r_responds(firstProxy, "localizedName");
@@ -3828,7 +3980,7 @@ static int stagestrip_collect_all_installed_apps(char bidOut[][128],
 
         // Filter 2: launchProhibited == YES → system-only app, not home-screen.
         if (respLaunchProhibited) {
-            uint64_t prohibited = r_msg2_main(proxy, "launchProhibited", 0, 0, 0, 0);
+            uint64_t prohibited = r_msg2_main(proxy, launchProhibitedSel, 0, 0, 0, 0);
             if (prohibited) { prohibitedOut++; continue; }
         }
 
