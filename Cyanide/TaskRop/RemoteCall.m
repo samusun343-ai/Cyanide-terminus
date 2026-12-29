@@ -5145,12 +5145,22 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
         uint64_t rootV = sl ? kread64(0xfffffe0007e09638ULL + sl) : 0;
         uint64_t cellB = sl ? kread64(0xfffffe0007e0a338ULL + sl) : 0;
         uint64_t base2 = sl ? kread64(0xfffffe0007e0a348ULL + sl) : 0;
+        uint64_t arenaB = sl ? kread64(0xfffffe000b8ad078ULL + sl) : 0;
+        uint64_t arenaC = sl ? kread64(0xfffffe000b8ad298ULL + sl) : 0;
+        uint64_t tbl98 = sl ? kread64(0xfffffe0007e09598ULL + sl) : 0;
+        uint64_t tblA0 = sl ? kread64(0xfffffe0007e095a0ULL + sl) : 0;
+        uint64_t mask330 = sl ? kread64(0xfffffe0007e0a330ULL + sl) : 0;
         printf("[td] shG G0=%llx G1=%llx G2=%llx span=%llx root=%llx cellB=%llx base2=%llx\n",
                (unsigned long long)G0, (unsigned long long)G1,
                (unsigned long long)G2,
                (unsigned long long)(G2 > G1 ? G2 - G1 : 0),
                (unsigned long long)rootV, (unsigned long long)cellB,
                (unsigned long long)base2);
+        printf("[td] shG2 arenaB=%llx arenaC=%llx G1off=%llx tbl98=%llx tblA0=%llx mask330=%llx\n",
+               (unsigned long long)arenaB, (unsigned long long)arenaC,
+               (unsigned long long)(G1 > arenaB ? G1 - arenaB : 0),
+               (unsigned long long)tbl98, (unsigned long long)tblA0,
+               (unsigned long long)mask330);
         fflush(stdout);
         usleep(30000);
         uint64_t shVal[2][3] = {{0}};
@@ -5193,6 +5203,13 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                             (unsigned long long)cellB,
                             (unsigned long long)base2,
                             (unsigned long long)sl);
+                    fprintf(tf, "shadowG2 arenaB=%llx arenaC=%llx G1off=%llx tbl98=%llx tblA0=%llx mask330=%llx\n",
+                            (unsigned long long)arenaB,
+                            (unsigned long long)arenaC,
+                            (unsigned long long)(G1 > arenaB ? G1 - arenaB : 0),
+                            (unsigned long long)tbl98,
+                            (unsigned long long)tblA0,
+                            (unsigned long long)mask330);
                     for (int bi = 0; bi < 8; bi++) {
                         uint64_t bv = sl ? kread64(0xfffffe0007e0c080ULL + (uint64_t)bi * 8ULL + sl) : 0;
                         fprintf(tf, "shadowB i=%d v=%llx\n", bi,
