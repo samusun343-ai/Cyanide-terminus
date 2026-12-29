@@ -36,11 +36,21 @@ static const char *kFastLockXResumeUnlockObserverKey = "cyanideFastLockXResumeUn
 static const char *kFastLockXCancelOnObserverKey = "cyanideFastLockXCancelOnObserver";
 static const char *kFastLockXCancelUnlockObserverKey = "cyanideFastLockXCancelUnlockObserver";
 
+// Pause/resume are driven entirely inside SpringBoard by these observers, so
+// Always On needs no app-side loop and no pinned RemoteCall session (the iOS 27
+// requirement). Unlock pauses; waking to the lock screen also pauses (the
+// pulses are for screen-off Face ID retries, matching the old app-side sync
+// rule active = !awake && locked); locking resumes, and idle-dimming resumes
+// too so a timeout sleep from the awake lock screen still starts pulsing.
+// SBLockScreenDimmed/UndimmedNotification are present in the iOS 27.0.1
+// (24A446) SpringBoard binary; the unlock/lock names are UIKitCore/SpringBoard
+// strings there as well. Unknown names simply never fire.
 static const char *kFastLockXPauseNotifications[] = {
     "_UISystemApplicationDidUnlockNotification",
     "__UISystemApplicationDidUnlockNotification",
     "SBLockScreenManagerUnlockAnimationDidFinish",
     "CLBLockScreenDidUnlockNotification",
+    "SBLockScreenUndimmedNotification",
 };
 
 static const char *kFastLockXResumeNotifications[] = {
@@ -48,6 +58,7 @@ static const char *kFastLockXResumeNotifications[] = {
     "__UISystemApplicationWillLockNotification",
     "SBLockScreenUIWillLockNotification",
     "SBLockScreenUIDidLockNotification",
+    "SBLockScreenDimmedNotification",
 };
 
 static bool gFastLockXAlwaysOnApplied = false;

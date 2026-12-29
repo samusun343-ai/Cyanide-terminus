@@ -1166,7 +1166,9 @@ static void settings_each_springboard_cleanup_entry(void (^block)(const Settings
         { kSettingsSnowBoardLiteEnabled, "SnowBoard Lite", NULL, settings_stop_themer_registered, themer_forget_remote_state, NULL, YES, YES },
         { kSettingsLiveWPEnabled, "LiveWP", settings_request_livewp_stop, settings_stop_livewp_registered, livewp_forget_remote_state, settings_livewp_running, YES, YES },
         { kSettingsStageStripEnabled, "Stage Strip", settings_request_stagestrip_stop, settings_stop_stagestrip_registered, stagestrip_forget_remote_state, settings_stagestrip_running, YES, YES },
-        { kSettingsFastLockXLiteEnabled, "FastLockX Lite", NULL, settings_stop_fastlockx_lite_registered, fastlockx_lite_forget_remote_state, NULL, NO, YES },
+        // BOTH NO: Always On is SpringBoard-autonomous (NSTimers + notification
+        // observers on SBLockScreenManager), so it must not pin the session.
+        { kSettingsFastLockXLiteEnabled, "FastLockX Lite", NULL, settings_stop_fastlockx_lite_registered, fastlockx_lite_forget_remote_state, NULL, NO, NO },
         { kSettingsQuickLoaderEnabled, "QuickLoader", NULL, settings_stop_quickloader_registered, NULL, NULL, YES, YES },
         { kSettingsRepoTweaksEnabled, "RepoTweaks", NULL, settings_stop_repotweaks_registered, NULL, NULL, YES, YES },
         { nil, "Kill All Apps", NULL, NULL, killallapps_forget_remote_state, NULL, NO, NO },
@@ -2160,6 +2162,10 @@ static void settings_krw_follow_screen_transition(void)
 static void settings_sync_fastlockx_lite_for_screen_state_async(const char *reason)
 {
     if (!settings_fastlockx_lite_install_allowed()) return;
+    // iOS 27: Always On pauses/resumes from SpringBoard-side observers
+    // (unlock/undimmed vs lock/dimmed), so the app must not reopen or pin a
+    // session just to sync screen state. Older iOS keeps the host sync.
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27) return;
 
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     if (![d boolForKey:kSettingsFastLockXLiteEnabled] ||

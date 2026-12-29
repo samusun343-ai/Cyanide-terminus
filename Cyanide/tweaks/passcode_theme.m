@@ -28,6 +28,7 @@
 #import <fcntl.h>
 #import <ImageIO/ImageIO.h>
 #import <pthread.h>
+#import <stdlib.h>
 #import <string.h>
 #import <sys/stat.h>
 #import <zlib.h>
@@ -655,13 +656,39 @@ static bool pt_prepare_sandbox(void)
 #pragma mark - Keypad targets
 
 // Newest cache first, matching the upstream implementation's version order: the
-// keypad cache keeps the digits for the current iOS version only.
+// keypad cache keeps the digits for the current iOS version only. The version
+// suffix is not capped at a known value (iOS 27 may raise it past 15): discover
+// TelephonyUI-<n> folders actually present in Caches, newest first, then fall
+// back to the historically known range for the sandbox-closed case where the
+// directory cannot be listed yet.
 static NSArray<NSString *> *pt_telephony_cache_candidates(void)
 {
+    NSString *caches = @"/var/mobile/Library/Caches";
+    NSMutableArray<NSNumber *> *versions = [NSMutableArray array];
+    for (NSString *name in [NSFileManager.defaultManager
+             contentsOfDirectoryAtPath:caches error:nil]) {
+        if (![name hasPrefix:@"TelephonyUI-"]) continue;
+        NSString *suffix = [name substringFromIndex:@"TelephonyUI-".length];
+        if (suffix.length == 0) continue;
+        char *end = NULL;
+        long version = strtol(suffix.UTF8String, &end, 10);
+        if (!end || *end != '\0' || version <= 0) continue;
+        NSNumber *boxed = @(version);
+        if (![versions containsObject:boxed]) [versions addObject:boxed];
+    }
+    [versions sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        return [b compare:a];
+    }];
+
     NSMutableArray<NSString *> *out = [NSMutableArray array];
-    for (NSInteger version = 15; version >= 8; version--) {
+    for (NSNumber *version in versions) {
         [out addObject:[NSString stringWithFormat:
-                        @"/var/mobile/Library/Caches/TelephonyUI-%ld", (long)version]];
+                        @"%@/TelephonyUI-%ld", caches, version.longValue]];
+    }
+    for (NSInteger version = 15; version >= 8; version--) {
+        NSString *path = [NSString stringWithFormat:
+                          @"%@/TelephonyUI-%ld", caches, (long)version];
+        if (![out containsObject:path]) [out addObject:path];
     }
     return out;
 }
