@@ -241,8 +241,7 @@ static bool sbis_try_proper_route(uint64_t controller)
     }
     log_user("[SBINTERNAL] Prototyping UI daemon did not connect "
              "(pid=%d): the com.apple.internal.prototyped service is "
-             "not running in this environment. Nothing was shown; "
-             "no substitute UI.\n", sbis_connection_pid(connection));
+             "not running in this environment.\n", sbis_connection_pid(connection));
     return false;
 }
 
@@ -333,12 +332,18 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
         return false;
     }
     if (sbis_try_proper_route(prototypeController)) return true;
-    // No automatic fallback: the proper PTUIServer route is the only
-    // route. Failing loudly beats silently showing a substitute UI.
-    log_user("[SBINTERNAL] Proper route (PTUIServer) unavailable; "
-             "not falling back to a substitute overlay. Nothing changed.\n");
-    return false;
-#if 0 /* in-process overlay substitute: disabled, kept for reference */
+    // User-authorized substitute (2026-12-30): the proper route was
+    // tried first and the prototyped daemon did not connect
+    // (pid=0, isInternalInstall=0 in this environment), so show the
+    // real PTUISettingsController in-process in our own overlay
+    // window. This is announced in the log and on screen; it is not
+    // a silent degradation. XPC is only needed for the daemon scene
+    // hosting; the settings table itself (PTUISettingsController /
+    // PTUIModuleController over PTSettings) is in-process UI linked
+    // into SpringBoard.
+    log_user("[SBINTERNAL] Proper route unavailable (prototyped daemon "
+             "absent); showing substitute in-process overlay "
+             "(user-authorized).\n");
 
     // PTUISettingsController (PrototypeToolsUI, linked into SpringBoard).
     uint64_t settingsCls = r_class("PTUISettingsController");
@@ -424,9 +429,75 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
     double level = 2000.0; // above alert/status; below nothing user-facing
     r_msg2_main_raw(window, "setWindowLevel:", &level, sizeof(level),
                     NULL, 0, NULL, 0, NULL, 0);
+    {
+        uint64_t colorCls = r_class("UIColor");
+        uint64_t bg = r_is_objc_ptr(colorCls)
+            ? r_msg2_main(colorCls, "systemBackgroundColor", 0, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(bg) && r_responds(window, "setBackgroundColor:"))
+            r_msg2_main(window, "setBackgroundColor:", bg, 0, 0, 0);
+    }
     r_msg2_main(window, "setRootViewController:", settingsVC, 0, 0, 0);
     r_msg2_main(window, "setHidden:", 0, 0, 0, 0);
     r_msg2_main(window, "makeKeyAndVisible", 0, 0, 0, 0);
+    // Layout again once the window is in the hierarchy: the earlier
+    // black screen (only the orange dismiss check) is what an
+    // unlaid-out navigation/table hierarchy looks like.
+    if (r_is_objc_ptr(settingsView)) {
+        r_msg2_main_raw(settingsView, "setFrame:", &bounds, sizeof(bounds),
+                        NULL, 0, NULL, 0, NULL, 0);
+        if (r_responds(settingsView, "setNeedsLayout"))
+            r_msg2_main(settingsView, "setNeedsLayout", 0, 0, 0, 0);
+        if (r_responds(settingsView, "layoutIfNeeded"))
+            r_msg2_main(settingsView, "layoutIfNeeded", 0, 0, 0, 0);
+    }
+    {
+        uint64_t stack = r_responds(settingsVC, "viewControllers")
+            ? r_msg2_main(settingsVC, "viewControllers", 0, 0, 0, 0) : 0;
+        uint64_t stackCount = r_is_objc_ptr(stack) && r_responds(stack, "count")
+            ? r_msg2_main(stack, "count", 0, 0, 0, 0) : 0;
+        uint64_t top = r_responds(settingsVC, "topViewController")
+            ? r_msg2_main(settingsVC, "topViewController", 0, 0, 0, 0) : 0;
+        uint64_t topView = r_is_objc_ptr(top) && r_responds(top, "view")
+            ? r_msg2_main(top, "view", 0, 0, 0, 0) : 0;
+        uint64_t topSubviews = r_is_objc_ptr(topView) &&
+                               r_responds(topView, "subviews")
+            ? r_msg2_main(topView, "subviews", 0, 0, 0, 0) : 0;
+        uint64_t topSubCount = r_is_objc_ptr(topSubviews) &&
+                               r_responds(topSubviews, "count")
+            ? r_msg2_main(topSubviews, "count", 0, 0, 0, 0) : 0;
+        printf("[SBINTERNAL] diag: overlay navStack=%llu topVC=0x%llx "
+               "topViewSubviews=%llu bounds=%.0fx%.0f\n",
+               (unsigned long long)stackCount, (unsigned long long)top,
+               (unsigned long long)topSubCount, bounds.w, bounds.h);
+    }
+    // On-screen notice that this is the substitute overlay, not the
+    // prototyped daemon scene.
+    {
+        uint64_t labelCls = r_class("UILabel");
+        uint64_t label = r_is_objc_ptr(labelCls)
+            ? r_msg2_main(labelCls, "alloc", 0, 0, 0, 0) : 0;
+        struct { double x, y, w, h; } frame = {112, 54, bounds.w - 128, 40};
+        label = r_is_objc_ptr(label)
+            ? r_msg2_main_raw(label, "initWithFrame:", &frame, sizeof(frame),
+                              NULL, 0, NULL, 0, NULL, 0) : 0;
+        if (r_is_objc_ptr(label)) {
+            uint64_t text = r_nsstr_retained(
+                "Substitute overlay: prototyped daemon unavailable");
+            if (r_is_objc_ptr(text)) {
+                r_msg2_main(label, "setText:", text, 0, 0, 0);
+                r_msg2(text, "release", 0, 0, 0, 0);
+            }
+            r_msg2_main(label, "setNumberOfLines:", 2, 0, 0, 0);
+            uint64_t colorCls = r_class("UIColor");
+            uint64_t orange = r_is_objc_ptr(colorCls)
+                ? r_msg2_main(colorCls, "systemOrangeColor", 0, 0, 0, 0) : 0;
+            if (r_is_objc_ptr(orange) && r_responds(label, "setTextColor:"))
+                r_msg2_main(label, "setTextColor:", orange, 0, 0, 0);
+            if (r_responds(window, "addSubview:"))
+                r_msg2_main(window, "addSubview:", label, 0, 0, 0);
+            r_msg2_main(label, "release", 0, 0, 0, 0);
+        }
+    }
 
     // Guaranteed close path: our own button hides the window through a
     // frozen invocation, independent of the controller's dismiss button.
@@ -480,7 +551,7 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
     }
     r_msg2_main(window, "release", 0, 0, 0, 0);
     r_msg2_main(settingsVC, "release", 0, 0, 0, 0);
-    log_user("[SBINTERNAL] SpringBoard internal settings shown (%s).\n", source);
+    log_user("[SBINTERNAL] SpringBoard internal settings shown via "
+             "substitute overlay (%s).\n", source);
     return true;
-#endif
 }
