@@ -271,7 +271,44 @@ static int lara_pid_for_bundle(uint64_t bundleStr)
     if (!r_is_objc_ptr(pred)) return 0;
     uint64_t handle = r_msg2(clsHandle, "handleForPredicate:error:", pred, 0, 0, 0);
     if (!r_is_objc_ptr(handle)) return 0;
+    // Never send rbs_pid unguarded: if RunningBoardServices renamed it, the
+    // exception would abort SpringBoard. Absent reads as "not running" (0);
+    // logged once so the JIT failure below is attributable, not mistaken
+    // for the app failing to start.
+    if (!r_responds_main(handle, "rbs_pid")) {
+        static bool logged;
+        if (!logged) {
+            logged = true;
+            printf("[LARA] JIT: RBSProcessHandle has no rbs_pid on this iOS version; pid lookup unavailable\n");
+        }
+        return 0;
+    }
     return (int)(r_msg2(handle, "rbs_pid", 0, 0, 0, 0) & 0xffffffffULL);
+}
+
+// Opens the app through LSApplicationWorkspace. The selector's name is not
+// certain on every iOS (openApplicationWithBundleIdentifier: appears in
+// BulletinBoard's log strings), so try the known names in order, each
+// guarded -- an unguarded send to a missing selector would abort
+// SpringBoard. false when neither exists (logged, caller fails/skips).
+static bool lara_open_application(uint64_t workspace, uint64_t bundleStr, NSString *bundleID)
+{
+    static const char *const selectors[] = {
+        "openApplicationWithBundleID:",
+        "openApplicationWithBundleIdentifier:",
+    };
+    if (r_is_objc_ptr(workspace)) {
+        for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++) {
+            if (!r_responds_main(workspace, selectors[i])) continue;
+            r_msg2_main(workspace, selectors[i], bundleStr, 0, 0, 0);
+            printf("[LARA] JIT: opened %s via %s\n", bundleID.UTF8String, selectors[i]);
+            return true;
+        }
+    }
+    printf("[LARA] JIT: LSApplicationWorkspace has neither openApplicationWithBundleID: nor "
+           "openApplicationWithBundleIdentifier: on this iOS version; cannot open %s\n",
+           bundleID.UTF8String);
+    return false;
 }
 
 int lara_jit_enable_in_session(NSString *bundleID)
@@ -286,7 +323,7 @@ int lara_jit_enable_in_session(NSString *bundleID)
     if (pid <= 0) {
         // Not running: open it from SpringBoard and wait for it to come up.
         if (!r_is_objc_ptr(workspace)) return ESRCH;
-        r_msg2_main(workspace, "openApplicationWithBundleID:", bundleStr, 0, 0, 0);
+        if (!lara_open_application(workspace, bundleStr, bundleID)) return ESRCH;
         for (int i = 0; i < 25 && pid <= 0; i++) {
             usleep(200000);
             pid = lara_pid_for_bundle(bundleStr);
@@ -313,7 +350,9 @@ int lara_jit_enable_in_session(NSString *bundleID)
         return EIO;
     }
     // Bring it to the front (it may have been running in the background).
-    if (r_is_objc_ptr(workspace)) r_msg2_main(workspace, "openApplicationWithBundleID:", bundleStr, 0, 0, 0);
+    // Best effort: JIT is already enabled, a missing open selector only
+    // skips the foregrounding (lara_open_application logs it).
+    if (r_is_objc_ptr(workspace)) lara_open_application(workspace, bundleStr, bundleID);
     printf("[LARA] JIT enabled for %s (pid %d)\n", bundleID.UTF8String, pid);
     return 0;
 }

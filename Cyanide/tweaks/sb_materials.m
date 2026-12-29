@@ -303,9 +303,14 @@ static bool sbmat_reload_view(uint64_t view, bool setWeighting)
     NSString *recipe = r_is_objc_ptr(layer) && r_responds_main(layer, "setRecipeName:") ? sbmat_recipe_name(layer) : nil;
     if (!recipe) return false;
     uint64_t str = r_cfstr(recipe.UTF8String);
-    uint64_t before = r_msg2_main(layer, "_recipeSettings", 0, 0, 0, 0);
+    // _recipeSettings only tells whether the reload picked up new settings;
+    // never send it unguarded -- on an iOS without it the exception would
+    // abort SpringBoard. Without it the reload still happens, only the
+    // before/after comparison is skipped (logged as "settings unknown").
+    bool canReadSettings = r_responds_main(layer, "_recipeSettings");
+    uint64_t before = canReadSettings ? r_msg2_main(layer, "_recipeSettings", 0, 0, 0, 0) : 0;
     r_msg2_main(layer, "setRecipeName:", str, 0, 0, 0);
-    uint64_t after = r_msg2_main(layer, "_recipeSettings", 0, 0, 0, 0);
+    uint64_t after = canReadSettings ? r_msg2_main(layer, "_recipeSettings", 0, 0, 0, 0) : 0;
     sbmat_cfrelease(str);
     bool disabled = [g_sbmat_disabled containsObject:recipe];
     // Back on before reconfiguring, in case an earlier Disabled switched it off.
@@ -329,9 +334,13 @@ static bool sbmat_reload_view(uint64_t view, bool setWeighting)
         r_msg2_main(layer, "setBackgroundColor:", 0, 0, 0, 0);
     }
     r_msg2_main(view, "setHidden:", disabled, 0, 0, 0);
-    printf("[SBMAT] %s reloaded (%s)%s\n", recipe.UTF8String, before != after ? "new settings" : "same settings",
+    printf("[SBMAT] %s reloaded (%s)%s\n", recipe.UTF8String,
+           !canReadSettings ? "settings unknown, _recipeSettings unavailable"
+                            : before != after ? "new settings" : "same settings",
            disabled ? ", backdrop off and hidden (Disabled)" : "");
-    return before != after;
+    // Unknown counts as reloaded: setRecipeName: was sent, only the
+    // new/same distinction is unavailable.
+    return !canReadSettings || before != after;
 }
 
 // Existing material views under `root` whose recipe is one of `names`,
@@ -394,15 +403,22 @@ static void sbmat_reload_folder_icons(NSSet<NSString *> *names)
            [seen.allObjects componentsJoinedByString:@", "].UTF8String, reloaded);
 }
 
+// The embedded display's window scene (SBWindowScene), or 0. The per-scene
+// controllers (Control Center, Home Screen) hang off it.
+static uint64_t sbmat_embedded_display_window_scene(void)
+{
+    uint64_t app = r_msg2_main(r_class("UIApplication"), "sharedApplication", 0, 0, 0, 0);
+    uint64_t manager = r_is_objc_ptr(app) && r_responds_main(app, "windowSceneManager") ? r_msg2_main(app, "windowSceneManager", 0, 0, 0, 0) : 0;
+    return r_is_objc_ptr(manager) && r_responds_main(manager, "embeddedDisplayWindowScene")
+        ? r_msg2_main(manager, "embeddedDisplayWindowScene", 0, 0, 0, 0) : 0;
+}
+
 // Control Center keeps its views once it has been opened: reach them
 // through its view controller, or else its window.
 static void sbmat_reload_control_center(NSSet<NSString *> *names)
 {
     // iOS 18: one per window scene (the shared instance is nil).
-    uint64_t app = r_msg2_main(r_class("UIApplication"), "sharedApplication", 0, 0, 0, 0);
-    uint64_t manager = r_is_objc_ptr(app) && r_responds_main(app, "windowSceneManager") ? r_msg2_main(app, "windowSceneManager", 0, 0, 0, 0) : 0;
-    uint64_t scene = r_is_objc_ptr(manager) && r_responds_main(manager, "embeddedDisplayWindowScene")
-        ? r_msg2_main(manager, "embeddedDisplayWindowScene", 0, 0, 0, 0) : 0;
+    uint64_t scene = sbmat_embedded_display_window_scene();
     uint64_t cc = r_is_objc_ptr(scene) && r_responds_main(scene, "controlCenterController")
         ? r_msg2_main(scene, "controlCenterController", 0, 0, 0, 0) : 0;
     if (!r_is_objc_ptr(cc)) cc = r_msg2_main(r_class("SBControlCenterController"), "sharedInstanceIfExists", 0, 0, 0, 0);
@@ -421,14 +437,34 @@ static void sbmat_reload_control_center(NSSet<NSString *> *names)
 // blurred snapshot it reuses.
 static void sbmat_reload_home_backdrop(NSSet<NSString *> *names)
 {
-    uint64_t ui = r_msg2_main(r_class("SBUIController"), "sharedInstance", 0, 0, 0, 0);
-    uint64_t backdrop = r_is_objc_ptr(ui) ? r_ivar_value(ui, "_homeScreenBackdropView") : 0;
+    // iOS 27 has no SBUIController: the backdrop hangs off the window
+    // scene's homeScreenController (SBWindowScene.homeScreenController,
+    // readonly) as its _homeScreenBackdropView ivar
+    // (SBHomeScreenBackdropViewBase; the material view is the
+    // SBHomeScreenBackdropView subclass's _materialView ivar).
+    uint64_t scene = sbmat_embedded_display_window_scene();
+    uint64_t home = r_is_objc_ptr(scene) && r_responds_main(scene, "homeScreenController")
+        ? r_msg2_main(scene, "homeScreenController", 0, 0, 0, 0) : 0;
+    uint64_t backdrop = r_is_objc_ptr(home) ? r_ivar_value(home, "_homeScreenBackdropView") : 0;
+    const char *via = "SBWindowScene.homeScreenController";
+    if (!r_is_objc_ptr(backdrop)) {
+        // Older iOS: SBUIController owned the same ivar. Kept as a fallback
+        // so those versions keep working; on iOS 27 the class is absent and
+        // this only costs the failed lookup, after the scene path missed.
+        uint64_t uiCls = r_class("SBUIController");
+        uint64_t ui = r_is_objc_ptr(uiCls) && r_responds_main(uiCls, "sharedInstance")
+            ? r_msg2_main(uiCls, "sharedInstance", 0, 0, 0, 0) : 0;
+        backdrop = r_is_objc_ptr(ui) ? r_ivar_value(ui, "_homeScreenBackdropView") : 0;
+        via = "SBUIController (legacy)";
+    }
     uint64_t material = r_is_objc_ptr(backdrop) ? r_ivar_value(backdrop, "_materialView") : 0;
     NSString *recipe = r_is_objc_ptr(material) ? sbmat_recipe_name(r_msg2_main(material, "layer", 0, 0, 0, 0)) : nil;
     bool reloaded = recipe && [names containsObject:recipe] && sbmat_reload_view(material, true);
     if (r_is_objc_ptr(backdrop) && r_responds_main(backdrop, "_invalidateBackdropSnapshot"))
         r_msg2_main(backdrop, "_invalidateBackdropSnapshot", 0, 0, 0, 0);
-    printf("[SBMAT] home screen backdrop: %s, material %s (%s)\n", r_is_objc_ptr(backdrop) ? "found" : "not found",
+    printf("[SBMAT] home screen backdrop: %s via %s (scene=%d homeScreenController=%d material=%d), material %s (%s)\n",
+           r_is_objc_ptr(backdrop) ? "found" : "not found", via,
+           r_is_objc_ptr(scene), r_is_objc_ptr(home), r_is_objc_ptr(material),
            reloaded ? "reloaded" : "not reloaded", (recipe ?: @"none yet").UTF8String);
 }
 
