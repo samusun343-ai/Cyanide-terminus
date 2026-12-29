@@ -5219,6 +5219,11 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
         uint64_t shFf[2] = {0};
         uint64_t shFoff[2] = {0};
         int shFfound[2] = {0};
+        uint64_t shFdim[2] = {0};
+        uint64_t shFsgn[2] = {0};
+        int shFsgnOk[2] = {0};
+        uint64_t shFex[2] = {0};
+        uint64_t shFsgnVal[2] = {0};
         for (int si = 0; si < 2; si++) {
             struct IrgSample *sp = &samples[si];
             if (!sp->plain || !sp->pa) continue;
@@ -5235,8 +5240,24 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                     break;
                 }
             }
+            // device panic-125332: the pv-form VA (top byte 0xff)
+            // faults in the kernel tag check; the panic's expected VA
+            // is the SAME address with top byte 0xfe (0xfeff... form:
+            // dim-3 base | (pv & 0x00ffffffffffffff)). The carrier
+            // presents the address we pass verbatim (panic x1 == our
+            // pv-form input), and the funnel passes 0xfe-form through
+            // unchanged (try_retag acts only on 0xff; canonical-refused
+            // only on 0xff; strict stored shape bits55:48==0xff passes
+            // present_ok). So PRESENT the dim3 form -- bit-for-bit the
+            // VA the tag check expects, proven for the panicked
+            // granule; both samples sit in region j0 (same dim3 base).
+            // Round-4 pin: byte at dim3 form vs want.
             if (shFfound[si] && (shFtag[si] >> 48) == 0xffff && shFtag[si]) {
-                shFval[si] = kread64(shFtag[si] & ~7ULL);
+                shFdim[si] = (shFtag[si] & 0x00ffffffffffffffULL) | 0xfeff000000000000ULL;
+                shFsgn[si] = shFtag[si] & ~7ULL;
+                shFex[si] = shFdim[si] & ~7ULL;
+                shFsgnOk[si] = (shFsgn[si] == shFex[si]) ? 1 : 0;
+                shFval[si] = kread64(shFex[si]);
                 shFbyte[si] = (shFval[si] >> ((shFtag[si] & 7ULL) * 8ULL)) & 0xffULL;
             }
             printf("[td] shF s=%d f=%llx off=%llx winVA=%llx found=%d tagVA=%llx val=%llx byte=%llx want=%u pa=%llx\n",
@@ -5246,6 +5267,11 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                    (unsigned long long)shFval[si],
                    (unsigned long long)shFbyte[si],
                    sp->want, (unsigned long long)sp->pa);
+            printf("[td] shF2 s=%d dim3=%llx sgn=%llx sgnOk=%d ex=%llx sgnVal=%llx\n",
+                   si, (unsigned long long)shFdim[si],
+                   (unsigned long long)shFsgn[si], shFsgnOk[si],
+                   (unsigned long long)shFex[si],
+                   (unsigned long long)shFsgnVal[si]);
             fflush(stdout);
             usleep(30000);
         }
