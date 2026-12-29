@@ -53,16 +53,34 @@ static uint64_t gl_safe_msg(uint64_t obj, const char *selName,
 
 static uint64_t gl_icon_controller(void)
 {
-    uint64_t cls = r_class("SBIconController");
-    if (!r_is_objc_ptr(cls)) return 0;
-    // Guarded main-thread send: on iOS 27 some singleton accessors were
-    // removed/renamed, and an unguarded send of a missing selector raises
-    // in SpringBoard instead of returning nil.
-    uint64_t ctrl = gl_safe_msg(cls, "sharedInstance", 0, 0, 0, 0);
-    if (!r_is_objc_ptr(ctrl)) {
-        ctrl = gl_safe_msg(cls, "sharedInstanceIfExists", 0, 0, 0, 0);
+    // User log 2026-12-29: after a background safe-detach, every later
+    // apply/stop failed with "SBIconController missing" (17 times),
+    // leaving Gravity applied but unstoppable. The old form here was a
+    // responds-guarded main-thread send; the form other 27-adapted
+    // tweaks use (darksword_layout rc_icon_controller) is a plain
+    // non-main r_msg sharedInstance. Try that first, then the guarded
+    // main forms, with retries for a session that is still warming up,
+    // and log which stage failed so the next log is decisive.
+    for (int attempt = 0; attempt < 5; attempt++) {
+        uint64_t cls = r_class("SBIconController");
+        if (r_is_objc_ptr(cls)) {
+            uint64_t ctrl = r_msg(cls, r_sel("sharedInstance"), 0, 0, 0, 0);
+            if (r_is_objc_ptr(ctrl)) return ctrl;
+            ctrl = gl_safe_msg(cls, "sharedInstance", 0, 0, 0, 0);
+            if (r_is_objc_ptr(ctrl)) return ctrl;
+            ctrl = gl_safe_msg(cls, "sharedInstanceIfExists", 0, 0, 0, 0);
+            if (r_is_objc_ptr(ctrl)) return ctrl;
+            if (attempt == 4) {
+                printf("[GRAVITY] diag controller: class=0x%llx respondsShared=%d instance=nil\n",
+                       (unsigned long long)cls,
+                       r_responds(cls, "sharedInstance") ? 1 : 0);
+            }
+        } else if (attempt == 4) {
+            printf("[GRAVITY] diag controller: SBIconController class lookup failed\n");
+        }
+        usleep(100000);
     }
-    return ctrl;
+    return 0;
 }
 
 static uint64_t gl_icon_manager(uint64_t ctrl)
@@ -714,6 +732,49 @@ static int gl_icon_views_from_list(uint64_t listView, uint64_t iconViewCls,
     return found;
 }
 
+
+// One decisive log line per group, plus a sample icon frame re-read
+// after ~250ms: if physics is ticking, the frame must move. This is
+// what distinguishes "animator not running" from "layout snaps icons
+// back" from "wrong list captured" in a user log.
+static void gl_log_group_diag(const char *path, bool isDock,
+                              uint64_t listView, uint64_t animator,
+                              uint64_t gravity, uint64_t items,
+                              int expected)
+{
+    GL_CGRect bounds = {0};
+    gl_get_rect(listView, "bounds", &bounds);
+    uint64_t window = gl_view_window(listView);
+    double magnitude = -1, angle = -1;
+    gl_get_double(gravity, "magnitude", &magnitude);
+    gl_get_double(gravity, "angle", &angle);
+    uint64_t behaviors = gl_array_count(gl_safe_msg(animator, "behaviors", 0, 0, 0, 0));
+    int running = -1;
+    if (r_responds_main(animator, "isRunning")) {
+        running = (r_msg2_main(animator, "isRunning", 0, 0, 0, 0) & 0xff) ? 1 : 0;
+    }
+    uint64_t sample = gl_array_object(items, 0);
+    GL_CGRect before = {0}, after = {0};
+    if (r_is_objc_ptr(sample)) gl_get_rect(sample, "frame", &before);
+    printf("[GRAVITY] diag %s %s: items=%llu/%d behaviors=%llu running=%d "
+           "magnitude=%.2f angle=%.2f list=0x%llx bounds=%.0f,%.0f %.0fx%.0f window=0x%llx "
+           "sampleFrame=%.0f,%.0f %.0fx%.0f\n",
+           path, isDock ? "dock" : "home",
+           (unsigned long long)gl_array_count(items), expected,
+           (unsigned long long)behaviors, running, magnitude, angle,
+           (unsigned long long)listView, bounds.x, bounds.y, bounds.w, bounds.h,
+           (unsigned long long)window, before.x, before.y, before.w, before.h);
+    usleep(250000);
+    if (r_is_objc_ptr(sample)) gl_get_rect(sample, "frame", &after);
+    int running2 = running;
+    if (r_responds_main(animator, "isRunning")) {
+        running2 = (r_msg2_main(animator, "isRunning", 0, 0, 0, 0) & 0xff) ? 1 : 0;
+    }
+    printf("[GRAVITY] diag %s %s +250ms: running=%d sampleFrame=%.0f,%.0f delta=%.1f,%.1f\n",
+           path, isDock ? "dock" : "home", running2, after.x, after.y,
+           after.x - before.x, after.y - before.y);
+}
+
 // Snapshot group build: the safe fallback when the live in-place path
 // (below) cannot be established. Still used on every iOS version.
 //
@@ -937,6 +998,7 @@ static bool gl_build_group_snapshot(uint64_t groups,
     // installed and recorded for restore.
     gl_set_double(listView, "setAlpha:", 0.0);
 
+    gl_log_group_diag("snapshot", isDock, listView, animator, gravity, snapshots, expected);
     printf("[GRAVITY] Captured %s snapshots: %d/%d item(s) (%.0f×%.0f pt), behaviors=%llu\n",
            isDock ? "dock" : "home screen",
            added, expected,
@@ -1227,6 +1289,14 @@ static bool gl_build_group_live(uint64_t groups,
         s_gravity_ptrs[n] = gravity;
         __atomic_store_n(&s_gravity_ptr_count, n + 1, __ATOMIC_SEQ_CST);
     }
+    // Kick: make the animator adopt current item state explicitly.
+    for (uint64_t i = 0; i < gl_array_count(icons); i++) {
+        uint64_t icon = gl_array_object(icons, i);
+        if (r_is_objc_ptr(icon)) {
+            gl_safe_msg(animator, "updateItemUsingCurrentState:", icon, 0, 0, 0);
+        }
+    }
+    gl_log_group_diag("in-place", isDock, listView, animator, gravity, icons, expected);
     printf("[GRAVITY] Live %s icons under physics: %d/%d item(s) (%.0f×%.0f pt)\n",
            isDock ? "dock" : "home screen", added, expected,
            listBounds.w, listBounds.h);
@@ -1399,6 +1469,7 @@ bool gravitylite_apply_in_session(GravityLiteConfig config)
     // what scrambled the Home Screen; see gl_build_group_live.
     printf("[GRAVITY] Using iOS %d live in-place path (snapshot fallback).\n",
            iosMajor > 0 ? iosMajor : 0);
+    printf("[GRAVITY] build=in-place-v2 (22b5851+) path=live-in-place-first\n");
     printf("[GRAVITY] Resolving SpringBoard icon lists...\n");
 
     uint64_t mgr = gl_icon_manager(ctrl);
@@ -1442,6 +1513,26 @@ bool gravitylite_apply_in_session(GravityLiteConfig config)
         if (gl_ptr_seen(listView, candidates, candidateCount)) continue;
         if (!gl_view_has_visible_window_rect(listView)) continue;
         candidates[candidateCount++] = listView;
+    }
+
+    // Capture-count diagnosis: 8 home items in the 2026-12-29 user log
+    // could be a widget-heavy page or a capture miss. Log every
+    // candidate with its visible-rect state and icon-view count, and
+    // do not let a non-visible direct candidate win over a visible
+    // page list.
+    for (int i = 0; i < candidateCount; i++) {
+        uint64_t probe[256] = {0};
+        int n = sb_collect_views_main(candidates[i], iconViewCls, probe, 256);
+        printf("[GRAVITY] diag candidate %d/%d list=0x%llx visibleRect=%d iconViews=%d%s\n",
+               i + 1, candidateCount, (unsigned long long)candidates[i],
+               gl_view_has_visible_window_rect(candidates[i]) ? 1 : 0, n,
+               candidates[i] == direct ? " (direct)" : "");
+    }
+    if (candidateCount > 1 && r_is_objc_ptr(direct) &&
+        !gl_view_has_visible_window_rect(direct)) {
+        for (int i = 1; i < candidateCount; i++) candidates[i - 1] = candidates[i];
+        candidates[candidateCount - 1] = direct;
+        printf("[GRAVITY] diag direct candidate not visible; visible pages first\n");
     }
 
     bool homeBuilt = false;
@@ -1571,6 +1662,9 @@ static int gl_reacquire_gravity_ptrs(void)
 bool gravitylite_update_gravity_angle_in_session(double angle, double magnitude)
 {
     if (!(angle == angle) || !(magnitude == magnitude)) return false;
+    // A dead/zero motion feed must not switch gravity off: keep the
+    // magnitude installed at apply time instead.
+    if (magnitude < 0.1) return false;
     int count = __atomic_load_n(&s_gravity_ptr_count, __ATOMIC_SEQ_CST);
     if (count <= 0) count = gl_reacquire_gravity_ptrs();
     if (count <= 0) return false;
