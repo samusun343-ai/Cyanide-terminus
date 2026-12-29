@@ -522,22 +522,6 @@ static void gl_set_array_views_alpha(uint64_t views, double alpha)
     }
 }
 
-static int gl_unhide_icon_array(uint64_t icons)
-{
-    uint64_t count = gl_array_count(icons);
-    if (count > 256) count = 256;
-
-    int restored = 0;
-    for (uint64_t i = 0; i < count; i++) {
-        uint64_t icon = gl_array_object(icons, i);
-        if (!r_is_objc_ptr(icon)) continue;
-        gl_set_bool(icon, "setHidden:", false);
-        gl_reset_transform(icon);
-        restored++;
-    }
-    return restored;
-}
-
 static int gl_restore_live_items(uint64_t items, uint64_t parents, uint64_t frames)
 {
     uint64_t count = gl_array_count(items);
@@ -1427,7 +1411,6 @@ bool gravitylite_stop_in_session(void)
         uint64_t liveItems = gl_dict_get(group, "liveItems");
         uint64_t liveParents = gl_dict_get(group, "liveParents");
         uint64_t liveFrames = gl_dict_get(group, "liveFrames");
-        uint64_t originalIcons = gl_dict_get(group, "originalIcons");
         uint64_t sources   = gl_dict_get(group, "sources");
         uint64_t pauseAssertions = gl_dict_get(group, "pauseAssertions");
         uint64_t originalFrames  = gl_dict_get(group, "originalFrames");
@@ -1494,7 +1477,6 @@ bool gravitylite_stop_in_session(void)
             }
         }
         gl_restore_live_items(liveItems, liveParents, liveFrames);
-        restoredIcons += gl_unhide_icon_array(originalIcons);
         gl_set_array_views_alpha(sources, 1.0);
         if (r_is_objc_ptr(listView)) {
             // Only snapshot groups hid the list; live groups never

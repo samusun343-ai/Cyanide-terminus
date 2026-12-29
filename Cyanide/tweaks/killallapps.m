@@ -19,11 +19,22 @@
 // add the IDA static address of the C function and invoke by address with
 // do_remote_call_stable_addr.
 //
-// Static addresses below come from
-//   /System/Library/CoreServices/SpringBoard.app/SpringBoard
-// in iPhone17,2 iOS 26.0.1 dyld_shared_cache_arm64e.
-static const uint64_t kStaticAllApplicationsIMP = 0x21d58dbb4ULL;  // -[SBApplicationController allApplications]
-static const uint64_t kStaticKillApplication    = 0x21d651064ULL;  // _SBWorkspaceKillApplication
+// Static addresses are per-OS-build: the delta between the two symbols
+// differs between builds, so using another build's pair calls a wrong
+// address in SpringBoard. Only builds verified against the real binary
+// are listed; anything else refuses to resolve.
+//   iOS 26.0.1 (iPhone17,2 dyld_shared_cache_arm64e)
+//   iOS 27.0.1 24A446 (iPhone18,5, nlist of extracted SpringBoard)
+typedef struct {
+    NSInteger major;
+    NSInteger minor;
+    uint64_t allApplicationsIMP;  // -[SBApplicationController allApplications]
+    uint64_t killApplication;     // _SBWorkspaceKillApplication
+} KillAllStaticAddrs;
+static const KillAllStaticAddrs kStaticAddrs[] = {
+    { 26, 0, 0x21d58dbb4ULL, 0x21d651064ULL },
+    { 27, 0, 0x224b346d4ULL, 0x224cb17b0ULL },
+};
 
 static uint64_t gSBKillAppAddr = 0;
 
@@ -48,13 +59,35 @@ static uint64_t resolve_sb_workspace_kill_addr(void)
         return 0;
     }
     uint64_t imp = native_strip(impSigned);
-    if (imp < kStaticAllApplicationsIMP) {
-        printf("[KILLALL] resolve: IMP 0x%llx below static base 0x%llx; cache shape changed?\n",
-               imp, kStaticAllApplicationsIMP);
+    NSOperatingSystemVersion v =
+        NSProcessInfo.processInfo.operatingSystemVersion;
+    const KillAllStaticAddrs *addrs = NULL;
+    for (size_t i = 0; i < sizeof(kStaticAddrs) / sizeof(kStaticAddrs[0]); i++) {
+        if (kStaticAddrs[i].major == v.majorVersion &&
+            kStaticAddrs[i].minor == v.minorVersion) {
+            addrs = &kStaticAddrs[i];
+            break;
+        }
+    }
+    if (!addrs) {
+        printf("[KILLALL] resolve: no verified static addresses for iOS %ld.%ld; refusing wrong-address call\n",
+               (long)v.majorVersion, (long)v.minorVersion);
         return 0;
     }
-    uint64_t slide = imp - kStaticAllApplicationsIMP;
-    gSBKillAppAddr = kStaticKillApplication + slide;
+    if (imp < addrs->allApplicationsIMP) {
+        printf("[KILLALL] resolve: IMP 0x%llx below static base 0x%llx; cache shape changed?\n",
+               imp, addrs->allApplicationsIMP);
+        return 0;
+    }
+    uint64_t slide = imp - addrs->allApplicationsIMP;
+    // A slide that is not page-aligned means the IMP does not correspond
+    // to the verified static address; refuse rather than call garbage.
+    if (slide & 0x3fffULL) {
+        printf("[KILLALL] resolve: slide 0x%llx not page-aligned; refusing\n",
+               slide);
+        return 0;
+    }
+    gSBKillAppAddr = addrs->killApplication + slide;
     printf("[KILLALL] resolved SBWorkspaceKillApplication imp=0x%llx slide=0x%llx -> addr=0x%llx\n",
            imp, slide, gSBKillAppAddr);
     return gSBKillAppAddr;
