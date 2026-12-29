@@ -6107,6 +6107,7 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
         return -1;
     }
     RC_DEBUG("[%s:%d] targetTask=%#llx selfTask=%#llx\n",
+             __FUNCTION__, __LINE__, g_RC_taskAddr, selfTask);
 
     // Dummy thread + TRO learn deliberately precede exception-port /
     // excguard preparation: the 85f50f1 run latched a garbled KRW read
@@ -6216,7 +6217,6 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
         remote_call_note_init_failure(RemoteCallInitFailureLocalThread, targetPid);
         return -1;
     }
-             __FUNCTION__, __LINE__, g_RC_taskAddr, selfTask);
 
     mach_port_t firstExceptionPort = create_exception_port();
     mach_port_t secondExceptionPort = create_exception_port();
