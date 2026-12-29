@@ -9911,19 +9911,33 @@ static void settings_schedule_live_apply_for_key(NSString *key)
     if (settings_key_is_gravitylite(key)) {
         if ([d boolForKey:kSettingsGravityLiteEnabled] && g_springboard_rc_ready) {
             dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                bool ok = false;
+                bool appliedNow = false;
+                GravityLiteConfig config = {0};
                 @synchronized (settings_rc_lock()) {
                     if (settings_cleanup_in_progress() || !g_springboard_rc_ready) return;
-                    bool ok = settings_app_state_is_foreground()
-                        ? settings_arm_gravitylite_for_background_start_locked(d, "live settings")
-                        : settings_apply_gravitylite_from_defaults_locked(d);
+                    // Foreground: arm for background start (the async
+                    // worker starts the tilt feed). Background: apply
+                    // now and start the tilt feed below. There used to
+                    // be a second, unreachable copy of this handler that
+                    // was the only one starting/stopping the feed.
+                    appliedNow = !settings_app_state_is_foreground();
+                    ok = appliedNow
+                        ? settings_apply_gravitylite_from_defaults_locked(d)
+                        : settings_arm_gravitylite_for_background_start_locked(d, "live settings");
+                    config = settings_gravitylite_config_from_defaults(d);
                     settings_mark_tweak_applied(kSettingsGravityLiteEnabled,
                                                 ok && [d boolForKey:kSettingsGravityLiteEnabled]);
                     printf("[SETTINGS] live Gravity Lite apply result=%d\n", ok);
+                }
+                if (ok && appliedNow) {
+                    settings_start_gravity_motion(config.magnitude, config.explosionForce);
                 }
                 settings_notify_package_queue_changed_async();
             });
         } else if (![d boolForKey:kSettingsGravityLiteEnabled]) {
             __sync_lock_test_and_set(&g_gravitylite_background_armed, 0);
+            settings_stop_gravity_motion();
             settings_mark_tweak_applied(kSettingsGravityLiteEnabled, NO);
             settings_notify_package_queue_changed_async();
             if (g_springboard_rc_ready) {
@@ -10076,42 +10090,6 @@ static void settings_schedule_live_apply_for_key(NSString *key)
                         } else {
                             quickloader_stop_in_session();
                         }
-                    }
-                });
-            }
-        }
-        return;
-    }
-
-    if (settings_key_is_gravitylite(key)) {
-        if ([d boolForKey:kSettingsGravityLiteEnabled] && g_springboard_rc_ready) {
-            dispatch_async(dispatch_get_global_queue(0, 0), ^{
-                bool ok = false;
-                GravityLiteConfig config = {0};
-                @synchronized (settings_rc_lock()) {
-                    if (settings_cleanup_in_progress() || !g_springboard_rc_ready) return;
-                    ok = settings_app_state_is_foreground()
-                        ? settings_arm_gravitylite_for_background_start_locked(d, "live settings")
-                        : settings_apply_gravitylite_from_defaults_locked(d);
-                    config = settings_gravitylite_config_from_defaults(d);
-                    settings_mark_tweak_applied(kSettingsGravityLiteEnabled,
-                                                ok && [d boolForKey:kSettingsGravityLiteEnabled]);
-                    printf("[SETTINGS] live Gravity Lite apply result=%d\n", ok);
-                }
-                if (ok && !settings_app_state_is_foreground()) {
-                    settings_start_gravity_motion(config.magnitude, config.explosionForce);
-                }
-                settings_notify_package_queue_changed_async();
-            });
-        } else if (![d boolForKey:kSettingsGravityLiteEnabled]) {
-            __sync_lock_test_and_set(&g_gravitylite_background_armed, 0);
-            settings_stop_gravity_motion();
-            settings_mark_tweak_applied(kSettingsGravityLiteEnabled, NO);
-            settings_notify_package_queue_changed_async();
-            if (g_springboard_rc_ready) {
-                dispatch_async(dispatch_get_global_queue(0, 0), ^{
-                    @synchronized (settings_rc_lock()) {
-                        if (g_springboard_rc_ready) gravitylite_stop_in_session();
                     }
                 });
             }
