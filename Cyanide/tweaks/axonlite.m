@@ -505,8 +505,12 @@ static bool axn_vc_looks_like_notification_list(uint64_t vc)
         return false;
     }
 
+    // iOS 27: NCNotificationCombinedListViewController is gone from the
+    // 24A446 binaries; CSCombinedListViewController is its successor
+    // (CoverSheet), still wrapping NCNotificationStructuredListViewController.
     if (axn_is_kind_of_named_class(vc, "NCNotificationStructuredListViewController") ||
-        axn_is_kind_of_named_class(vc, "NCNotificationCombinedListViewController")) {
+        axn_is_kind_of_named_class(vc, "NCNotificationCombinedListViewController") ||
+        axn_is_kind_of_named_class(vc, "CSCombinedListViewController")) {
         return true;
     }
 
@@ -2844,6 +2848,13 @@ static void axn_apply_filter(uint64_t clvc, uint64_t tick)
     bool selectionChanged = strcmp(gAxonSelectedBundle, gAxonLastAppliedFilter) != 0;
     uint64_t model = r_is_objc_ptr(gAxonListModel) ? gAxonListModel : 0;
     bool canRestore = r_is_objc_ptr(model) && gAxonModelCanPrivateInsert;
+    // iOS 27 fallback: if the list model lost _insertNotificationRequest:,
+    // restore through the combined controller's postNotificationRequest:
+    // (declared on CSCombinedListViewController in 24A446 CoverSheet). It
+    // goes through filtering/animation, unlike the private insert.
+    bool restoreViaPost = !canRestore && r_is_objc_ptr(gAxonCombined) &&
+        r_responds_main(gAxonCombined, "postNotificationRequest:");
+    if (restoreViaPost) canRestore = true;
 
     if (selectionChanged) {
         printf("[AXONLITE] filter begin tick=%llu desired=%s prev=%s tracked=%d restoreVia=%s\n",
@@ -2851,7 +2862,7 @@ static void axn_apply_filter(uint64_t clvc, uint64_t tick)
                gAxonSelectedBundle[0] ? gAxonSelectedBundle : "All",
                gAxonLastAppliedFilter[0] ? gAxonLastAppliedFilter : "All",
                gAxonRequestCount,
-               canRestore ? "model._insert" : "none");
+               canRestore ? (restoreViaPost ? "combined.post" : "model._insert") : "none");
         axn_show_spinner(true);
         gAxonSpinnerHoldTicks = 2;
     }
@@ -2889,7 +2900,10 @@ static void axn_apply_filter(uint64_t clvc, uint64_t tick)
                 restoreSkipped++;
                 continue;
             }
-            if (r_msg2_main_async(model, "_insertNotificationRequest:", e->request, 0, 0, 0)) {
+            if (r_msg2_main_async(restoreViaPost ? gAxonCombined : model,
+                                  restoreViaPost ? "postNotificationRequest:"
+                                                 : "_insertNotificationRequest:",
+                                  e->request, 0, 0, 0)) {
                 e->hiddenByAxon = false;
                 inserted++;
                 fired = true;
