@@ -77,6 +77,63 @@ static void sbis_dict_set(uint64_t dict, const char *keyName, uint64_t value)
     r_msg2(key, "release", 0, 0, 0, 0);
 }
 
+static uint64_t sbis_noarg_invocation(uint64_t target, const char *selName)
+{
+    if (!r_is_objc_ptr(target) || !selName || !r_responds(target, selName)) return 0;
+    uint64_t sel = r_sel(selName);
+    if (!sel) return 0;
+    uint64_t signature = r_msg2_main(target, "methodSignatureForSelector:", sel, 0, 0, 0);
+    if (!r_is_objc_ptr(signature)) return 0;
+    uint64_t invCls = r_class("NSInvocation");
+    uint64_t invocation = r_is_objc_ptr(invCls)
+        ? r_msg2_main(invCls, "invocationWithMethodSignature:", signature, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(invocation)) return 0;
+    uint64_t retained = r_msg2_main(invocation, "retain", 0, 0, 0, 0);
+    if (r_is_objc_ptr(retained)) invocation = retained;
+    r_msg2_main(invocation, "setTarget:", target, 0, 0, 0);
+    r_msg2_main(invocation, "setSelector:", sel, 0, 0, 0);
+    r_msg2_main(invocation, "retainArguments", 0, 0, 0, 0);
+    return invocation;
+}
+
+// Proper route first: SBPrototypeController owns an XPC connection to the
+// prototyping UI server (PTUIServer showPrototypingUI/addPrototypingWindow,
+// com.apple.internal.prototyped). Ask it to create the connection and send
+// showPrototypingUI through the proxy. Returns true only when a proxy
+// existed and accepted the message; the daemon is internal-build
+// infrastructure, so on customer builds this normally fails and the
+// in-process overlay below is the fallback.
+static bool sbis_try_proper_route(uint64_t controller)
+{
+    if (!r_is_objc_ptr(controller)) return false;
+    if (r_responds(controller, "_createConnection"))
+        r_msg2_main(controller, "_createConnection", 0, 0, 0, 0);
+    uint64_t connection = 0;
+    // _prototypingUIServerConnection ivar
+    {
+        uint64_t name = r_alloc_str("_prototypingUIServerConnection");
+        (void)name;
+        if (name) r_free(name);
+    }
+    connection = r_ivar_value(controller, "_prototypingUIServerConnection");
+    printf("[SBINTERNAL] diag: proper route connection=0x%llx\n",
+           (unsigned long long)connection);
+    if (!r_is_objc_ptr(connection)) return false;
+    if (!r_responds(connection, "remoteObjectProxy")) return false;
+    uint64_t proxy = r_msg2_main(connection, "remoteObjectProxy", 0, 0, 0, 0);
+    printf("[SBINTERNAL] diag: proper route proxy=0x%llx\n",
+           (unsigned long long)proxy);
+    if (!r_is_objc_ptr(proxy)) return false;
+    if (r_responds(proxy, "addPrototypingWindow"))
+        r_msg2_main(proxy, "addPrototypingWindow", 0, 0, 0, 0);
+    if (r_responds(proxy, "showPrototypingUI")) {
+        r_msg2_main(proxy, "showPrototypingUI", 0, 0, 0, 0);
+        log_user("[SBINTERNAL] showPrototypingUI sent via PTUIServer proxy.\n");
+        return true;
+    }
+    return false;
+}
+
 bool sb_internal_settings_hide_in_session(void)
 {
     uint64_t app = sbis_app();
@@ -125,6 +182,7 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
             rootSettings = 0;
         }
     }
+    uint64_t prototypeController = 0;
     if (!r_is_objc_ptr(rootSettings)) {
         uint64_t controllerCls = r_class("SBPrototypeController");
         uint64_t controller = r_is_objc_ptr(controllerCls)
@@ -135,6 +193,7 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
         if (r_is_objc_ptr(controller) && r_responds(controller, "rootSettings")) {
             rootSettings = r_msg2_main(controller, "rootSettings", 0, 0, 0, 0);
         }
+        prototypeController = controller;
         printf("[SBINTERNAL] diag: SBPrototypeController=0x%llx rootSettings=0x%llx\n",
                (unsigned long long)controller, (unsigned long long)rootSettings);
     }
@@ -142,6 +201,8 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
         log_user("[SBINTERNAL] No root settings object found; nothing changed.\n");
         return false;
     }
+    if (sbis_try_proper_route(prototypeController)) return true;
+    printf("[SBINTERNAL] diag: proper route unavailable, in-process overlay fallback\n");
 
     // PTUISettingsController (PrototypeToolsUI, linked into SpringBoard).
     uint64_t settingsCls = r_class("PTUISettingsController");
@@ -201,12 +262,74 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
             r_msg2_main(window, "setWindowScene:", scene, 0, 0, 0);
         }
     }
+    // Force the settings UI to load and lay out; a black screen with only
+    // the dismiss check means the table never populated.
+    if (r_responds(settingsVC, "loadViewIfNeeded"))
+        r_msg2_main(settingsVC, "loadViewIfNeeded", 0, 0, 0, 0);
+    uint64_t settingsView = r_responds(settingsVC, "view")
+        ? r_msg2_main(settingsVC, "view", 0, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(settingsView)) {
+        r_msg2_main_raw(settingsView, "setFrame:", &bounds, sizeof(bounds),
+                        NULL, 0, NULL, 0, NULL, 0);
+        uint64_t colorCls = r_class("UIColor");
+        uint64_t bg = r_is_objc_ptr(colorCls)
+            ? r_msg2_main(colorCls, "systemBackgroundColor", 0, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(bg) && r_responds(settingsView, "setBackgroundColor:"))
+            r_msg2_main(settingsView, "setBackgroundColor:", bg, 0, 0, 0);
+        if (r_responds(settingsView, "layoutIfNeeded"))
+            r_msg2_main(settingsView, "layoutIfNeeded", 0, 0, 0, 0);
+        uint64_t subviews = r_responds(settingsView, "subviews")
+            ? r_msg2_main(settingsView, "subviews", 0, 0, 0, 0) : 0;
+        uint64_t subCount = r_is_objc_ptr(subviews) && r_responds(subviews, "count")
+            ? r_msg2_main(subviews, "count", 0, 0, 0, 0) : 0;
+        printf("[SBINTERNAL] diag: settingsView=0x%llx subviews=%llu\n",
+               (unsigned long long)settingsView, (unsigned long long)subCount);
+    }
     double level = 2000.0; // above alert/status; below nothing user-facing
     r_msg2_main_raw(window, "setWindowLevel:", &level, sizeof(level),
                     NULL, 0, NULL, 0, NULL, 0);
     r_msg2_main(window, "setRootViewController:", settingsVC, 0, 0, 0);
     r_msg2_main(window, "setHidden:", 0, 0, 0, 0);
     r_msg2_main(window, "makeKeyAndVisible", 0, 0, 0, 0);
+
+    // Guaranteed close path: our own button hides the window through a
+    // frozen invocation, independent of the controller's dismiss button.
+    {
+        uint64_t buttonCls = r_class("UIButton");
+        uint64_t button = r_is_objc_ptr(buttonCls)
+            ? r_msg2_main(buttonCls, "buttonWithType:", 1 /* system */, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(button)) {
+            struct { double x, y, w, h; } frame = {16, 54, 88, 40};
+            r_msg2_main_raw(button, "setFrame:", &frame, sizeof(frame),
+                            NULL, 0, NULL, 0, NULL, 0);
+            uint64_t title = r_nsstr_retained("Close");
+            if (r_is_objc_ptr(title)) {
+                r_msg2_main(button, "setTitle:forState:", title, 0, 0, 0);
+                r_msg2(title, "release", 0, 0, 0, 0);
+            }
+            uint64_t colorCls = r_class("UIColor");
+            uint64_t bg = r_is_objc_ptr(colorCls)
+                ? r_msg2_main(colorCls, "systemOrangeColor", 0, 0, 0, 0) : 0;
+            if (r_is_objc_ptr(bg) && r_responds(button, "setBackgroundColor:"))
+                r_msg2_main(button, "setBackgroundColor:", bg, 0, 0, 0);
+            uint64_t hideInv = sbis_noarg_invocation(window, "resignKeyWindow");
+            // setHidden: needs an argument; use a no-arg helper instead:
+            // orderOut: hides the window.
+            if (!r_is_objc_ptr(hideInv))
+                hideInv = sbis_noarg_invocation(window, "orderOut:");
+            else {
+                uint64_t orderOut = sbis_noarg_invocation(window, "orderOut:");
+                if (r_is_objc_ptr(orderOut)) hideInv = orderOut;
+            }
+            if (r_is_objc_ptr(hideInv) && r_responds(button, "addTarget:action:forControlEvents:"))
+                r_msg2_main(button, "addTarget:action:forControlEvents:",
+                            hideInv, r_sel("invoke"), 1 /* touchUpInside */, 0);
+            if (r_responds(window, "addSubview:"))
+                r_msg2_main(window, "addSubview:", button, 0, 0, 0);
+            printf("[SBINTERNAL] diag: close button installed inv=0x%llx\n",
+                   (unsigned long long)hideInv);
+        }
+    }
 
     uint64_t dictCls = r_class("NSMutableDictionary");
     uint64_t state = r_is_objc_ptr(dictCls)
