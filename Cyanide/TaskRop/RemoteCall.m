@@ -4824,16 +4824,23 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
     // (single mega-line, then 3 %.*s chunks; the verdict printf
     // right after survived every run). Plain short lines in the
     // surviving style, each flushed.
+    // Logger pacing (30ms between diagnostic lines): 5 consecutive
+    // runs lost every compound/short diagnostic line printed in a
+    // tight burst before the verdict, while the burst-last verdict
+    // and kernel-read-separated zoneprobe lines survived. Add
+    // delays so each line lands in its own logger read window.
     printf("[RC] td0 canon=%#llx irg=%s%u phys=%#llx havePA=%d troPA=%#llx\n",
            (unsigned long long)canonTro, irgOk ? "ok" : "FAIL", probeTag,
            (unsigned long long)krw_physmap_base(), (int)havePA,
            (unsigned long long)troPA);
     fflush(stdout);
+    usleep(30000);
     printf("[RC] td1 zones tro=%u/%u/%u proc=%u/%u/%u thr=%u/%u/%u\n",
            krw_tro_zone_elemsize, krw_tro_zone_hdr, krw_tro_zone_epp,
            krw_proc_zone_elemsize, krw_proc_zone_hdr, krw_proc_zone_epp,
            krw_thread_zone_elemsize, krw_thread_zone_hdr, krw_thread_zone_epp);
     fflush(stdout);
+    usleep(30000);
 
     struct IrgSample {
         const char *label; uint64_t raw; uint64_t elemCanon; uint64_t pa;
@@ -4892,6 +4899,7 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                sp->label, (unsigned long long)sp->raw, sp->want,
                sp->plain, (unsigned long long)sp->pa);
         fflush(stdout);
+        usleep(30000);
     }
     int matchCnt[2][3] = {{0}};
     for (int form = 0; form < 2; form++)
@@ -4910,6 +4918,7 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
            matchCnt[0][0], matchCnt[0][1], matchCnt[0][2],
            matchCnt[1][0], matchCnt[1][1], matchCnt[1][2]);
     fflush(stdout);
+    usleep(30000);
     int bestForm = -1, bestRule = -1, nMatch = 0;
     for (int form = 0; form < 2; form++)
         for (int rule = 0; rule < 3; rule++)
@@ -4945,6 +4954,7 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
            nMatch, (unsigned long long)heldRaw, heldWant, heldPred,
            heldMatch, heldAvail);
     fflush(stdout);
+    usleep(30000);
 
     bool confirm = (nPlain >= 2) || (heldAvail && heldMatch);
     if (!havePA || nMatch != 1 || !confirm) {
