@@ -289,7 +289,7 @@ bool mascot_apply_in_session(MascotConfig config)
         ? r_msg2_main(screenCls, "mainScreen", 0, 0, 0, 0) : 0;
     if (r_is_objc_ptr(mainScreen)) {
         r_msg2_main_struct_ret(mainScreen, "bounds", &screen, sizeof(screen),
-                               NULL, 0, NULL, 0, NULL, 0);
+                               NULL, 0, NULL, 0, NULL, 0, NULL, 0);
     }
     double startX = screen.w - size - 12;
     double startY = screen.h - size - bottomInset;
