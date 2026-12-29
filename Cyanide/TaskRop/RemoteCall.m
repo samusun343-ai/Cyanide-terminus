@@ -5358,8 +5358,14 @@ static uint64_t rc_retag_thread_entry(uint64_t v) {
         if (wide) return 0;  // stored-form bits are not the granule tag
         return v;
     }
-    if (!g_rc_thread_tag) return v;
-    return (v & 0x0000ffffffffffffULL) | ((0xf0ULL | g_rc_thread_tag) << 56);
+    // No single-tag splice (#140): thread-zone tags are per-element
+    // (device neighbour-tag fault: expected f4, read f5), so a
+    // zone-wide learned tag would present wrong-tag forms; with
+    // strict-shape present_ok trust those would reach the carrier
+    // and fault. ff entries stay ff -- the canonical gate refuses
+    // cleanly in-window until the IRG model arms per-element forms.
+    (void)g_rc_thread_tag;
+    return v;
 }
 
 static void rc_learn_thread_tag(uint64_t thread) {
