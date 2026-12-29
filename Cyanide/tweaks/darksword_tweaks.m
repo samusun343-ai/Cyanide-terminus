@@ -40,7 +40,9 @@ static bool ds_use_applib_a13_fastpath(void)
 
 // Stored in Cyanide's defaults as
 //   { pid, boot, tweaks: { name: [ { t, a, o, p, n, obj, cls } ] } }
-// t: "w" memory write (n bytes at a), "m" method swap (a = Method), "x" a
+// t: "w" memory write (n bytes at a), "m" method swap (a = Method), "t" the
+// App Library trailing-controllers array (a = SBHIconManager, o = the array
+// retained at apply time, handed back through its setter on undo), "x" a
 // marker for a tweak undone by code rather than by values (double-tap).
 // o: the value before any tweak changed it, p: the value the tweak wrote.
 // Numbers are hex strings: signed IMPs don't fit a plist integer.
@@ -161,6 +163,24 @@ void darksword_journal_write(uint64_t addr, const void *newValue, int size,
 static void ds_journal_method(uint64_t method, uint64_t origImp, uint64_t patchedImp)
 {
     ds_journal_record(@"m", method, origImp, patchedImp, 8, 0, 0);
+}
+
+// Is there already a journal entry of this type at this address, under any
+// tweak? Used before retaining an object solely so undo can hand it back:
+// a second apply must not retain a second copy nobody will release.
+static bool ds_journal_has(NSString *type, uint64_t addr)
+{
+    @synchronized (kDSJournalKey) {
+        NSMutableDictionary *journal = ds_journal_load();
+        if (!ds_journal_is_for(journal, remote_call_current_pid())) return false;
+        NSString *a = ds_hex(addr);
+        for (NSString *name in journal[@"tweaks"]) {
+            for (NSDictionary *e in journal[@"tweaks"][name]) {
+                if ([e[@"t"] isEqual:type] && [e[@"a"] isEqual:a]) return true;
+            }
+        }
+        return false;
+    }
 }
 
 bool darksword_tweak_undo_pending(DSTweak tweak)
@@ -455,6 +475,73 @@ static bool ds_set_trailing_controllers(uint64_t obj, uint64_t value, const char
     return ds_poke_pointer_ivar(obj, cls, "_trailingCustomViewControllers", value);
 }
 
+// iOS 27: SBHIconManager is the only readwrite owner of the trailing custom
+// view controllers (@property (copy) NSArray *trailingCustomViewControllers,
+// SBHIconManager.h:199). SBRootFolderController and SBRootFolderView declare
+// the same property readonly (SBRootFolderController.h:94,
+// SBRootFolderView.h:84), so sending the plural setter to them -- the old
+// 27 path -- relies on an undeclared private setter and can desync the
+// derived copies from the manager. Clear it on the manager through its real
+// setter (which does the page teardown/relayout an ivar poke skips), verify
+// by reading the count back, and journal the original array (type "t",
+// retained) so undo can hand the exact controllers back through the same
+// setter instead of leaving the page missing until a respring.
+static bool ds_clear_mgr_trailing_controllers(uint64_t mgr, uint64_t emptyArr)
+{
+    if (!r_is_objc_ptr(mgr) || !r_is_objc_ptr(emptyArr)) return false;
+    if (!r_responds(mgr, "setTrailingCustomViewControllers:") ||
+        !r_responds(mgr, "trailingCustomViewControllers")) {
+        printf("[DST:APPLIB] iconManager trailingCustomViewControllers "
+               "accessors unavailable\n");
+        return false;
+    }
+
+    uint64_t orig = r_msg2_main_retained(mgr, "trailingCustomViewControllers");
+    uint64_t origCount = r_is_objc_ptr(orig)
+        ? r_msg2_main(orig, "count", 0, 0, 0, 0) : 0;
+    bool origCountOK = r_last_main_ok();
+    printf("[DST:APPLIB] iconManager trailingCustomViewControllers "
+           "count=%llu (readable=%d)\n",
+           (unsigned long long)origCount, origCountOK);
+    if (origCountOK && origCount == 0) {
+        if (r_is_objc_ptr(orig)) r_release(orig);
+        return true;   // already clear; nothing to journal or restore
+    }
+
+    r_msg2_main(mgr, "setTrailingCustomViewControllers:", emptyArr, 0, 0, 0);
+    if (!r_last_main_ok()) {
+        printf("[DST:APPLIB] iconManager setTrailingCustomViewControllers: "
+               "reply unknown\n");
+        if (r_is_objc_ptr(orig)) r_release(orig);
+        return false;
+    }
+    uint64_t after = r_msg2_main_retained(mgr, "trailingCustomViewControllers");
+    uint64_t afterCount = r_is_objc_ptr(after)
+        ? r_msg2_main(after, "count", 0, 0, 0, 0) : 0;
+    bool verified = r_last_main_ok() && afterCount == 0;
+    if (r_is_objc_ptr(after)) r_release(after);
+    printf("[DST:APPLIB] iconManager trailingCustomViewControllers cleared "
+           "verified=%d\n", verified);
+    if (!verified) {
+        if (r_is_objc_ptr(orig)) r_release(orig);
+        return false;
+    }
+    if (r_is_objc_ptr(orig) && origCountOK) {
+        if (ds_journal_has(@"t", mgr)) {
+            // An earlier apply already retained the stock array for undo.
+            r_release(orig);
+        } else {
+            // Keep the retain from r_msg2_main_retained: undo releases it
+            // after handing the array back. If SpringBoard dies first, the
+            // journal is dropped with it and so is the retain.
+            ds_journal_record(@"t", mgr, orig, emptyArr, 8, mgr, 0);
+        }
+    } else if (r_is_objc_ptr(orig)) {
+        r_release(orig);
+    }
+    return true;
+}
+
 static bool ds_set_trailing_controller(uint64_t obj, uint64_t value, const char *tag)
 {
     if (!r_is_objc_ptr(obj)) return false;
@@ -567,9 +654,175 @@ static bool ds_force_method_zero(const char *className, const char *selectorName
     }
     uint64_t oldIMP = r_dlsym_call(R_TIMEOUT, "method_setImplementation",
                                    method, falseIMP, 0, 0, 0, 0, 0, 0);
-    printf("[DST:APPLIB] hooked %s.%s oldIMP=0x%llx\n", className, selectorName, oldIMP);
+    printf("[DST:APPLIB] hooked %s.%s oldIMP=0x%llx\n", className, selectorName, (unsigned long long)oldIMP);
     if (oldIMP) ds_journal_method(method, oldIMP, falseIMP);
     return oldIMP != 0;
+}
+
+// Wake/backlight on iOS 27: the settings object the old code poked is not the
+// shared one. -[SBScreenWakeAnimationController
+// _animationSettingsForBacklightChangeSource:isWake:] builds scaled copies of
+// the SBFWakeAnimationSettings sub-settings (27.0.1/24A446 SpringBoard
+// disassembly: it reads +_animationSpeedForBacklightChangeSource:isWake: and
+// passes it to the copy calls), so writing _backlightFadeDuration /
+// _speedMultiplierForWake / _contentWakeSettings on the returned object
+// changes a throwaway copy and the next wake recomputes from stock values.
+// The ivars and setters do exist on SBFWakeAnimationSettings in
+// SpringBoardFoundation; they are just not reachable through that getter.
+//
+// The two class methods below are the funnel every wake/sleep computation
+// goes through, including SpringBoard's own internal calls (they dispatch
+// through objc_msgSend stubs, so a method-table swap is seen internally):
+//   +[SBScreenWakeAnimationController backlightFadeDurationForSource:isWake:]
+//       = settings.backlightFadeDuration / animationSpeed
+//   +[SBScreenWakeAnimationController
+//       _animationSpeedForBacklightChangeSource:isWake:]
+//       = (source 47 ? speedMultiplierForMagicKeyboardExtended
+//          : source 20 ? speedMultiplierForLiftToWake : 1)
+//         * (isWake ? speedMultiplierForWake : 1)
+// (SBScreenWakeAnimationController.h:56-57, both + (double)...(long long,
+// _Bool).) Swapping their IMPs for donor IMPs that return a constant double
+// therefore zeroes the fade and makes the wake animation effectively
+// instant, for every source. Note the speed must be large, never 0: it is a
+// divisor in backlightFadeDurationForSource:isWake:, so 0 would make the
+// stock computation return +inf.
+//
+// A double-returning donor cannot be -[NSObject isProxy] (that answers in
+// w0; d0 would be whatever the caller left there). The donors used here were
+// verified in the 27.0.1 binaries and ignore self and both arguments:
+//   0.0  -[SBHTodayViewController scrollPageOffsetForButtonsInEditingMode]
+//        (readonly double property, SBHTodayViewController.h:96; IMP is
+//        "movi v0.2d, #0; ret" in SpringBoardHome)
+//   92.0 +[SBDockIconListView defaultHeight]
+//        (SBDockIconListView.h:16; IMP is "fmov d0, #92.0; ret")
+//   15.0 +[BLSFidelityThreshold secondsFidelityThreshold] (fallback;
+//        BLSFidelityThreshold.h:15; IMP is "fmov d0, #15.0; ret")
+// The swap is verified by calling the target selector afterwards and
+// reading the double back; a donor that does not produce the required value
+// on this build is rolled back to the original IMP immediately, so an
+// unverified gadget is never left installed. The original IMP is journaled
+// (type "m") before verification, so disable/undo restores it through the
+// existing journal path even if verification itself is interrupted.
+typedef enum { DSWakeDonorZero, DSWakeDonorLarge } DSWakeDonorKind;
+
+static uint64_t ds_method_imp(uint64_t cls, const char *selectorName, bool classMethod)
+{
+    uint64_t selector = r_sel(selectorName);
+    if (!r_is_objc_ptr(cls) || !selector) return 0;
+    uint64_t method = r_dlsym_call(R_TIMEOUT,
+                                   classMethod ? "class_getClassMethod"
+                                               : "class_getInstanceMethod",
+                                   cls, selector, 0, 0, 0, 0, 0, 0);
+    return method
+        ? r_dlsym_call(R_TIMEOUT, "method_getImplementation",
+                       method, 0, 0, 0, 0, 0, 0, 0)
+        : 0;
+}
+
+// Read +[SBScreenWakeAnimationController <selectorName> source isWake:] as a
+// double. The class object is the receiver, so the method signature (and its
+// double return) comes from the metaclass, as with iconContentScale in
+// darksword_layout.m.
+static bool ds_read_wake_class_double(uint64_t cls, const char *selectorName,
+                                      long long source, bool isWake, double *out)
+{
+    _Bool wake = isWake ? 1 : 0;
+    double value = 0.0;
+    if (!r_msg2_main_struct_ret(cls, selectorName, &value, sizeof(value),
+                                &source, sizeof(source),
+                                &wake, sizeof(wake),
+                                NULL, 0, NULL, 0)) {
+        return false;
+    }
+    *out = value;
+    return true;
+}
+
+static bool ds_swap_wake_class_double(const char *selectorName,
+                                      const char *donorClassName,
+                                      const char *donorSelectorName,
+                                      bool donorIsClassMethod,
+                                      DSWakeDonorKind kind)
+{
+    uint64_t cls = r_class("SBScreenWakeAnimationController");
+    uint64_t selector = r_sel(selectorName);
+    uint64_t donorCls = r_class(donorClassName);
+    uint64_t donorIMP = ds_method_imp(donorCls, donorSelectorName,
+                                      donorIsClassMethod);
+    if (!r_is_objc_ptr(cls) || !selector || !donorIMP) {
+        printf("[DST:WAKE] hook %s unavailable (cls=0x%llx donor %s.%s=0x%llx)\n",
+               selectorName, (unsigned long long)cls, donorClassName,
+               donorSelectorName, (unsigned long long)donorIMP);
+        return false;
+    }
+    uint64_t method = r_dlsym_call(R_TIMEOUT, "class_getClassMethod",
+                                   cls, selector, 0, 0, 0, 0, 0, 0);
+    if (!method) {
+        printf("[DST:WAKE] hook %s: class method not found\n", selectorName);
+        return false;
+    }
+    uint64_t oldIMP = r_dlsym_call(R_TIMEOUT, "method_setImplementation",
+                                   method, donorIMP, 0, 0, 0, 0, 0, 0);
+    if (!oldIMP) {
+        printf("[DST:WAKE] hook %s: method_setImplementation failed\n",
+               selectorName);
+        return false;
+    }
+    // Journal first: if the readback below cannot run, undo can still put
+    // the original IMP back. When this is a re-apply over our own donor,
+    // ds_journal_record keeps the stock IMP recorded the first time.
+    ds_journal_method(method, oldIMP, donorIMP);
+
+    // Verify for a wake and a sleep source: the donor ignores both
+    // arguments, so both must read back the required constant.
+    bool verified = true;
+    for (int isWake = 0; isWake <= 1 && verified; isWake++) {
+        double value = 0.0;
+        if (!ds_read_wake_class_double(cls, selectorName, 0, isWake != 0,
+                                       &value)) {
+            printf("[DST:WAKE] hook %s readback failed (isWake=%d)\n",
+                   selectorName, isWake);
+            verified = false;
+            break;
+        }
+        bool ok = kind == DSWakeDonorZero ? fabs(value) < 1.0e-9
+                                          : value >= 10.0;
+        printf("[DST:WAKE] hooked %s via %s.%s isWake=%d -> %f verified=%d\n",
+               selectorName, donorClassName, donorSelectorName, isWake,
+               value, ok);
+        verified = ok;
+    }
+    if (!verified) {
+        // Never leave an unverified donor installed. The journal entry stays
+        // but its patched IMP no longer matches, so undo skips it.
+        r_dlsym_call(R_TIMEOUT, "method_setImplementation",
+                     method, oldIMP, 0, 0, 0, 0, 0, 0);
+        printf("[DST:WAKE] hook %s rolled back to original IMP 0x%llx\n",
+               selectorName, (unsigned long long)oldIMP);
+        return false;
+    }
+    return true;
+}
+
+static bool ds_zero_backlight_fade_imp(void)
+{
+    return ds_swap_wake_class_double(
+        "backlightFadeDurationForSource:isWake:",
+        "SBHTodayViewController", "scrollPageOffsetForButtonsInEditingMode",
+        false, DSWakeDonorZero);
+}
+
+static bool ds_zero_wake_speed_imp(void)
+{
+    if (ds_swap_wake_class_double(
+            "_animationSpeedForBacklightChangeSource:isWake:",
+            "SBDockIconListView", "defaultHeight", true, DSWakeDonorLarge)) {
+        return true;
+    }
+    return ds_swap_wake_class_double(
+        "_animationSpeedForBacklightChangeSource:isWake:",
+        "BLSFidelityThreshold", "secondsFidelityThreshold",
+        true, DSWakeDonorLarge);
 }
 
 static bool ds_disable_app_library_singular_path(uint64_t mgr,
@@ -823,10 +1076,72 @@ bool darksword_tweak_disable_app_library_in_session(void)
     }
 
     ok = false;
-    ok |= ds_set_trailing_controllers(rootFC, emptyArr, "rootFolderController");
+    if (ds_ios_major_version() >= 27) {
+        // iOS 27 (24A446 headers): none of setAppLibraryAllowed: /
+        // setAllowsAppLibrary: / setAppLibraryEnabled: / setLibraryEnabled: /
+        // setShowsAppLibrary: exists; isAppLibraryAllowed is a readonly
+        // computed property on SBHomeScreenController
+        // (SBHomeScreenController.h:207). The writable state is the
+        // manager's trailingCustomViewControllers (SBHIconManager.h:199,
+        // copy/readwrite; rootFolderController/rootFolderView are readonly
+        // derivations), so clear it there through the real setter.
+        ok = ds_clear_mgr_trailing_controllers(mgr, emptyArr);
 
-    if (r_is_objc_ptr(rootView)) {
-        ok |= ds_set_trailing_controllers(rootView, emptyArr, "rootFolderView");
+        // Overscroll presentation is separate state on the same manager
+        // (@property _Bool canPresentOverscrollLibraryForPageTransition,
+        // SBHIconManager.h:203). Poke the ivar so the journal can restore
+        // the exact original byte; the setter alone would not be journaled.
+        uint64_t mgrCls = ds_object_class(mgr);
+        bool overscrollOK = ds_poke_bool_ivar(
+            mgr, mgrCls, "_canPresentOverscrollLibraryForPageTransition",
+            false);
+        printf("[DST:APPLIB] iconManager canPresentOverscrollLibrary "
+               "cleared=%d\n", overscrollOK);
+
+        // Gate hooks, the iOS 17 idea with the iOS 27 names and owners.
+        // Clearing the array removes the current page; these stop the
+        // manager from sourcing it again on the next relayout and keep the
+        // page control consistent. All are readonly getters in the 27.0.1
+        // headers, forced to NO/0 with the journaled isProxy swap, so undo
+        // restores the stock IMPs:
+        //   SBIconController     -isAppLibrarySupported
+        //                        (SBIconController.h:99,122)
+        //   SBHomeScreenController -isAppLibrarySupported / -isAppLibraryAllowed
+        //                        (SBHomeScreenController.h:206-207,335,387;
+        //                        isAppLibraryAllowed moved here from
+        //                        SBIconController, where 27 no longer has it)
+        //   SBRootFolderView     -trailingCustomPageCount
+        //                        (SBRootFolderView.h:312; the iOS 17
+        //                        _trailingCustomPageCount lost its underscore)
+        //   SBHLibraryViewController -shouldBeIndicatedInPageControl
+        //                        (SBHLibraryViewController.h:116; owned by the
+        //                        library view controller itself, NOT by
+        //                        SBRootFolderView as the iOS 17
+        //                        _trailingCustomViewShouldBeIndicatedInPageControl
+        //                        was -- hooking it on the folder view would
+        //                        silently find no method)
+        int gateHooks = 0;
+        gateHooks += ds_force_method_zero("SBIconController",
+                                          "isAppLibrarySupported");
+        gateHooks += ds_force_method_zero("SBHomeScreenController",
+                                          "isAppLibrarySupported");
+        gateHooks += ds_force_method_zero("SBHomeScreenController",
+                                          "isAppLibraryAllowed");
+        gateHooks += ds_force_method_zero("SBRootFolderView",
+                                          "trailingCustomPageCount");
+        gateHooks += ds_force_method_zero("SBHLibraryViewController",
+                                          "shouldBeIndicatedInPageControl");
+        printf("[DST:APPLIB] iOS 27 gate hooks installed=%d/5 "
+               "mgrTrailing=%d overscroll=%d\n", gateHooks, ok, overscrollOK);
+        // The manager clear is the load-bearing step; gates alone (page
+        // still sourced but counted as 0) are not claimed as success.
+        ok = ok && gateHooks > 0;
+    } else {
+        ok |= ds_set_trailing_controllers(rootFC, emptyArr, "rootFolderController");
+
+        if (r_is_objc_ptr(rootView)) {
+            ok |= ds_set_trailing_controllers(rootView, emptyArr, "rootFolderView");
+        }
     }
 
     if (!ok && ds_ios_major_version() != 17) {
@@ -866,8 +1181,13 @@ bool darksword_tweak_disable_icon_fly_in_in_session(void)
     }
 
     bool ok = false;
-    // Stock iOS 27 has a dedicated setter; use it instead of relying on the
-    // private animation ivars that are the iOS 17 approach.
+    // No disableIconFlyInAnimation: exists in the iOS 27.0.1 (24A446)
+    // extracted material (SpringBoard/SpringBoardHome/CoverSheet headers and
+    // dylib strings searched; audit-enabled-missing129.md P3-7) -- an earlier
+    // comment here claimed a stock 27 setter, which the material does not
+    // support. The responds-guarded probe stays only as a cross-version
+    // candidate: on 27 it misses safely and the ivar pokes plus the
+    // SBCoverSheetIconFlyInAnimator hook below do the work.
     if (r_responds(mgr, "disableIconFlyInAnimation:")) {
         r_msg2(mgr, "disableIconFlyInAnimation:", 1, 0, 0, 0);
         ok = true;
@@ -1215,6 +1535,18 @@ bool darksword_tweak_zero_backlight_fade_in_session(void)
     darksword_journal_begin(DSTweakBacklightFade);
     printf("[DST:BLF] zeroing backlight fade durations\n");
 
+    // Primary path (verified on 27.0.1, readback-checked on any build):
+    // swap +backlightFadeDurationForSource:isWake: for a constant-0 donor.
+    // The ivar path below pokes the scaled copies returned by
+    // _animationSettingsForBacklightChangeSource:isWake:, which does not
+    // persist on iOS 27; it remains only as the fallback for builds where
+    // the class-method swap cannot be verified.
+    if (ds_zero_backlight_fade_imp()) {
+        printf("[DST:BLF] result=1 (IMP swap)\n");
+        return true;
+    }
+    printf("[DST:BLF] IMP swap unavailable; falling back to ivar pokes\n");
+
     uint64_t ctrl = ds_wake_animation_controller();
     uint64_t selFetch = r_sel("_animationSettingsForBacklightChangeSource:isWake:");
     if (!r_is_objc_ptr(ctrl) || !selFetch) {
@@ -1273,6 +1605,22 @@ bool darksword_tweak_zero_wake_animation_in_session(void)
 {
     darksword_journal_begin(DSTweakWakeAnimation);
     printf("[DST:WAKE] zeroing wake animation\n");
+
+    // Primary path (verified on 27.0.1, readback-checked on any build):
+    // a large constant animation speed (the divisor every wake duration is
+    // scaled by) plus a zero backlight fade, matching what the old ivar
+    // pokes intended (_speedMultiplierForWake/_speedMultiplierForLiftToWake
+    // = 1000, _backlightFadeDuration = 0) but on the shared computation
+    // instead of a throwaway settings copy. Both swaps are journaled; if
+    // only one takes, the result is failure and undo restores that one.
+    bool speedOK = ds_zero_wake_speed_imp();
+    bool fadeOK = ds_zero_backlight_fade_imp();
+    if (speedOK || fadeOK) {
+        printf("[DST:WAKE] result=%d (IMP swap speed=%d fade=%d)\n",
+               speedOK && fadeOK, speedOK, fadeOK);
+        return speedOK && fadeOK;
+    }
+    printf("[DST:WAKE] IMP swaps unavailable; falling back to ivar pokes\n");
 
     uint64_t ctrl = ds_wake_animation_controller();
     uint64_t selFetch = r_sel("_animationSettingsForBacklightChangeSource:isWake:");
@@ -2196,6 +2544,23 @@ bool darksword_tweak_undo_in_session(DSTweak tweak)
         uint64_t addr = ds_unhex(e[@"a"]);
         uint64_t orig = ds_unhex(e[@"o"]);
         uint64_t patched = ds_unhex(e[@"p"]);
+        if ([type isEqualToString:@"t"]) {
+            // App Library: addr is the SBHIconManager, orig the trailing
+            // controllers array retained at apply time. Hand it back through
+            // the manager's real setter (the readwrite owner on iOS 27), then
+            // drop the retain that kept it alive for exactly this.
+            if (!r_is_objc_ptr(addr) || !r_is_objc_ptr(orig) ||
+                !r_responds(addr, "setTrailingCustomViewControllers:")) {
+                changed++;
+                continue;
+            }
+            r_msg2_main(addr, "setTrailingCustomViewControllers:",
+                        orig, 0, 0, 0);
+            if (!r_last_main_ok()) { changed++; continue; }
+            r_release(orig);
+            restored++;
+            continue;
+        }
         if ([type isEqualToString:@"m"]) {
             uint64_t current = r_dlsym_call(R_TIMEOUT, "method_getImplementation",
                                             addr, 0, 0, 0, 0, 0, 0, 0);

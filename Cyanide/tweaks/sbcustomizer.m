@@ -1085,7 +1085,14 @@ static SBCCapacityResult set_page_icon_capacity(uint64_t listView, int desired, 
                    tag, capacitySetters[i], desired);
             return SBCCapacityUnknown;
         }
+        // The model here is an SBIconListModel, whose capacity getter on
+        // iOS 27 is maxNumberOfIcons (@property (readonly) unsigned long
+        // long maxNumberOfIcons, SBIconListModel.h:53). maximumIconCount is
+        // SBIconListView's property (SBIconListView.h:117), not the model's,
+        // and maxIconCount / maximumNumberOfIcons exist in no 27.0.1 header;
+        // they stay as guarded candidates for older builds only.
         const char *capacityGetters[] = {
+            "maxNumberOfIcons",
             "maximumIconCount",
             "maxIconCount",
             "maximumNumberOfIcons",
