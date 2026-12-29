@@ -133,6 +133,29 @@ static uint64_t flx_unlock_options(bool turnOnScreenFirst, bool wakeOnly, bool s
     return options;
 }
 
+// iOS 27.0.1 (24A446): SBLockScreenManager has no
+// -biometricAuthenticationCoordinator getter; the coordinator moved
+// behind SBLockScreenCoordinator (manager ivar _lockScreenCoordinator,
+// whose biometricAuthenticationCoordinator property is declared in the
+// SpringBoard headers). Try the old getter first for older versions.
+static uint64_t flx_biometric_coordinator(uint64_t manager)
+{
+    if (!r_is_objc_ptr(manager)) return 0;
+    if (r_responds(manager, "biometricAuthenticationCoordinator")) {
+        uint64_t coordinator = r_msg2_main(manager, "biometricAuthenticationCoordinator", 0, 0, 0, 0);
+        if (r_is_objc_ptr(coordinator)) return coordinator;
+    }
+    uint64_t lockCoordinator = r_ivar_value(manager, "_lockScreenCoordinator");
+    if (!r_is_objc_ptr(lockCoordinator) && r_responds(manager, "lockScreenCoordinator")) {
+        lockCoordinator = r_msg2_main(manager, "lockScreenCoordinator", 0, 0, 0, 0);
+    }
+    if (r_is_objc_ptr(lockCoordinator) &&
+        r_responds(lockCoordinator, "biometricAuthenticationCoordinator")) {
+        return r_msg2_main(lockCoordinator, "biometricAuthenticationCoordinator", 0, 0, 0, 0);
+    }
+    return 0;
+}
+
 static void flx_log_state(const char *stage)
 {
     uint64_t manager = flx_shared_instance("SBLockScreenManager");
@@ -158,8 +181,7 @@ static void flx_log_state(const char *stage)
     flx_bool_message_main(userAuth, "isAuthenticated", &userAuthenticated);
     flx_bool_message_main(userAuth, "hasPasscodeSet", &hasPasscode);
 
-    uint64_t coordinator = r_responds(manager, "biometricAuthenticationCoordinator") ?
-        r_msg2_main(manager, "biometricAuthenticationCoordinator", 0, 0, 0, 0) : 0;
+    uint64_t coordinator = flx_biometric_coordinator(manager);
     bool coordinatorAuthenticated = false;
     bool coordinatorEnabled = false;
     bool coordinatorUnlockingDisabled = false;
@@ -401,8 +423,7 @@ static bool flx_attempt_biometric_unlock(void)
     }
 
     bool any = false;
-    uint64_t coordinator = r_responds(manager, "biometricAuthenticationCoordinator") ?
-        r_msg2_main(manager, "biometricAuthenticationCoordinator", 0, 0, 0, 0) : 0;
+    uint64_t coordinator = flx_biometric_coordinator(manager);
     if (r_is_objc_ptr(coordinator) &&
         r_responds(manager, "biometricAuthenticationCoordinator:requestsUnlockWithIntent:")) {
         any = true;
@@ -853,8 +874,7 @@ static uint64_t flx_unlock_timer_invocation(uint64_t manager)
         if (r_is_objc_ptr(invocation)) return invocation;
     }
 
-    uint64_t coordinator = r_responds(manager, "biometricAuthenticationCoordinator") ?
-        r_msg2_main(manager, "biometricAuthenticationCoordinator", 0, 0, 0, 0) : 0;
+    uint64_t coordinator = flx_biometric_coordinator(manager);
     if (r_is_objc_ptr(coordinator) &&
         r_responds(manager, "biometricAuthenticationCoordinator:requestsUnlockWithIntent:")) {
         uint64_t intent = kFastLockXBiometricUnlockIntentDismiss;
@@ -1214,8 +1234,7 @@ bool fastlockx_lite_probe_in_session(void)
 
     uint64_t lockManager = flx_shared_instance("SBLockScreenManager");
     uint64_t biometric = flx_shared_instance("SBUIBiometricResource");
-    uint64_t coordinator = r_is_objc_ptr(lockManager) && r_responds(lockManager, "biometricAuthenticationCoordinator") ?
-        r_msg2_main(lockManager, "biometricAuthenticationCoordinator", 0, 0, 0, 0) : 0;
+    uint64_t coordinator = flx_biometric_coordinator(lockManager);
 
     bool hasUnlock = r_is_objc_ptr(lockManager) &&
                      r_responds(lockManager, "unlockUIFromSource:withOptions:");
