@@ -20,6 +20,7 @@
 #import "../LogTextView.h"
 #import "../FBAppContainers.h"
 #import <errno.h>
+#import <string.h>
 #import <sys/xattr.h>
 #import <stdio.h>
 #import <unistd.h>
@@ -225,10 +226,32 @@ const LaraPrefToggle *lara_pref_toggles(void)
     return kLaraPrefToggles;
 }
 
+// CFPreferences compares the AnyApplication domain by pointer
+// identity, not string equality, so a same-named CFString we create
+// is treated as a literal domain and silently misses. Resolve the
+// real constant pointer inside SpringBoard for that domain.
+static uint64_t lara_pref_domain(const char *domain)
+{
+    if (!domain) return 0;
+    if (strcmp(domain, "kCFPreferencesAnyApplication") != 0)
+        return r_cfstr(domain);
+    uint64_t name = r_alloc_str("kCFPreferencesAnyApplication");
+    uint64_t sym = name ? r_dlsym_call(R_TIMEOUT, "dlsym", (uint64_t)-2,
+                                       name, 0, 0, 0, 0, 0, 0) : 0;
+    if (name) r_free(name);
+    uint64_t value = sym ? remote_read64(sym) : 0;
+    if (!r_is_objc_ptr(value)) {
+        printf("[LARA] kCFPreferencesAnyApplication constant unresolved (sym 0x%llx); pref unavailable\n",
+               sym);
+        return 0;
+    }
+    return value;
+}
+
 int lara_pref_get_in_session(const LaraPrefToggle *t)
 {
     if (!t || !t->key) return -1;
-    uint64_t key = r_cfstr(t->key), domain = r_cfstr(t->domain);
+    uint64_t key = r_cfstr(t->key), domain = lara_pref_domain(t->domain);
     if (!key || !domain) return -1;
     r_dlsym_call(R_TIMEOUT, "CFPreferencesAppSynchronize", domain, 0, 0, 0, 0, 0, 0, 0);
     uint64_t value = r_dlsym_call(R_TIMEOUT, "CFPreferencesCopyAppValue", key, domain, 0, 0, 0, 0, 0, 0);
@@ -242,7 +265,7 @@ int lara_pref_get_in_session(const LaraPrefToggle *t)
 bool lara_pref_set_in_session(const LaraPrefToggle *t, bool on)
 {
     if (!t || !t->key) return false;
-    uint64_t key = r_cfstr(t->key), domain = r_cfstr(t->domain);
+    uint64_t key = r_cfstr(t->key), domain = lara_pref_domain(t->domain);
     uint64_t clsNumber = r_class("NSNumber");
     if (!key || !domain || !r_is_objc_ptr(clsNumber)) return false;
     // Off removes the key (back to the iOS default) rather than storing NO.
