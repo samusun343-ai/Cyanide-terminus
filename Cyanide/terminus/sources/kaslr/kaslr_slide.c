@@ -587,7 +587,8 @@ static size_t squeeze(void)
 	/* iPhone16,1 (15 Pro) was jetsammed near 5.4 GiB resident during the
 	 * initial fill (Terminus PR #33); keep more headroom on it. iPhone17,2
 	 * has the RAM and kernel layout of iPhone17,1 but no test report. Other
-	 * targets keep the 384 MiB default. */
+	 * targets keep the 384 MiB default. iPhone18,5 (17e) jetsams on the
+	 * uncapped fill like iPhone18,3, so it takes the capped hold too. */
 	char machine[32] = {0};
 	size_t mlen = sizeof machine;
 	sq_app_margin = SQ_APP_MARGIN;
@@ -597,7 +598,8 @@ static size_t squeeze(void)
 			sq_app_margin = 1536ull << 20;
 		} else if (strcmp(machine, "iPhone17,1") == 0 ||
 			   strcmp(machine, "iPhone17,2") == 0 ||
-			   strcmp(machine, "iPhone18,3") == 0) {
+			   strcmp(machine, "iPhone18,3") == 0 ||
+			   strcmp(machine, "iPhone18,5") == 0) {
 			sq_app_margin = SQ_CAPPED_MARGIN;
 			sq_hold_max = capped_hold();
 		}
