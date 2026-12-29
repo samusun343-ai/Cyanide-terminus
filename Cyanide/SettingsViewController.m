@@ -11303,7 +11303,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL cleanupDisabledSpringBoardTweaks = settings_disabled_applied_springboard_cleanup_needed(d);
             NSSet<NSString *> *scopedKeys = pendingOnly ? settings_run_only_keys() : nil;
             BOOL undoDarkTweaks = settings_dark_tweaks_undo_needed(d, scopedKeys);
-            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
+            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
             BOOL needsSpringBoard = needsSpringBoardWork || forceSpringBoardRefresh;
 
             BOOL hasRunWork = patchSandboxExt || runPowercuff || resetPowercuff || runCarPlaySiri || needsSpringBoard || terminusSelfTest;
@@ -11339,6 +11339,11 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runFastLockXLite) total++;
             if (runQuickLoader) total++;
             if (runRepoTweaks) total++;
+            if (runLockGlyph) total++;
+            if (runSBInternal) total++;
+            if (runMascot) total++;
+            if (runShyLabels) total++;
+            if (runCozyBadges) total++;
             if (cleanupDisabledSpringBoardTweaks) total++;
             if (undoDarkTweaks) total++;
             NSUInteger step = 0;
@@ -11369,6 +11374,11 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runStageStrip) [enabledTweaks addObject:@"stagestrip"];
             if (runQuickLoader) [enabledTweaks addObject:@"quickloader"];
             if (runRepoTweaks) [enabledTweaks addObject:@"repotweaks"];
+            if (runLockGlyph) [enabledTweaks addObject:@"lockglyph"];
+            if (runSBInternal) [enabledTweaks addObject:@"sb-internal-settings"];
+            if (runMascot) [enabledTweaks addObject:@"mascot"];
+            if (runShyLabels) [enabledTweaks addObject:@"shylabels"];
+            if (runCozyBadges) [enabledTweaks addObject:@"cozybadges"];
             if (cleanupDisabledSpringBoardTweaks) [enabledTweaks addObject:@"cleanup"];
             if (undoDarkTweaks) [enabledTweaks addObject:@"dark-off"];
             if (forceSpringBoardRefresh) [enabledTweaks addObject:@"springboard-refresh"];
@@ -24229,7 +24239,16 @@ void cyanide_present_contact(UIViewController *host)
             [d synchronize];
             printf("[SBINTERNAL] %s requested from section button (rcReady=%d)\n",
                    show ? "show" : "hide", g_springboard_rc_ready);
-            settings_schedule_live_apply_for_key(kSettingsSBInternalSettingsEnabled);
+            if (show && !g_springboard_rc_ready) {
+                // No session yet: establish one through the normal run
+                // pipeline scoped to this tweak, instead of asking the
+                // user to run tweaks separately.
+                printf("[SBINTERNAL] no session; starting scoped run to open\n");
+                settings_run_pending_actions_for_keys(
+                    [NSSet setWithObject:kSettingsSBInternalSettingsEnabled]);
+            } else {
+                settings_schedule_live_apply_for_key(kSettingsSBInternalSettingsEnabled);
+            }
             [self reloadSectionOrAll:SectionSBInternalSettings];
         }
         return;
