@@ -10,6 +10,7 @@
 #import "LogTextView.h"
 #import "AppDelegate.h"            // round 31: cyanide_launch_trace
 #import "SettingsViewController.h"
+#import "tweak_webapp.h"
 #import "tweaks/location_services.h"
 #import "installer/InstallProgressViewController.h"
 #import "UpdateChecker.h"
@@ -903,6 +904,38 @@ static const double kQuietMinPhase = 0.35;   // a phase stays readable at least 
     }
     if (scene_is_carplay_url(url)) {
         [self handleCarPlayURL:url completion:requester broughtToFront:broughtToFront];
+        return;
+    }
+    if ([url.host.lowercaseString isEqualToString:@"tweak"]) {
+        // Independent tweak mini-app icon: navigate to that tweak's own
+        // screen only. Applying stays an in-app action, so arbitrary web
+        // pages opening this link cannot apply anything.
+        NSString *identifier = [url.path stringByTrimmingCharactersInSet:
+                                NSCharacterSet.whitespaceCharacterSet];
+        if ([identifier hasPrefix:@"/"]) identifier = [identifier substringFromIndex:1];
+        NSDictionary *info = tweak_webapp_info_for_id(identifier.lowercaseString);
+        if (!info) {
+            NSLog(@"[URL] unknown tweak app %@", url);
+            if (requester) requester(NO, @"Unknown tweak.");
+            return;
+        }
+        [self hideQuietCover];
+        UIViewController *top = self.topViewController;
+        UINavigationController *nav = top.navigationController;
+        SettingsViewController *detail = [[SettingsViewController alloc]
+            initWithUnderlyingSection:[info[@"section"] integerValue]
+                          bundleTitle:info[@"name"]];
+        if (nav) {
+            [nav pushViewController:detail animated:YES];
+        } else if (top) {
+            UINavigationController *wrap = [[UINavigationController alloc]
+                                            initWithRootViewController:detail];
+            [top presentViewController:wrap animated:YES completion:nil];
+        }
+        BOOL recover = [url.query containsString:@"recover=1"];
+        log_user("[TWEAKAPP] opened %s%s\n", identifier.UTF8String,
+                 recover ? " (state recovery requested)" : "");
+        if (requester) requester(YES, @"Opened.");
         return;
     }
     if (![url.host.lowercaseString isEqualToString:@"location-services"]) {

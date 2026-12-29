@@ -59,6 +59,7 @@
 #import "tweaks/lockglyph.h"
 #import "tweaks/sb_internal_settings.h"
 #import "tweaks/mascot.h"
+#import "tweak_webapp.h"
 #import "tweaks/appswitchergrid.h"
 #import "tweaks/floatingdock.h"
 #import "tweaks/locked_previews.h"
@@ -17568,6 +17569,42 @@ static NSUInteger settings_tab_index_for_title(UITabBarController *tab, NSString
     return @[];
 }
 
+
+- (void)toggleTweakWebAppIcon:(NSString *)identifier
+{
+    BOOL installed = tweak_webapp_icon_installed(identifier);
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        NSString *error = nil;
+        BOOL ok = installed ? tweak_webapp_remove_icon(identifier, &error)
+                            : tweak_webapp_install_icon(identifier, &error);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            typeof(self) me = weakSelf;
+            if (!me) return;
+            NSString *message = ok
+                ? (installed ? @"Home Screen icon removed."
+                             : @"Home Screen icon added. It stays after reboot; opening it recovers the tweak state.")
+                : (error ?: @"Could not change the Home Screen icon.");
+            UIAlertController *ac = [UIAlertController
+                alertControllerWithTitle:@"Tweak App" message:message
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                   style:UIAlertActionStyleDefault handler:nil]];
+            [me presentViewController:ac animated:YES completion:nil];
+            [me.tableView reloadData];
+        });
+    });
+}
+
+- (NSDictionary *)tweakWebAppRow:(NSString *)identifier
+{
+    BOOL installed = tweak_webapp_icon_installed(identifier);
+    return @{ @"kind": @"button",
+              @"title": installed ? @"Remove Home Screen app" : @"Add as Home Screen app",
+              @"subtitle": @"Independent mini-app icon; survives reboot, recovers state on open.",
+              @"action": [@"tweakapp-" stringByAppendingString:identifier] };
+}
+
 - (NSArray<NSDictionary *> *)gravityLiteRows
 {
     BOOL active = [NSUserDefaults.standardUserDefaults boolForKey:kSettingsGravityLiteEnabled] &&
@@ -17587,6 +17624,7 @@ static NSUInteger settings_tab_index_for_title(UITabBarController *tab, NSString
         @{ @"kind": @"toggle",
            @"key": kSettingsGravityLiteDockEnabled,
            @"title": @"Include Dock" },
+        [self tweakWebAppRow:@"gravitylite"],
         @{ @"kind": @"slider",
            @"key": kSettingsGravityLiteMagnitudePct,
            @"title": @"Gravity strength",
@@ -17986,6 +18024,7 @@ static const NSInteger kPasscodePreviewRow = 1;
            @"subtitle": mediaName(kSettingsLockGlyphFailureMedia), @"action": @"lockglyph-pick-failure" },
         @{ @"kind": @"button", @"title": @"Success sound…",
            @"subtitle": mediaName(kSettingsLockGlyphSound), @"action": @"lockglyph-pick-sound" },
+        [self tweakWebAppRow:@"lockglyph"],
         @{ @"kind": @"button", @"title": @"Clear all media", @"action": @"lockglyph-clear-media",
            @"destructive": @YES },
         @{ @"kind": @"slider", @"key": kSettingsLockGlyphSize, @"title": @"Size",
@@ -18081,6 +18120,7 @@ static const NSInteger kPasscodePreviewRow = 1;
            @"subtitle": model.length ? model.lastPathComponent : @"Built-in character",
            @"action": @"mascot-pick-model" },
         @{ @"kind": @"button", @"title": @"Use built-in character", @"action": @"mascot-clear-model" },
+        [self tweakWebAppRow:@"mascot"],
         @{ @"kind": @"slider", @"key": kSettingsMascotSize, @"title": @"Size",
            @"min": @48, @"max": @200, @"step": @1, @"unit": @"pt", @"default": @96 },
         @{ @"kind": @"slider", @"key": kSettingsMascotSpeedPct, @"title": @"Speed",
@@ -23007,6 +23047,17 @@ void cyanide_present_contact(UIViewController *host)
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath
 {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+
+    if (self.detailMode) {
+        NSArray<NSDictionary *> *rows = [self rowsForSection:indexPath.section];
+        if (indexPath.row < (NSInteger)rows.count) {
+            NSString *action = rows[indexPath.row][@"action"];
+            if ([action hasPrefix:@"tweakapp-"]) {
+                [self toggleTweakWebAppIcon:[action substringFromIndex:@"tweakapp-".length]];
+                return;
+            }
+        }
+    }
 
     if (!self.detailMode) {
         switch ((RootSection)indexPath.section) {
