@@ -4829,13 +4829,19 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
     // tight burst before the verdict, while the burst-last verdict
     // and kernel-read-separated zoneprobe lines survived. Add
     // delays so each line lands in its own logger read window.
-    printf("[RC] td0 canon=%#llx irg=%s%u phys=%#llx havePA=%d troPA=%#llx\n",
+    // EMPIRICAL (full-log read 2026-12-29): in every uploaded log,
+    // [RC]-tagged lines NEVER contain "0x" while [kutils]/[krw]
+    // hex lines survive in bursts; the %d-only verdict line in
+    // this very function survives every run. Mechanism unknown
+    // (logger tag/content filter suspected). Format below avoids
+    // both variables: [td] tag + bare %llx hex without "0x".
+    printf("[td] d0 canon=%llx irg=%s%u phys=%llx havePA=%d troPA=%llx\n",
            (unsigned long long)canonTro, irgOk ? "ok" : "FAIL", probeTag,
            (unsigned long long)krw_physmap_base(), (int)havePA,
            (unsigned long long)troPA);
     fflush(stdout);
     usleep(30000);
-    printf("[RC] td1 zones tro=%u/%u/%u proc=%u/%u/%u thr=%u/%u/%u\n",
+    printf("[td] d1 zones tro=%u/%u/%u proc=%u/%u/%u thr=%u/%u/%u\n",
            krw_tro_zone_elemsize, krw_tro_zone_hdr, krw_tro_zone_epp,
            krw_proc_zone_elemsize, krw_proc_zone_hdr, krw_proc_zone_epp,
            krw_thread_zone_elemsize, krw_thread_zone_hdr, krw_thread_zone_epp);
@@ -4895,7 +4901,7 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                      sp->elemCanon != 0);
         if (sp->plain && rc_pa_for_canon(sp->elemCanon, &sp->pa)) nPlain++;
         else sp->plain = 0;
-        printf("[RC] td2 %s raw=%#llx want=%u plain=%d pa=%#llx\n",
+        printf("[td] d2 %s raw=%llx want=%u plain=%d pa=%llx\n",
                sp->label, (unsigned long long)sp->raw, sp->want,
                sp->plain, (unsigned long long)sp->pa);
         fflush(stdout);
@@ -4913,7 +4919,7 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
                     t == samples[i].want)
                     matchCnt[form][rule]++;
             }
-    printf("[RC] td3 plain=%d combos phys[%d %d %d] wide[%d %d %d]\n",
+    printf("[td] d3 plain=%d combos phys[%d %d %d] wide[%d %d %d]\n",
            nPlain,
            matchCnt[0][0], matchCnt[0][1], matchCnt[0][2],
            matchCnt[1][0], matchCnt[1][1], matchCnt[1][2]);
@@ -4950,7 +4956,7 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
             heldMatch = (heldPred == heldWant);
         }
     }
-    printf("[RC] td4 unan=%d heldRaw=%#llx heldWant=%u heldPred=%u held=%d/%d\n",
+    printf("[td] d4 unan=%d heldRaw=%llx heldWant=%u heldPred=%u held=%d/%d\n",
            nMatch, (unsigned long long)heldRaw, heldWant, heldPred,
            heldMatch, heldAvail);
     fflush(stdout);
