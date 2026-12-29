@@ -136,6 +136,7 @@ static const NSInteger kSecCarPlay          = SectionCarPlay;
 static const NSInteger kSecSwitcherAutoClose = SectionSwitcherAutoClose;
 static const NSInteger kSecLockGlyph        = SectionLockGlyph;
 static const NSInteger kSecSBInternal       = SectionSBInternalSettings;
+static const NSInteger kSecMascot           = SectionMascot;
 
 + (NSArray<Package *> *)allPackages
 {
@@ -427,6 +428,20 @@ static const NSInteger kSecSBInternal       = SectionSBInternalSettings;
                                           isNew:YES];
         sbInternal.settingsSection = kSecSBInternal;
 
+
+        Package *mascot = [[Package alloc] initWithIdentifier:@"com.darksword.mascot"
+                                           name:@"Mascot"
+                               shortDescription:@"A 3D mascot that lives on your screen"
+                                longDescription:@"An original 3D mascot walks along the bottom of your screen — home screen, lock screen and inside apps. Tap it to make it jump.\n\nReplace it with your own 3D model (.scn, .dae, .obj, .usdz) from Files, and adjust size, speed and height in the tweak's settings. Rendering pauses while the screen is dimmed. Applied in memory: a respring sends it home until the next Cyanide run."
+                                        version:version
+                                         author:@"Cyanide"
+                                       category:@"SpringBoard"
+                                     symbolName:@"pawprint.fill"
+                                           kind:PackageInstallKindToggle
+                                     enabledKey:kSettingsMascotEnabled
+                                          isNew:YES];
+        mascot.settingsSection = kSecMascot;
+
         Package *quickLoader = [[Package alloc] initWithIdentifier:@"com.darksword.quickloader"
                                            name:@"QuickLoader"
                                shortDescription:@"Executes custom .js code"
@@ -613,6 +628,7 @@ static const NSInteger kSecSBInternal       = SectionSBInternalSettings;
             autoClose,
             lockGlyph,
             sbInternal,
+            mascot,
             carPlayWithoutSiri,
             quickLoader,
         ];

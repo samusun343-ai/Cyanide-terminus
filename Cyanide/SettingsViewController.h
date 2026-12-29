@@ -49,6 +49,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     SectionLiquidGlass,
     SectionLockGlyph,
     SectionSBInternalSettings,
+    SectionMascot,
     SectionCount,
 };
 
@@ -167,6 +168,7 @@ extern NSString * const kSettingsFastLockXLiteEnabled;
 
 extern NSString * const kSettingsLockGlyphEnabled;
 extern NSString * const kSettingsSBInternalSettingsEnabled;
+extern NSString * const kSettingsMascotEnabled;
 extern NSString * const kSettingsGravityLiteEnabled;
 extern NSString * const kSettingsGravityLiteDockEnabled;
 extern NSString * const kSettingsGravityLiteMagnitudePct;

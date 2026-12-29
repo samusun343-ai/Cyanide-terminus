@@ -58,6 +58,7 @@
 #import "tweaks/gravitylite.h"
 #import "tweaks/lockglyph.h"
 #import "tweaks/sb_internal_settings.h"
+#import "tweaks/mascot.h"
 #import "tweaks/appswitchergrid.h"
 #import "tweaks/floatingdock.h"
 #import "tweaks/locked_previews.h"
@@ -630,6 +631,13 @@ NSString * const kSettingsInstallRightAway = @"InstallRightAway";
 NSString * const kSettingsFastLockXLiteEnabled = @"FastLockXLiteEnabled";
 NSString * const kSettingsLockGlyphEnabled = @"LockGlyphEnabled";
 NSString * const kSettingsSBInternalSettingsEnabled = @"SBInternalSettingsEnabled";
+NSString * const kSettingsMascotEnabled = @"MascotEnabled";
+static NSString * const kSettingsMascotModel = @"MascotModel";
+static NSString * const kSettingsMascotSize = @"MascotSize";
+static NSString * const kSettingsMascotSpeedPct = @"MascotSpeedPct";
+static NSString * const kSettingsMascotBottomInset = @"MascotBottomInset";
+static NSString * const kSettingsMascotWalk = @"MascotWalk";
+static NSString * const kSettingsMascotHideOnLock = @"MascotHideOnLock";
 static NSString * const kSettingsLockGlyphIdleMedia = @"LockGlyphIdleMedia";
 static NSString * const kSettingsLockGlyphScanningMedia = @"LockGlyphScanningMedia";
 static NSString * const kSettingsLockGlyphSuccessMedia = @"LockGlyphSuccessMedia";
@@ -1201,6 +1209,25 @@ static LockGlyphConfig settings_lockglyph_config_from_defaults(NSUserDefaults *d
     return config;
 }
 
+static bool settings_stop_mascot_registered(BOOL springboardWillDie)
+{
+    (void)springboardWillDie;
+    return mascot_stop_in_session();
+}
+
+static MascotConfig settings_mascot_config_from_defaults(NSUserDefaults *d)
+{
+    MascotConfig config = {0};
+    config.modelPath = settings_lockglyph_absolute_path([d stringForKey:kSettingsMascotModel]);
+    config.size = [d doubleForKey:kSettingsMascotSize];
+    double speedPct = [d doubleForKey:kSettingsMascotSpeedPct];
+    config.speed = speedPct > 0 ? speedPct / 100.0 : 1.0;
+    config.bottomInset = [d doubleForKey:kSettingsMascotBottomInset];
+    config.walk = [d boolForKey:kSettingsMascotWalk];
+    config.hideOnLock = [d boolForKey:kSettingsMascotHideOnLock];
+    return config;
+}
+
 static void settings_each_springboard_cleanup_entry(void (^block)(const SettingsSpringBoardTweakCleanupEntry *entry))
 {
     if (!block) return;
@@ -1253,6 +1280,8 @@ static void settings_each_springboard_cleanup_entry(void (^block)(const Settings
         { kSettingsLockGlyphEnabled, "LockGlyph", NULL, settings_stop_lockglyph_registered, lockglyph_forget_remote_state, NULL, NO, NO },
         // BOTH NO: the internal settings window lives in SpringBoard on its own.
         { kSettingsSBInternalSettingsEnabled, "SB Internal Settings", NULL, settings_stop_sbinternal_registered, sb_internal_settings_forget_remote_state, NULL, NO, NO },
+        // BOTH NO: the mascot window/animations live in SpringBoard on their own.
+        { kSettingsMascotEnabled, "Mascot", NULL, settings_stop_mascot_registered, mascot_forget_remote_state, NULL, NO, NO },
         { nil, "Kill All Apps", NULL, NULL, killallapps_forget_remote_state, NULL, NO, NO },
     };
     size_t count = sizeof(entries) / sizeof(entries[0]);
@@ -1587,6 +1616,7 @@ static NSSet<NSString *> *settings_springboard_oneshot_keys(void)
             kSettingsSwitcherAutoCloseEnabled,
             kSettingsLockGlyphEnabled,
             kSettingsSBInternalSettingsEnabled,
+            kSettingsMascotEnabled,
             kSettingsDSDisableAppLibrary,
             kSettingsDSDisableIconFlyIn,
             kSettingsDSHideNewAppDots,
@@ -9334,6 +9364,17 @@ static BOOL settings_key_is_sbinternal(NSString *key)
            [key isEqualToString:kSettingsSBInternalDomain];
 }
 
+static BOOL settings_key_is_mascot(NSString *key)
+{
+    return [key isEqualToString:kSettingsMascotEnabled] ||
+           [key isEqualToString:kSettingsMascotModel] ||
+           [key isEqualToString:kSettingsMascotSize] ||
+           [key isEqualToString:kSettingsMascotSpeedPct] ||
+           [key isEqualToString:kSettingsMascotBottomInset] ||
+           [key isEqualToString:kSettingsMascotWalk] ||
+           [key isEqualToString:kSettingsMascotHideOnLock];
+}
+
 static BOOL settings_key_is_gravitylite(NSString *key)
 {
     return [key isEqualToString:kSettingsGravityLiteEnabled] ||
@@ -10015,6 +10056,34 @@ static void settings_schedule_live_apply_for_key(NSString *key)
         return;
     }
 
+    if (settings_key_is_mascot(key)) {
+        if ([d boolForKey:kSettingsMascotEnabled] && g_springboard_rc_ready) {
+            dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                @synchronized (settings_rc_lock()) {
+                    if (settings_cleanup_in_progress() ||
+                        ![d boolForKey:kSettingsMascotEnabled] ||
+                        !g_springboard_rc_ready) return;
+                    bool ok = mascot_apply_in_session(settings_mascot_config_from_defaults(d));
+                    settings_mark_tweak_applied(kSettingsMascotEnabled,
+                                                ok && [d boolForKey:kSettingsMascotEnabled]);
+                    printf("[SETTINGS] live Mascot apply result=%d\n", ok);
+                }
+                settings_notify_package_queue_changed_async();
+            });
+        } else if (![d boolForKey:kSettingsMascotEnabled]) {
+            settings_mark_tweak_applied(kSettingsMascotEnabled, NO);
+            settings_notify_package_queue_changed_async();
+            if (g_springboard_rc_ready) {
+                dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                    @synchronized (settings_rc_lock()) {
+                        if (g_springboard_rc_ready) mascot_stop_in_session();
+                    }
+                });
+            }
+        }
+        return;
+    }
+
     if (settings_key_is_autoclose(key)) {
         if ([d boolForKey:kSettingsSwitcherAutoCloseEnabled] && g_springboard_rc_ready) {
             dispatch_async(dispatch_get_global_queue(0, 0), ^{
@@ -10618,6 +10687,13 @@ void settings_register_defaults(void)
         kSettingsLockGlyphHideOriginal: @YES,
         kSettingsSBInternalSettingsEnabled: @NO,
         kSettingsSBInternalDomain: @"",
+        kSettingsMascotEnabled: @NO,
+        kSettingsMascotModel: @"",
+        kSettingsMascotSize: @96,
+        kSettingsMascotSpeedPct: @100,
+        kSettingsMascotBottomInset: @24,
+        kSettingsMascotWalk: @YES,
+        kSettingsMascotHideOnLock: @NO,
         kSettingsSwitcherAutoCloseBundles: @"",
         kSettingsInstallRightAway: @YES,
 
@@ -10866,6 +10942,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runAutoClose = settings_enabled_tweak_should_run(d, kSettingsSwitcherAutoCloseEnabled, springBoardPendingOnly);
             BOOL runLockGlyph = settings_enabled_tweak_should_run(d, kSettingsLockGlyphEnabled, springBoardPendingOnly);
             BOOL runSBInternal = settings_enabled_tweak_should_run(d, kSettingsSBInternalSettingsEnabled, springBoardPendingOnly);
+            BOOL runMascot = settings_enabled_tweak_should_run(d, kSettingsMascotEnabled, springBoardPendingOnly);
             BOOL runThemer = settings_enabled_tweak_should_run(d, kSettingsThemerEnabled, springBoardPendingOnly);
             BOOL runSnowBoardLite = settings_enabled_tweak_should_run(d, kSettingsSnowBoardLiteEnabled, springBoardPendingOnly);
             BOOL runLiveWP = settings_enabled_tweak_should_run(d, kSettingsLiveWPEnabled, springBoardPendingOnly);
@@ -11856,6 +11933,15 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                                                     ok && [d boolForKey:kSettingsSBInternalSettingsEnabled]);
                         printf("[SETTINGS] SB Internal Settings result=%d\n", ok);
                         if (!ok) [runWarnings addObject:@"SB Internal Settings"];
+                    }
+
+                    if (runMascot) {
+                        settings_progress(&step, total, "Letting the mascot out");
+                        bool ok = mascot_apply_in_session(settings_mascot_config_from_defaults(d));
+                        settings_mark_tweak_applied(kSettingsMascotEnabled,
+                                                    ok && [d boolForKey:kSettingsMascotEnabled]);
+                        printf("[SETTINGS] Mascot result=%d\n", ok);
+                        if (!ok) [runWarnings addObject:@"Mascot"];
                     }
 
                     if ((sessionLost = settings_run_session_lost_locked())) {
@@ -17984,6 +18070,44 @@ static const NSInteger kPasscodePreviewRow = 1;
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
+- (NSArray<NSDictionary *> *)mascotRows
+{
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *model = [d stringForKey:kSettingsMascotModel];
+    return @[
+        @{ @"kind": @"info", @"title": @"Mascot",
+           @"subtitle": @"A 3D mascot that lives on your screen — home screen, lock screen and inside apps. Tap it to make it jump. Bring your own 3D model (.scn, .dae, .obj, .usdz) or keep the built-in character." },
+        @{ @"kind": @"button", @"title": @"3D model…",
+           @"subtitle": model.length ? model.lastPathComponent : @"Built-in character",
+           @"action": @"mascot-pick-model" },
+        @{ @"kind": @"button", @"title": @"Use built-in character", @"action": @"mascot-clear-model" },
+        @{ @"kind": @"slider", @"key": kSettingsMascotSize, @"title": @"Size",
+           @"min": @48, @"max": @200, @"step": @1, @"unit": @"pt", @"default": @96 },
+        @{ @"kind": @"slider", @"key": kSettingsMascotSpeedPct, @"title": @"Speed",
+           @"min": @25, @"max": @300, @"step": @1, @"unit": @"%", @"default": @100 },
+        @{ @"kind": @"slider", @"key": kSettingsMascotBottomInset, @"title": @"Height from bottom",
+           @"min": @0, @"max": @300, @"step": @1, @"unit": @"pt", @"default": @24 },
+        @{ @"kind": @"toggle", @"key": kSettingsMascotWalk, @"title": @"Walk along the bottom" },
+        @{ @"kind": @"toggle", @"key": kSettingsMascotHideOnLock, @"title": @"Hide on lock screen" },
+    ];
+}
+
+- (void)presentMascotModelPicker
+{
+    NSMutableArray<UTType *> *types = [NSMutableArray array];
+    for (NSString *ext in @[@"scn", @"dae", @"obj", @"usdz", @"usd"]) {
+        UTType *type = [UTType typeWithFilenameExtension:ext];
+        if (type) [types addObject:type];
+    }
+    [types addObject:UTTypeData];
+    UIDocumentPickerViewController *picker =
+        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
+    settings_set_picker_mode(picker, [@"lockglyph:" stringByAppendingString:kSettingsMascotModel]);
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
 - (NSArray<NSDictionary *> *)fastLockXLiteRows
 {
     return @[
@@ -18162,6 +18286,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionLiveWP: return self.liveWPRows;
         case SectionLockGlyph: return self.lockGlyphRows;
         case SectionSBInternalSettings: return self.sbInternalSettingsRows;
+        case SectionMascot: return self.mascotRows;
         case SectionQuickLoader: return self.quickLoaderRows;
         case SectionRepoTweaks: return self.repoTweaksRows;
         default: return @[];
@@ -18195,6 +18320,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"LiveWP",             @"icon": @"play.rectangle.fill",                 @"color": [UIColor systemPurpleColor], @"section": @(SectionLiveWP) },
         @{ @"title": @"LockGlyph",          @"icon": @"lock.circle.fill",                    @"color": [UIColor systemGreenColor],  @"section": @(SectionLockGlyph) },
         @{ @"title": @"SB Internal Settings", @"icon": @"wrench.and.screwdriver.fill",       @"color": [UIColor systemOrangeColor], @"section": @(SectionSBInternalSettings) },
+        @{ @"title": @"Mascot",             @"icon": @"pawprint.fill",                       @"color": [UIColor systemTealColor],   @"section": @(SectionMascot) },
         @{ @"title": @"QuickLoader",        @"icon": @"bolt.fill",                           @"color": [UIColor systemYellowColor], @"section": @(SectionQuickLoader) },
         @{ @"title": @"RepoTweaks",         @"icon": @"tray.and.arrow.down.fill",            @"color": [UIColor systemBlueColor],   @"section": @(SectionRepoTweaks) },
         @{ @"title": @"Powercuff",          @"icon": @"bolt.slash.fill",                     @"color": [UIColor systemOrangeColor], @"section": @(SectionPowercuff) },
@@ -23640,6 +23766,22 @@ void cyanide_present_contact(UIViewController *host)
         if (![row[@"kind"] isEqualToString:@"button"]) return;
         if ([row[@"action"] isEqualToString:@"sbinternal-domain"]) {
             [self presentSBInternalDomainPicker];
+        }
+        return;
+    }
+
+    if (indexPath.section == SectionMascot) {
+        NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
+        if (![row[@"kind"] isEqualToString:@"button"]) return;
+        NSString *action = row[@"action"];
+        if ([action isEqualToString:@"mascot-pick-model"]) {
+            [self presentMascotModelPicker];
+        } else if ([action isEqualToString:@"mascot-clear-model"]) {
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            [d setObject:@"" forKey:kSettingsMascotModel];
+            [d synchronize];
+            settings_schedule_live_apply_for_key(kSettingsMascotModel);
+            [self reloadSectionOrAll:SectionMascot];
         }
         return;
     }
