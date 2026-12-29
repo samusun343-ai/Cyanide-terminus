@@ -6107,102 +6107,20 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
         return -1;
     }
     RC_DEBUG("[%s:%d] targetTask=%#llx selfTask=%#llx\n",
-             __FUNCTION__, __LINE__, g_RC_taskAddr, selfTask);
 
-    mach_port_t firstExceptionPort = create_exception_port();
-    mach_port_t secondExceptionPort = create_exception_port();
-
-    RC_DEBUG("[%s:%d] firstExceptionPort: 0x%x, secondExceptionPort: 0x%x\n", __FUNCTION__, __LINE__, firstExceptionPort, secondExceptionPort);
-
-    if (!firstExceptionPort || !secondExceptionPort)
-    {
-        printf("[%s:%d] Couldn't create exception ports\n", __FUNCTION__, __LINE__);
-        destroy_exception_port(firstExceptionPort);
-        destroy_exception_port(secondExceptionPort);
-        remote_call_note_init_failure(RemoteCallInitFailureExceptionPort, targetPid);
-        return -1;
-    }
-
-    // Make sure the task won't crash after we handle an exception.
-    // Round 21 (T3): save the original task_exc_guard flags; EVERY teardown
-    // path (destroy / abandon / init-failure) restores them — see
-    // rc_restore_task_exc_guard.
-    // Review F-02: per-task refcounted save (rc_excguard_acquire).
-    uint64_t opErrorsBeforeGuard = krw_op_error_count();
-    if (rc_excguard_acquire(remote_call_current_state(), g_RC_taskAddr,
-                            targetPid, process) != 0) {
-        printf("[%s:%d] failed to prepare task_exc_guard for %s task=%#llx\n",
-               __FUNCTION__, __LINE__, process, g_RC_taskAddr);
-        destroy_exception_port(firstExceptionPort);
-        destroy_exception_port(secondExceptionPort);
-        remote_call_note_init_failure(RemoteCallInitFailureTaskGuard, targetPid);
-        return -1;
-    }
-    if (krw_op_error_count() != opErrorsBeforeGuard) {
-        // 85f50f1 device run (2026-12-29): a KRW read during guard
-        // prepare zero-filled + latched (garbled kaddr), init then
-        // failed at the dummy-thread stage and the immediate
-        // init-failure restore write faulted in EL1 memcpy (tag
-        // check panic). Fail closed here instead: origFlags may be
-        // garbage, so orphan the guard ref (restore stays pending
-        // for a verified-task sweep; no immediate write) and abort
-        // BEFORE any further pointer-form-dependent step. Note the
-        // TaskGuard failure class deliberately: LocalThread would
-        // trigger the immediate restore we are avoiding.
-        printf("[RC] init: KRW op-error latched during task_exc_guard "
-               "prepare — orphaning guard ref, aborting init\n");
-        RemoteCallState *rcState = remote_call_current_state();
-        if (rcState) {
-            rc_excguard_orphan(rcState, g_RC_taskAddr,
-                               rcState->excGuardId, "acquire-op-error");
-            atomic_store_explicit(&rcState->excGuardHeld, false,
-                                  memory_order_release);
-        }
-        destroy_exception_port(firstExceptionPort);
-        destroy_exception_port(secondExceptionPort);
-        remote_call_note_init_failure(RemoteCallInitFailureTaskGuard, targetPid);
-        return -1;
-    }
-
-    mach_exception_code_t guardCode = 0;
-    EXC_GUARD_ENCODE_TYPE(guardCode, GUARD_TYPE_MACH_PORT);
-    EXC_GUARD_ENCODE_FLAVOR(guardCode, kGUARD_EXC_INVALID_RIGHT);
-    EXC_GUARD_ENCODE_TARGET(guardCode, 0xf503ULL);  // ??? what is 0xf503 value meaning?
-
-    uint64_t firstPortAddr = task_get_ipc_port_kobject(selfTask, firstExceptionPort);
-    uint64_t secondPortAddr = task_get_ipc_port_kobject(selfTask, secondExceptionPort);
-    if (!firstPortAddr || !secondPortAddr)
-        RC_DEBUG("[%s:%d] exception port kobjects first=%#llx second=%#llx (receive ports may have no kobject)\n",
-                 __FUNCTION__, __LINE__, firstPortAddr, secondPortAddr);
-
-    if (krw_op_error_count() != opErrorsBeforeGuard) {
-        // Same poisoned-read window extended over the exception-port
-        // kobject resolutions: abort with the guard orphaned (no
-        // restore write) rather than entering dummy-thread setup --
-        // and its LocalThread-failure immediate restore -- on
-        // zero-filled kernel data. See acquire-op-error above.
-        printf("[RC] init: KRW op-error latched during port kobject "
-               "resolution — orphaning guard ref, aborting init\n");
-        RemoteCallState *rcState = remote_call_current_state();
-        if (rcState) {
-            rc_excguard_orphan(rcState, g_RC_taskAddr,
-                               rcState->excGuardId, "port-kobject-op-error");
-            atomic_store_explicit(&rcState->excGuardHeld, false,
-                                  memory_order_release);
-        }
-        destroy_exception_port(firstExceptionPort);
-        destroy_exception_port(secondExceptionPort);
-        remote_call_note_init_failure(RemoteCallInitFailureTaskGuard, targetPid);
-        return -1;
-    }
-
+    // Dummy thread + TRO learn deliberately precede exception-port /
+    // excguard preparation: the 85f50f1 run latched a garbled KRW read
+    // inside rc_excguard_acquire and never reached the tro learn at its
+    // old position (after guard+ports), leaving no trodiag. The learn
+    // touches only our own dummy thread, so it is safe here; the abort
+    // paths below cancel the dummy. (Failure notes in this block keep
+    // the LocalThread class; no guard ref is held yet, so the caller's
+    // immediate restore is a no-op.)
     pthread_t dummyThread = NULL;
     void *dummyFunc = dlsym(RTLD_DEFAULT, "getpid");
     if (!dummyFunc) {
         printf("[%s:%d] dlsym(getpid) failed while preparing dummy thread\n",
                __FUNCTION__, __LINE__);
-        destroy_exception_port(firstExceptionPort);
-        destroy_exception_port(secondExceptionPort);
         remote_call_note_init_failure(RemoteCallInitFailureLocalThread, targetPid);
         return -1;
     }
@@ -6212,8 +6130,6 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
     if (dummyErr != 0 || !dummyThread) {
         printf("[%s:%d] pthread_create_suspended_np(dummy) failed err=%d thread=%p\n",
                __FUNCTION__, __LINE__, dummyErr, dummyThread);
-        destroy_exception_port(firstExceptionPort);
-        destroy_exception_port(secondExceptionPort);
         remote_call_note_init_failure(RemoteCallInitFailureLocalThread, targetPid);
         return -1;
     }
@@ -6222,8 +6138,6 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
         printf("[%s:%d] pthread_mach_thread_np(dummy) returned null\n",
                __FUNCTION__, __LINE__);
         pthread_cancel(dummyThread);
-        destroy_exception_port(firstExceptionPort);
-        destroy_exception_port(secondExceptionPort);
         remote_call_note_init_failure(RemoteCallInitFailureLocalThread, targetPid);
         return -1;
     }
@@ -6235,8 +6149,6 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
                __FUNCTION__, __LINE__, dummyThreadMach, dummyThreadAddr);
         pthread_cancel(dummyThread);
         mach_port_deallocate(mach_task_self_, dummyThreadMach);
-        destroy_exception_port(firstExceptionPort);
-        destroy_exception_port(secondExceptionPort);
         remote_call_note_init_failure(RemoteCallInitFailureLocalThread, targetPid);
         return -1;
     }
@@ -6301,11 +6213,109 @@ static int init_remote_call_internal(const char* process, bool useMigFilterBypas
                __FUNCTION__, __LINE__, dummyThreadTro);
         pthread_cancel(dummyThread);
         mach_port_deallocate(mach_task_self_, dummyThreadMach);
-        destroy_exception_port(firstExceptionPort);
-        destroy_exception_port(secondExceptionPort);
         remote_call_note_init_failure(RemoteCallInitFailureLocalThread, targetPid);
         return -1;
     }
+             __FUNCTION__, __LINE__, g_RC_taskAddr, selfTask);
+
+    mach_port_t firstExceptionPort = create_exception_port();
+    mach_port_t secondExceptionPort = create_exception_port();
+
+    RC_DEBUG("[%s:%d] firstExceptionPort: 0x%x, secondExceptionPort: 0x%x\n", __FUNCTION__, __LINE__, firstExceptionPort, secondExceptionPort);
+
+    if (!firstExceptionPort || !secondExceptionPort)
+    {
+        printf("[%s:%d] Couldn't create exception ports\n", __FUNCTION__, __LINE__);
+        destroy_exception_port(firstExceptionPort);
+        destroy_exception_port(secondExceptionPort);
+        pthread_cancel(dummyThread);
+        mach_port_deallocate(mach_task_self_, dummyThreadMach);
+        remote_call_note_init_failure(RemoteCallInitFailureExceptionPort, targetPid);
+        return -1;
+    }
+
+    // Make sure the task won't crash after we handle an exception.
+    // Round 21 (T3): save the original task_exc_guard flags; EVERY teardown
+    // path (destroy / abandon / init-failure) restores them — see
+    // rc_restore_task_exc_guard.
+    // Review F-02: per-task refcounted save (rc_excguard_acquire).
+    uint64_t opErrorsBeforeGuard = krw_op_error_count();
+    if (rc_excguard_acquire(remote_call_current_state(), g_RC_taskAddr,
+                            targetPid, process) != 0) {
+        printf("[%s:%d] failed to prepare task_exc_guard for %s task=%#llx\n",
+               __FUNCTION__, __LINE__, process, g_RC_taskAddr);
+        destroy_exception_port(firstExceptionPort);
+        destroy_exception_port(secondExceptionPort);
+        pthread_cancel(dummyThread);
+        mach_port_deallocate(mach_task_self_, dummyThreadMach);
+        remote_call_note_init_failure(RemoteCallInitFailureTaskGuard, targetPid);
+        return -1;
+    }
+    if (krw_op_error_count() != opErrorsBeforeGuard) {
+        // 85f50f1 device run (2026-12-29): a KRW read during guard
+        // prepare zero-filled + latched (garbled kaddr), init then
+        // failed at the dummy-thread stage and the immediate
+        // init-failure restore write faulted in EL1 memcpy (tag
+        // check panic). Fail closed here instead: origFlags may be
+        // garbage, so orphan the guard ref (restore stays pending
+        // for a verified-task sweep; no immediate write) and abort
+        // BEFORE any further pointer-form-dependent step. Note the
+        // TaskGuard failure class deliberately: LocalThread would
+        // trigger the immediate restore we are avoiding.
+        printf("[RC] init: KRW op-error latched during task_exc_guard "
+               "prepare — orphaning guard ref, aborting init\n");
+        RemoteCallState *rcState = remote_call_current_state();
+        if (rcState) {
+            rc_excguard_orphan(rcState, g_RC_taskAddr,
+                               rcState->excGuardId, "acquire-op-error");
+            atomic_store_explicit(&rcState->excGuardHeld, false,
+                                  memory_order_release);
+        }
+        destroy_exception_port(firstExceptionPort);
+        destroy_exception_port(secondExceptionPort);
+        pthread_cancel(dummyThread);
+        mach_port_deallocate(mach_task_self_, dummyThreadMach);
+        remote_call_note_init_failure(RemoteCallInitFailureTaskGuard, targetPid);
+        return -1;
+    }
+
+    mach_exception_code_t guardCode = 0;
+    EXC_GUARD_ENCODE_TYPE(guardCode, GUARD_TYPE_MACH_PORT);
+    EXC_GUARD_ENCODE_FLAVOR(guardCode, kGUARD_EXC_INVALID_RIGHT);
+    EXC_GUARD_ENCODE_TARGET(guardCode, 0xf503ULL);  // ??? what is 0xf503 value meaning?
+
+    uint64_t firstPortAddr = task_get_ipc_port_kobject(selfTask, firstExceptionPort);
+    uint64_t secondPortAddr = task_get_ipc_port_kobject(selfTask, secondExceptionPort);
+    if (!firstPortAddr || !secondPortAddr)
+        RC_DEBUG("[%s:%d] exception port kobjects first=%#llx second=%#llx (receive ports may have no kobject)\n",
+                 __FUNCTION__, __LINE__, firstPortAddr, secondPortAddr);
+
+    if (krw_op_error_count() != opErrorsBeforeGuard) {
+        // Same poisoned-read window extended over the exception-port
+        // kobject resolutions: abort with the guard orphaned (no
+        // restore write) rather than entering dummy-thread setup --
+        // and its LocalThread-failure immediate restore -- on
+        // zero-filled kernel data. See acquire-op-error above.
+        printf("[RC] init: KRW op-error latched during port kobject "
+               "resolution — orphaning guard ref, aborting init\n");
+        RemoteCallState *rcState = remote_call_current_state();
+        if (rcState) {
+            rc_excguard_orphan(rcState, g_RC_taskAddr,
+                               rcState->excGuardId, "port-kobject-op-error");
+            atomic_store_explicit(&rcState->excGuardHeld, false,
+                                  memory_order_release);
+        }
+        destroy_exception_port(firstExceptionPort);
+        destroy_exception_port(secondExceptionPort);
+        pthread_cancel(dummyThread);
+        mach_port_deallocate(mach_task_self_, dummyThreadMach);
+        remote_call_note_init_failure(RemoteCallInitFailureTaskGuard, targetPid);
+        return -1;
+    }
+
+    // Dummy thread setup + rc_learn_tro_tag moved above (before
+    // exception-port / excguard prep) so trodiag survives a
+    // guard-prepare failure. See the block there.
     mach_port_t threadSelf = mach_thread_self();
     uint64_t selfThreadAddr = task_get_ipc_port_kobject(selfTask, threadSelf);
     if (!is_kaddr_valid(selfThreadAddr)) {
