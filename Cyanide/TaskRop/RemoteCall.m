@@ -4962,6 +4962,38 @@ static uint32_t rc_learn_tro_tag(uint64_t canonTro)
     fflush(stdout);
     usleep(30000);
 
+    // File-channel diagnostics (belt & suspenders): the stdout
+    // logger has eaten every compound diagnostic from this
+    // function for 5 runs; Documents/trodiag.txt rides the same
+    // upload the user already sends. Logger-independent.
+    {
+        NSString *docDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        if (docDir) {
+            NSString *path = [docDir stringByAppendingPathComponent:@"trodiag.txt"];
+            FILE *tf = fopen(path.UTF8String, "a");
+            if (tf) {
+                fprintf(tf, "== learn canon=%llx irg=%d/%u phys=%llx havePA=%d troPA=%llx\n",
+                        (unsigned long long)canonTro, (int)irgOk, probeTag,
+                        (unsigned long long)krw_physmap_base(), (int)havePA,
+                        (unsigned long long)troPA);
+                fprintf(tf, "zones tro=%u/%u/%u proc=%u/%u/%u thr=%u/%u/%u\n",
+                        krw_tro_zone_elemsize, krw_tro_zone_hdr, krw_tro_zone_epp,
+                        krw_proc_zone_elemsize, krw_proc_zone_hdr, krw_proc_zone_epp,
+                        krw_thread_zone_elemsize, krw_thread_zone_hdr, krw_thread_zone_epp);
+                for (int i = 0; i < 3; i++)
+                    fprintf(tf, "sample %s raw=%llx want=%u plain=%d pa=%llx elemCanon=%llx\n",
+                            samples[i].label, (unsigned long long)samples[i].raw,
+                            samples[i].want, samples[i].plain,
+                            (unsigned long long)samples[i].pa,
+                            (unsigned long long)samples[i].elemCanon);
+                fprintf(tf, "plain=%d combos phys %d %d %d wide %d %d %d unan=%d heldRaw=%llx heldWant=%u heldPred=%u held=%d/%d\n",
+                        nPlain, matchCnt[0][0], matchCnt[0][1], matchCnt[0][2],
+                        matchCnt[1][0], matchCnt[1][1], matchCnt[1][2], nMatch,
+                        (unsigned long long)heldRaw, heldWant, heldPred, heldMatch, heldAvail);
+                fclose(tf);
+            }
+        }
+    }
     bool confirm = (nPlain >= 2) || (heldAvail && heldMatch);
     if (!havePA || nMatch != 1 || !confirm) {
         printf("[RC] tro tag learn: NOT arming (havePA=%d unanimous=%d confirm=%d nPlain=%d held=%d/%d); fail-closed\n",
