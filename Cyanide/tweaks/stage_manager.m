@@ -380,6 +380,7 @@ static void sm_apply_phone_geometry(uint64_t state, bool saveOriginals)
         {"windowControlsInlineTopNoSafeAreaEdgeOffset", 10},
         {"windowControlsInlineTopWithSafeAreaEdgeOffset", 10},
         {"partiallyOffscreenWindowMargin", 8},
+        {"rimShadowOpacity", 0},
         {NULL, 0},
     };
     for (int i = 0; doubles[i].name; i++) {
@@ -397,6 +398,54 @@ static void sm_apply_phone_geometry(uint64_t state, bool saveOriginals)
                         sm_call(ws, "allowTrueMaximizeForAllApps"));
     if (r_responds(ws, "setAllowTrueMaximizeForAllApps:"))
         r_msg2_main(ws, "setAllowTrueMaximizeForAllApps:", 0, 0, 0, 0);
+    // Resize/idiom follow (2026-12-30 17:15 JST: square outline,
+    // app UI does not resize properly, Settings etc. not iPhone
+    // size / fat). Rasterized scaling stretches the scene instead
+    // of relayout; first-party apps must keep Phone idiom layout;
+    // live resize must send animated scene size updates on the
+    // grid so apps relayout during/after resize.
+    struct { const char *name; uint64_t value; } bools[] = {
+        {"fakeLaunchFirstPartyAppInPhoneIdiom", 1},
+        {"rasterizeScaledApps", 0},
+        {NULL, 0},
+    };
+    for (int i = 0; bools[i].name; i++) {
+        char key[112], setter[128];
+        snprintf(key, sizeof(key), "geo:%s", bools[i].name);
+        snprintf(setter, sizeof(setter), "set%c%s:",
+                 bools[i].name[0] - 'a' + 'A', bools[i].name + 1);
+        if (saveOriginals)
+            sm_dict_set_num(state, key, sm_call(ws, bools[i].name));
+        if (r_responds(ws, setter))
+            r_msg2_main(ws, setter, bools[i].value, 0, 0, 0);
+        printf("[STAGEMGR] geometry: %s -> %llu (readback %llu)\n",
+               bools[i].name, (unsigned long long)bools[i].value,
+               (unsigned long long)sm_call(ws, bools[i].name));
+    }
+    uint64_t switcherSettings = sm_call(sm_call(sm_app(), "_switcherController"),
+                                        "switcherSettings");
+    struct { const char *name; uint64_t value; } sbools[] = {
+        {"liveResizeUsesGrid", 1},
+        {"liveResizeSendsAnimatedSceneSizeUpdates", 1},
+        {NULL, 0},
+    };
+    for (int i = 0; sbools[i].name; i++) {
+        char key[112], setter[128];
+        snprintf(key, sizeof(key), "geo:%s", sbools[i].name);
+        snprintf(setter, sizeof(setter), "set%c%s:",
+                 sbools[i].name[0] - 'a' + 'A', sbools[i].name + 1);
+        if (saveOriginals)
+            sm_dict_set_num(state, key,
+                            sm_call(switcherSettings, sbools[i].name));
+        if (r_is_objc_ptr(switcherSettings) &&
+            r_responds(switcherSettings, setter))
+            r_msg2_main(switcherSettings, setter, sbools[i].value,
+                        0, 0, 0);
+        printf("[STAGEMGR] geometry: %s -> %llu (readback %llu)\n",
+               sbools[i].name, (unsigned long long)sbools[i].value,
+               (unsigned long long)sm_call(switcherSettings,
+                                           sbools[i].name));
+    }
     printf("[STAGEMGR] geometry verdict: bounds=%.0fx%.0f "
            "minWindow=%.0fx%.0f corner=%.1f maximize=%llu "
            "slideOverEnter=%.2f slideOverExit=%.2f\n",
@@ -429,7 +478,7 @@ static void sm_restore_phone_geometry(uint64_t state)
         "windowControlsInlineLeadingEdgeOffset",
         "windowControlsInlineTopNoSafeAreaEdgeOffset",
         "windowControlsInlineTopWithSafeAreaEdgeOffset",
-        "partiallyOffscreenWindowMargin", NULL};
+        "partiallyOffscreenWindowMargin", "rimShadowOpacity", NULL};
     for (int i = 0; names[i]; i++) {
         char key[112]; bool found = false;
         snprintf(key, sizeof(key), "geo:%s", names[i]);
@@ -442,6 +491,31 @@ static void sm_restore_phone_geometry(uint64_t state)
     if (found && r_responds(ws, "setAllowTrueMaximizeForAllApps:"))
         r_msg2_main(ws, "setAllowTrueMaximizeForAllApps:", maximize,
                     0, 0, 0);
+    const char *boolNames[] = {"fakeLaunchFirstPartyAppInPhoneIdiom",
+        "rasterizeScaledApps", NULL};
+    for (int i = 0; boolNames[i]; i++) {
+        char key[112], setter[128]; bool f = false;
+        snprintf(key, sizeof(key), "geo:%s", boolNames[i]);
+        snprintf(setter, sizeof(setter), "set%c%s:",
+                 boolNames[i][0] - 'a' + 'A', boolNames[i] + 1);
+        uint64_t v = sm_dict_get_num(state, key, &f);
+        if (f && r_responds(ws, setter))
+            r_msg2_main(ws, setter, v, 0, 0, 0);
+    }
+    uint64_t switcherSettings = sm_call(sm_call(sm_app(), "_switcherController"),
+                                        "switcherSettings");
+    const char *sboolNames[] = {"liveResizeUsesGrid",
+        "liveResizeSendsAnimatedSceneSizeUpdates", NULL};
+    for (int i = 0; sboolNames[i]; i++) {
+        char key[112], setter[128]; bool f = false;
+        snprintf(key, sizeof(key), "geo:%s", sboolNames[i]);
+        snprintf(setter, sizeof(setter), "set%c%s:",
+                 sboolNames[i][0] - 'a' + 'A', sboolNames[i] + 1);
+        uint64_t v = sm_dict_get_num(state, key, &f);
+        if (f && r_is_objc_ptr(switcherSettings) &&
+            r_responds(switcherSettings, setter))
+            r_msg2_main(switcherSettings, setter, v, 0, 0, 0);
+    }
     printf("[STAGEMGR] geometry: originals restored\n");
 }
 
