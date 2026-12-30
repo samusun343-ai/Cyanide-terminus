@@ -25601,6 +25601,38 @@ void cyanide_present_contact(UIViewController *host)
     }
 }
 
+- (NSArray<NSDictionary *> *)xpcProbeRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Daemon XPC reachability",
+           @"subtitle": @"Other processes cannot be given a session on iOS 27, but SpringBoard itself can connect to daemon XPC services, and whether each daemon accepts SpringBoard's audit token decides a whole class of tweaks (widgets/Control Center data, notification settings, runningboard assertions, backboardd, location simulation, sysdiagnose, power metrics). This probe connects to 33 real 24A446 mach services from inside SpringBoard, sends no message, and judges each by the daemon process appearing. A connection is transport only: services that check entitlement on the first message stay undecided. Two controls bracket the table (prototyped must stay absent, ScreenTimeAgent must connect)." },
+        @{ @"kind": @"button", @"title": @"Probe Daemon XPC Services (Read-Only)", @"action": @"xpc-probe" },
+    ];
+}
+
+- (NSArray<NSDictionary *> *)controlCenterRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Control Center",
+           @"subtitle": @"The Control Center UI lives inside SpringBoard (SBControlCenterController per window scene), so it can be presented and dismissed directly. Adding modules is not claimed: no module registry exists in 24A446 ControlCenterUIKit, and the data side is chronod, whose reachability the Daemon XPC Probe decides. Notification Center internal settings are in SB Internal Settings (NCUNUIKitPrototypeDomain)." },
+        @{ @"kind": @"button", @"title": @"Present Control Center", @"action": @"cc-present" },
+        @{ @"kind": @"button", @"title": @"Dismiss Control Center", @"action": @"cc-dismiss" },
+    ];
+}
+
+- (NSArray<NSDictionary *> *)developerModeRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Developer Mode & diagnostics",
+           @"subtitle": @"Five daemons only load in Developer Mode (axAudit, gputools, instruments, sysmond, swiftuitraced). This probe connects to their real mach services from SpringBoard: if they answer, Developer Mode is already on here; if none appear, it is off. Enabling Developer Mode itself is not claimed -- no enablement route exists in the extracted 24A446 material and the stock route needs a restart. Diagnostics daemons (sysdiagnose, diagnosticservicesd, enhancedloggingd) are covered by the Daemon XPC Probe." },
+        @{ @"kind": @"button", @"title": @"Probe Developer Mode Daemons (Read-Only)", @"action": @"devmode-probe" },
+    ];
+}
+
+- (void)openSettingsPageWithURLString:(NSString *)urlString label:(NSString *)label
+{
+    NSURL *url = [NSURL URLWithString:urlString];
+
 - (NSArray<NSDictionary *> *)repoTweaksRows {
     return @[
         @{ @"kind": @"button", @"action": @"repotweaks-open-manager", @"title": @"📦 Open Sources Tab" }
