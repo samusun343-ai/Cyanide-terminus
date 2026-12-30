@@ -68,7 +68,6 @@
 #import "tweaks/control_center.h"
 #import "tweaks/camera_hidden.h"
 #import "tweaks/hidden_probe.h"
-#import "tweaks/keyboard_custom.h"
 #import "tweaks/mascot.h"
 #import "tweak_webapp.h"
 #import "tweaks/appswitchergrid.h"
@@ -19430,27 +19429,6 @@ static const NSInteger kPasscodePreviewRow = 1;
     ];
 }
 
-- (NSArray<NSDictionary *> *)keyboardCustomRows
-{
-    NSMutableArray *rows = [NSMutableArray array];
-    [rows addObject:@{ @"kind": @"info", @"title": @"Keyboard custom",
-        @"subtitle": @"Classic keyboard tweaks (Laetus/NudeKeys themes, Barmoji emoji bar, extra keys, SwipeSelection gestures) hook the keyboard UI itself. On iOS 27 that UI is a remote keyboard hosted outside the app and SpringBoard (InputUI / KeyboardArbiter), which no Cyanide session reaches, so the stock keyboard itself cannot be themed or given extra keys/gestures from here. Instead Cyanide ships its own keyboard extension (Cyanide Keyboard): enable it in Settings > General > Keyboard > Keyboards > Add New Keyboard, then switch to it with the globe key. It has 6 themes (palette key), an emoji bar, cursor/tab/paste/dismiss extra keys, space-bar swipe cursor movement and swipe-left-on-delete word deletion. Full Access is only used for the paste key. What can be written is the real backing store TIPreferencesController reads (165 configured keys in 24A446 TextInput): these 50 bool keys across 5 preference domains, with originals saved, the domain's real Darwin change notification posted, and readback in the log. Internal-domain keys may still be gated by internal install in the keyboard process. Haptic/audio shaping lives in SB Internal Settings (_UIKBFeedbackGeneratorDomain). Enabled keyboards (AppleKeyboards) are only reported by the probe, never rewritten." }];
-    [rows addObject:@{ @"kind": @"button", @"title": @"Probe Keyboard Values (Read-Only)",
-        @"action": @"kb-probe" }];
-    [rows addObject:@{ @"kind": @"button", @"title": @"Open Keyboard Settings",
-        @"action": @"kb-open-settings" }];
-    for (const KBKey *k = kb_keys(); k->title; k++) {
-        [rows addObject:@{ @"kind": @"button",
-            @"title": [NSString stringWithFormat:@"Toggle %s", k->title],
-            @"subtitle": [NSString stringWithFormat:@"%s/%s (default %s) \u2014 %s",
-                          k->domain, k->key, k->defaultOn ? "on" : "off", k->note],
-            @"action": [NSString stringWithFormat:@"kb-%s/%s", k->domain, k->key] }];
-    }
-    [rows addObject:@{ @"kind": @"button", @"title": @"Restore Keyboard Custom",
-        @"action": @"kb-restore" }];
-    return rows;
-}
-
 
 - (void)openAppWithBundleID:(NSString *)bundleID label:(NSString *)label
 {
@@ -19875,7 +19853,6 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionDeveloperMode: return self.developerModeRows;
         case SectionCameraHidden: return self.cameraHiddenRows;
         case SectionHiddenProbe: return self.hiddenProbeRows;
-        case SectionKeyboardCustom: return self.keyboardCustomRows;
         case SectionQuickLoader: return self.quickLoaderRows;
         case SectionRepoTweaks: return self.repoTweaksRows;
         default: return @[];
@@ -19920,7 +19897,6 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"Developer Mode",     @"icon": @"hammer.fill",                         @"color": [UIColor systemIndigoColor], @"section": @(SectionDeveloperMode) },
         @{ @"title": @"Camera Hidden Settings", @"icon": @"camera.fill",                    @"color": [UIColor systemOrangeColor], @"section": @(SectionCameraHidden) },
         @{ @"title": @"Hidden Modes Probe", @"icon": @"eye.slash.fill",                      @"color": [UIColor systemPurpleColor], @"section": @(SectionHiddenProbe) },
-        @{ @"title": @"Keyboard Custom",    @"icon": @"keyboard.fill",                       @"color": [UIColor systemIndigoColor], @"section": @(SectionKeyboardCustom) },
         @{ @"title": @"ShyLabels",            @"icon": @"eye.slash.fill",                      @"color": [UIColor systemIndigoColor], @"section": @(SectionShyLabels) },
         @{ @"title": @"CozyBadges",           @"icon": @"app.badge.fill",                      @"color": [UIColor systemPinkColor],   @"section": @(SectionCozyBadges) },
         @{ @"title": @"Mascot",             @"icon": @"pawprint.fill",                       @"color": [UIColor systemTealColor],   @"section": @(SectionMascot) },
@@ -25407,9 +25383,13 @@ void cyanide_present_contact(UIViewController *host)
                 [NSSet setWithObject:kSettingsDevModeProbeAction]);
         } else if ([row[@"action"] isEqualToString:@"xpc-probe"]) {
             printf("[XPCPROBE] probe requested (rcReady=%d)\n",
-        indexPath.section == SectionCameraHidden ||
-        indexPath.section == SectionHiddenProbe ||
-        indexPath.section == SectionKeyboardCustom) {
+                   g_springboard_rc_ready);
+            settings_run_pending_actions_for_keys(
+                [NSSet setWithObject:kSettingsXPCProbeAction]);
+        }
+    }
+    if (indexPath.section == SectionCameraHidden ||
+        indexPath.section == SectionHiddenProbe) {
         NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
         if (![row[@"kind"] isEqualToString:@"button"]) return;
         if ([row[@"action"] isEqualToString:@"hidden-probe"]) {
@@ -25432,28 +25412,6 @@ void cyanide_present_contact(UIViewController *host)
                     [weakSelf reloadSectionOrAll:SectionCameraHidden];
                 });
             });
-        } else if ([row[@"action"] hasPrefix:@"kb-"]) {
-            NSString *action = row[@"action"];
-            if ([action isEqualToString:@"kb-open-settings"]) {
-                [self openSettingsPageWithURLString:@"prefs:root=General&path=Keyboard"
-                                              label:@"Keyboard Settings"];
-            } else {
-                __weak typeof(self) weakSelf = self;
-                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                    if ([action isEqualToString:@"kb-probe"]) {
-                        kb_probe();
-                    } else if ([action isEqualToString:@"kb-restore"]) {
-                        (void)kb_restore_all();
-                    } else {
-                        NSString *domainKey = [action substringFromIndex:@"kb-".length];
-                        NSDictionary *now = kb_read();
-                        if (now) (void)kb_set(domainKey, ![now[domainKey] boolValue]);
-                    }
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        [weakSelf reloadSectionOrAll:SectionKeyboardCustom];
-                    });
-                });
-            }
         } else if ([row[@"action"] isEqualToString:@"trashghost-probe"]) {
             printf("[TRASHGHOST] probe requested (rcReady=%d)\n",
                    g_springboard_rc_ready);
