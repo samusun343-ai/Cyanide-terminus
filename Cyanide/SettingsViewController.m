@@ -18491,6 +18491,13 @@ static const NSInteger kPasscodePreviewRow = 1;
            @"subtitle": @"Enables Flexible windowing gates inside SpringBoard only, without the MobileGestalt device-class rewrite that turns every app into Pad idiom. Originals are saved and restored on disable. FloatingDock's own gate is not bypassed. Run tweaks first so the SpringBoard session exists." },
         @{ @"kind": @"button", @"title": @"Enable Stage Manager", @"action": @"stagemgr-enable" },
         @{ @"kind": @"button", @"title": @"Disable Stage Manager (Restore)", @"action": @"stagemgr-disable" },
+        @{ @"kind": @"info", @"title": @"Hidden system apps",
+           @"subtitle": @"Of 217 /Applications apps in 24A446, 202 are hidden UI services. These are the launchable internal/diagnostic ones; whether their content is gated is shown by the result, never silently substituted." },
+        @{ @"kind": @"button", @"title": @"Open Field Test (FTMInternal)", @"action": @"app-ftm" },
+        @{ @"kind": @"button", @"title": @"Open Enhanced Logging", @"action": @"app-logs" },
+        @{ @"kind": @"button", @"title": @"Open Diagnostics", @"action": @"app-diagnostics" },
+        @{ @"kind": @"button", @"title": @"Open Feedback Assistant", @"action": @"app-feedback" },
+        @{ @"kind": @"button", @"title": @"Open Accessibility Reader", @"action": @"app-axreader" },
     ];
 }
 
@@ -18520,6 +18527,31 @@ static const NSInteger kPasscodePreviewRow = 1;
             [weakSelf presentViewController:ac animated:YES completion:nil];
         });
     }];
+}
+
+- (void)openAppWithBundleID:(NSString *)bundleID label:(NSString *)label
+{
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    SEL defaultSel = NSSelectorFromString(@"defaultWorkspace");
+    SEL openSel = NSSelectorFromString(@"openApplicationWithBundleID:");
+    BOOL ok = NO;
+    if ([workspaceClass respondsToSelector:defaultSel]) {
+        id workspace = ((id (*)(id, SEL))objc_msgSend)(workspaceClass, defaultSel);
+        if ([workspace respondsToSelector:openSel])
+            ok = ((BOOL (*)(id, SEL, id))objc_msgSend)(workspace, openSel, bundleID);
+    }
+    printf("[HIDDENAPP] open %s bundle=%s result=%d\n",
+           label.UTF8String, bundleID.UTF8String, ok);
+    if (!ok) {
+        UIAlertController *ac = [UIAlertController
+            alertControllerWithTitle:label
+                             message:@"iOS refused to launch this app. Nothing was changed."
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                style:UIAlertActionStyleDefault
+                                              handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+    }
 }
 
 - (void)presentSettingsPagePicker
@@ -24414,6 +24446,18 @@ void cyanide_present_contact(UIViewController *host)
             // is logged and shown, never silently substituted.
             [self openSettingsPageWithURLString:@"prefs:root=INTERNAL_SETTINGS&path=Prototyping"
                                           label:@"Internal Settings"];
+        } else if ([row[@"action"] hasPrefix:@"app-"]) {
+            NSString *action = row[@"action"];
+            if ([action isEqualToString:@"app-ftm"])
+                [self openAppWithBundleID:@"com.apple.FTMInternal" label:@"Field Test"];
+            else if ([action isEqualToString:@"app-logs"])
+                [self openSettingsPageWithURLString:@"logs://" label:@"Enhanced Logging"];
+            else if ([action isEqualToString:@"app-diagnostics"])
+                [self openSettingsPageWithURLString:@"diagnostics://" label:@"Diagnostics"];
+            else if ([action isEqualToString:@"app-feedback"])
+                [self openSettingsPageWithURLString:@"applefeedback://" label:@"Feedback Assistant"];
+            else if ([action isEqualToString:@"app-axreader"])
+                [self openSettingsPageWithURLString:@"apple-axreader://" label:@"Accessibility Reader"];
         } else if ([row[@"action"] isEqualToString:@"settings-page-picker"]) {
             [self presentSettingsPagePicker];
         } else if ([row[@"action"] hasPrefix:@"stagemgr-"]) {
