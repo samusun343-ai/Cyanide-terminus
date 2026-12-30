@@ -18513,14 +18513,38 @@ static const NSInteger kPasscodePreviewRow = 1;
 
 - (void)presentSBInternalDomainPicker
 {
-    // PTDomain subclasses present in the iOS 27.0.1 SpringBoard binary
-    // (class-dump of 24A446); unknown names fall back to root settings.
+    // All PTDomain subclasses found in the iOS 27.0.1 (24A446)
+    // binaries: 69 total (SpringBoard 38, CoverSheet 1,
+    // SpringBoardFoundation 5, SpringBoardHome 4, UIKitCore 20,
+    // UserNotificationsUIKit 1), minus _SBTestRecipeDomain whose
+    // settings are empty. UIKit domains only affect UIKit inside
+    // SpringBoard; their Swift settings rendering is unverified.
+    // Unknown names fall back to root settings.
     NSArray<NSString *> *domains = @[
-        @"", @"SBAppSwitcherDomain", @"SBHomeGestureDomain", @"SBIdleTimerDomain",
-        @"SBAmbientDomain", @"SBBannerTransitionDomain", @"SBHUDDomain",
-        @"SBMedusaDomain", @"SBReachabilityDomain", @"SBAlwaysOnDomain",
-        @"SBLiveActivityDomain", @"SBAssistantIslandDomain", @"SBInCallDomain",
-        @"SBHardwareButtonHintPrototypeDomain",
+        @"",
+        @"CSLockScreenDomain", @"NCUNUIKitPrototypeDomain", @"SBActionHardwareButtonDomain",
+        @"SBAlwaysOnDomain", @"SBAmbientDomain", @"SBAppSwitcherDomain",
+        @"SBApplicationSceneRemovalAnimationDomain", @"SBAssistantIslandDomain", @"SBBannerTransitionDomain",
+        @"SBCameraHardwareButtonDomain", @"SBCaptureApplicationDomain", @"SBCaptureButtonDomain",
+        @"SBDeviceMotionEffectDomain", @"SBDynamicFlashlightDomain", @"SBElasticHUDDomain",
+        @"SBExternalDisplaySettingsDomain", @"SBFHomeGrabberDomain", @"SBFLegibilityDomain",
+        @"SBFSiriDomain", @"SBFTodayGestureDomain", @"SBFWakeAnimationDomain",
+        @"SBHCredenzaDomain", @"SBHDisplayDomain", @"SBHFloatingDockDomain",
+        @"SBHHomeScreenDomain", @"SBHUDDomain", @"SBHardwareButtonHintPrototypeDomain",
+        @"SBHomeGestureDomain", @"SBIdleTimerDomain", @"SBInCallDomain",
+        @"SBIndirectPanGestureDomain", @"SBInteractiveScreenshotDomain", @"SBLiveActivityDomain",
+        @"SBMedusaDomain", @"SBMenuBarDomain", @"SBPIPSettingsDomain",
+        @"SBProximityDomain", @"SBReachabilityDomain", @"SBRecordingIndicatorDomain",
+        @"SBScreenLongevityDomain", @"SBScreenSharingOverlayUIDomain", @"SBSpotlightDomain",
+        @"SBSystemActionDomain", @"SBSystemAnimationDomain", @"SBSystemApertureDomain",
+        @"SBSystemGesturesDomain", @"SBSystemNotesSettingsDomain", @"SBSystemUISceneDomain",
+        @"_TtC5UIKit20PocketSettingsDomain", @"_TtC5UIKit24_UIToolbarSettingsDomain", @"_TtC5UIKit30_UINavigationBarSettingsDomain",
+        @"_TtC5UIKit31_UITabCrossFadeTransitionDomain", @"_TtC5UIKit31_UIZoomTransitionSettingsDomain", @"_TtC5UIKit32_UIFlexInteractionSettingsDomain",
+        @"_TtC5UIKit32_UITabBarAnimationSettingsDomain", @"_TtC5UIKit35_UIDismissInteractionSettingsDomain", @"_UIActivityIndicatorSettingsDomain",
+        @"_UIButtonSettingsDomain", @"_UIDictationSettingsDomain", @"_UIFluidNavigationTransitionsDomain",
+        @"_UIFluidSliderSettingsDomain", @"_UIHDRSettingsDomain", @"_UIKBFeedbackGeneratorDomain",
+        @"_UIPointerSettingsDomain", @"_UISceneLiveResizePrototypeSettingsDomain", @"_UITopSearchTransitionDomain",
+        @"_UITypeSelectTimeoutSettingsDomain", @"_UIWindowSceneActivationSettingsDomain",
     ];
     UIAlertController *sheet = [UIAlertController
         alertControllerWithTitle:@"Internal Settings Domain" message:nil
