@@ -18480,6 +18480,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"button", @"title": @"Open Developer Settings", @"action": @"settings-open-developer" },
         @{ @"kind": @"button", @"title": @"Open Screen Time Settings", @"action": @"settings-open-screentime" },
         @{ @"kind": @"button", @"title": @"Try Internal Settings Page", @"action": @"settings-open-internal" },
+        @{ @"kind": @"button", @"title": @"Open Settings Page…", @"action": @"settings-page-picker" },
         @{ @"kind": @"info", @"title": @"Screen Time functions",
            @"subtitle": @"Real Screen Time settings live in the ScreenTimeAgent daemon, not in preferences. The probe checks whether SpringBoard may reach that daemon (read-only). The block buttons use SpringBoard's own test override: apps look blocked with the lockout UI, but real Screen Time state is unchanged and a respring clears it. Run tweaks first so the SpringBoard session exists." },
         @{ @"kind": @"button", @"title": @"Probe Screen Time Agent Connection", @"action": @"screentime-probe" },
@@ -18514,6 +18515,108 @@ static const NSInteger kPasscodePreviewRow = 1;
             [weakSelf presentViewController:ac animated:YES completion:nil];
         });
     }];
+}
+
+- (void)presentSettingsPagePicker
+{
+    // Settings page URLs confirmed as literal strings in the 24A446
+    // Preferences/SpringBoard/CoverSheet/DeveloperSettings binaries and
+    // preference search manifests (137 URLs). Opening is by URL
+    // only; Preferences itself is not reachable as a process. Pages
+    // behind a capability gate may refuse, which is logged and shown.
+    NSArray<NSString *> *urls = @[
+        @"prefs:root=ACCESSIBILITY", @"prefs:root=ACCESSIBILITY&path=CommandAndControlTitle",
+        @"prefs:root=ACCESSIBILITY&path=DISPLAY_AND_TEXT#INVERT_COLORS", @"prefs:root=ACCESSIBILITY&path=GUIDED_ACCESS_TITLE",
+        @"prefs:root=ACCESSIBILITY&path=TOUCH_REACHABILITY_TITLE/AIR_TOUCH_TITLE", @"prefs:root=ACCESSIBILITY&path=VOICEOVER_TITLE",
+        @"prefs:root=ACCOUNT_SETTINGS", @"prefs:root=BATTERY_USAGE",
+        @"prefs:root=Bluetooth", @"prefs:root=CASTLE",
+        @"prefs:root=COMPASS", @"prefs:root=ControlCenter",
+        @"prefs:root=DISPLAY", @"prefs:root=DISPLAY&path=AUTOLOCK",
+        @"prefs:root=DISPLAY&path=DISPLAY_ARRANGEMENT", @"prefs:root=DISPLAY&path=TEXT_SIZE",
+        @"prefs:root=DO_NOT_DISTURB", @"prefs:root=EMERGENCY_SOS",
+        @"prefs:root=FACETIME", @"prefs:root=GAMECENTER",
+        @"prefs:root=General&path=AUTO_CONTENT_DOWNLOAD", @"prefs:root=General&path=About/APPLICATIONS",
+        @"prefs:root=General&path=Keyboard", @"prefs:root=General&path=Keyboard/Hardware%20Keyboard",
+        @"prefs:root=General&path=ManagedConfigurationList", @"prefs:root=General&path=SIRI",
+        @"prefs:root=INTERNAL_SETTINGS&path=Prototyping", @"prefs:root=INTERNAL_SETTINGS&path=sysdiagnose",
+        @"prefs:root=INTERNET_TETHERING", @"prefs:root=MOBILE_DATA_SETTINGS_ID",
+        @"prefs:root=MESSAGES", @"prefs:root=MUSIC",
+        @"prefs:root=NOTES", @"prefs:root=NOTIFICATIONS_ID",
+        @"prefs:root=PASSCODE", @"prefs:root=PHONE",
+        @"prefs:root=Photos", @"prefs:root=Privacy",
+        @"prefs:root=Privacy&path=LOCATION", @"prefs:root=REMINDERS",
+        @"prefs:root=ROOT", @"prefs:root=ROOT#AIRPLANE_MODE",
+        @"prefs:root=ROOT#INTERNET_TETHERING", @"prefs:root=SAFARI",
+        @"prefs:root=STORE", @"prefs:root=Sounds",
+        @"prefs:root=VIDEO", @"prefs:root=WIFI",
+        @"prefs:root=Wallpaper", @"prefs:root=Carrier",
+        @"prefs:root=MAPS", @"prefs:root=DEVELOPER_SETTINGS&path=MAGNIFY",
+        @"prefs:root=com.apple.MultitaskingAndGesturesSettings", @"settings-navigation://com.apple.Settings.Apps/com.apple.Health",
+        @"settings-navigation://com.apple.Settings.Contactless/com.apple.Passbook", @"settings-navigation://com.apple.Settings.Developer/",
+        @"settings-navigation://com.apple.Settings.Developer/HANGTRACER_EXTERNAL_CONFIGURE", @"settings-navigation://com.apple.Settings.Developer/L4S_SETTINGS",
+        @"settings-navigation://com.apple.Settings.Developer/MAGNIFY", @"settings-navigation://com.apple.Settings.Developer/NCO",
+        @"settings-navigation://com.apple.Settings.Developer/NLC", @"settings-navigation://com.apple.Settings.Focus",
+        @"settings-navigation://com.apple.Settings.General/About", @"settings-navigation://com.apple.Settings.General/HEALTH_DATA",
+        @"settings-navigation://com.apple.Settings.Internal.Classic/HangTracerHUDSettings/", @"settings-navigation://com.apple.Settings.Notifications",
+        @"settings-navigation://com.apple.Settings.ScreenTime", @"settings-navigation://com.apple.Settings.Sounds",
+        @"settings-navigation://com.apple.Settings.Wallet", @"prefs:root=APPLE_ACCOUNT&path=APPLE_ACCOUNT_CONTACT",
+        @"prefs:root=APPLE_ACCOUNT&path=Family", @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE",
+        @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/BACKUP", @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/PRIVATE_EMAIL_MANAGE",
+        @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/STORAGE_AND_BACKUP", @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/com.apple.Dataclass.Bookmarks",
+        @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/com.apple.Dataclass.Calendars", @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/com.apple.Dataclass.Contacts",
+        @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/com.apple.Dataclass.Health", @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/com.apple.Dataclass.KeychainSync",
+        @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/com.apple.Dataclass.Mail", @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/com.apple.Dataclass.MediaStream",
+        @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/com.apple.Dataclass.News", @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/com.apple.Dataclass.Notes",
+        @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/com.apple.Dataclass.Reminders", @"prefs:root=APPLE_ACCOUNT&path=ICLOUD_SERVICE/com.apple.Dataclass.Ubiquity",
+        @"prefs:root=APPLE_ACCOUNT&path=LOCATION_SHARING", @"prefs:root=APPLE_ACCOUNT&path=LOCATION_SHARING/FindMyDevice-Settings",
+        @"prefs:root=APPLE_ACCOUNT&path=PASSWORD_AND_SECURITY", @"prefs:root=APPLE_ACCOUNT&path=PAYMENT_AND_SHIPPING",
+        @"prefs:root=APPLE_ACCOUNT&path=SUBSCRIPTIONS", @"prefs:root=APPLE_ACCOUNT&path=TRANSPARENCY",
+        @"prefs:root=DISPLAY#BOLD_TEXT", @"prefs:root=DISPLAY#BRIGHTNESS",
+        @"prefs:root=DISPLAY#DEVICE_APPEARANCE", @"prefs:root=DISPLAY#DISPLAY_ZOOM_GROUP",
+        @"prefs:root=DISPLAY#RAISE_TO_WAKE", @"prefs:root=DISPLAY#SMART_CASE_LOCK_SPEC",
+        @"prefs:root=DISPLAY#WHITE_BALANCE", @"prefs:root=DISPLAY&path=ALWAYS_ON#ALWAYS_ON",
+        @"prefs:root=DISPLAY&path=APPEARANCE#TWO_HANDED_WINDOW_ZOOM", @"prefs:root=DISPLAY&path=APPEARANCE#WINDOW_ZOOM",
+        @"prefs:root=DISPLAY&path=BLUE_LIGHT_REDUCTION", @"prefs:root=DISPLAY&path=BLUE_LIGHT_REDUCTION#COLOR_TEMPERATURE",
+        @"prefs:root=DISPLAY&path=BLUE_LIGHT_REDUCTION#MANUAL", @"prefs:root=DISPLAY&path=BLUE_LIGHT_REDUCTION#SCHEDULED",
+        @"prefs:root=DISPLAY&path=COMPATIBLE_APPEARANCE", @"prefs:root=DISPLAY&path=COMPATIBLE_APPEARANCE#COMPATIBLE_APPEARANCE_CHOICES",
+        @"prefs:root=DISPLAY&path=MAGNIFY", @"prefs:root=FREEFORM",
+        @"prefs:root=General&path=AUTOFILL", @"prefs:root=General&path=AUTOFILL#AUTOFILL",
+        @"prefs:root=General&path=AUTOFILL#CLEAN_UP_VERIFICATION_CODES", @"prefs:root=General&path=AUTOFILL#SET_UP_VERIFICATION_CODES",
+        @"prefs:root=General&path=COVERAGE/", @"prefs:root=JOURNAL",
+        @"prefs:root=NOTIFICATIONS_ID&path=SCHEDULED_DELIVERY_ID", @"prefs:root=PASSBOOK",
+        @"prefs:root=PASSBOOK#Add%20Card", @"prefs:root=PASSBOOK#Apple%C2%A0Cash",
+        @"prefs:root=PASSBOOK#Double-Click%20Side%20Button", @"prefs:root=PASSBOOK#ORDER_TRACKING",
+        @"prefs:root=PASSBOOK#SETTINGS_PAYMENT_CARDS_GROUP", @"prefs:root=WEATHER",
+        @"settings-navigation://com.apple.Settings.Apps/com.apple.Passwords", @"settings-navigation://com.apple.Settings.Apps/com.apple.Passwords#SECURITY_RECOMMENDATIONS",
+        @"settings-navigation://com.apple.Settings.Apps/com.apple.mobilesafari#BLOCK_POPUPS", @"settings-navigation://com.apple.Settings.Apps/com.apple.mobilesafari#TRACKER_PROTECTION",
+        @"settings-navigation://com.apple.Settings.Apps/com.apple.mobilesafari/", @"settings-navigation://com.apple.Settings.Apps/com.apple.mobilesafari/AUTO_FILL",
+        @"settings-navigation://com.apple.Settings.Apps/com.apple.mobilesafari/DOWNLOADS", @"settings-navigation://com.apple.Settings.Apps/com.apple.mobilesafari/WEB_EXTENSIONS",
+        @"settings-navigation://com.apple.Settings.Display/LIQUID_GLASS", @"settings-navigation://com.apple.Settings.General/SCREEN_CAPTURE",
+        @"settings-navigation://com.apple.Settings.General/SCREEN_CAPTURE#HighQuality", @"settings-navigation://com.apple.Settings.General/SCREEN_CAPTURE#StandardQuality",
+        @"settings-navigation://com.apple.Settings.PrivacyAndSecurity/SAFETY_CHECK",
+    ];
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:@"Settings Page" message:nil
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSString *url in urls) {
+        [sheet addAction:[UIAlertAction
+            actionWithTitle:url
+                      style:UIAlertActionStyleDefault
+                    handler:^(UIAlertAction *a) {
+            (void)a;
+            [weakSelf openSettingsPageWithURLString:url label:url];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    UIPopoverPresentationController *pop = sheet.popoverPresentationController;
+    if (pop) {
+        pop.sourceView = self.view;
+        pop.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+        pop.permittedArrowDirections = 0;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 
 - (void)presentSBInternalDomainPicker
@@ -24306,6 +24409,8 @@ void cyanide_present_contact(UIViewController *host)
             // is logged and shown, never silently substituted.
             [self openSettingsPageWithURLString:@"prefs:root=INTERNAL_SETTINGS&path=Prototyping"
                                           label:@"Internal Settings"];
+        } else if ([row[@"action"] isEqualToString:@"settings-page-picker"]) {
+            [self presentSettingsPagePicker];
         } else if ([row[@"action"] hasPrefix:@"screentime-"]) {
             NSString *action = row[@"action"];
             printf("[SCREENTIME] %s requested from section button (rcReady=%d)\n",
