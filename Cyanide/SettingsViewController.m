@@ -18475,7 +18475,40 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"info", @"title": @"Domain",
            @"subtitle": domain.length ? domain : @"SpringBoard root settings" },
         @{ @"kind": @"button", @"title": @"Choose domain…", @"action": @"sbinternal-domain" },
+        @{ @"kind": @"info", @"title": @"Settings app hidden pages",
+           @"subtitle": @"iOS 27.0.1 (24A446) has no AppleInternal settings bundle, so the Settings internal page cannot open here. Developer Settings and Screen Time exist as real Settings pages; these buttons open them directly. Developer Settings only appears when its capability gate passes." },
+        @{ @"kind": @"button", @"title": @"Open Developer Settings", @"action": @"settings-open-developer" },
+        @{ @"kind": @"button", @"title": @"Open Screen Time Settings", @"action": @"settings-open-screentime" },
+        @{ @"kind": @"button", @"title": @"Try Internal Settings Page", @"action": @"settings-open-internal" },
     ];
+}
+
+- (void)openSettingsPageWithURLString:(NSString *)urlString label:(NSString *)label
+{
+    NSURL *url = [NSURL URLWithString:urlString];
+    printf("[SETTINGSPAGE] open %s url=%s\n",
+           label.UTF8String ?: "?", urlString.UTF8String ?: "?");
+    if (!url) {
+        printf("[SETTINGSPAGE] invalid URL for %s\n", label.UTF8String ?: "?");
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [[UIApplication sharedApplication] openURL:url options:@{}
+                             completionHandler:^(BOOL success) {
+        printf("[SETTINGSPAGE] %s openURL success=%d\n",
+               label.UTF8String ?: "?", success);
+        if (success) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIAlertController *ac = [UIAlertController
+                alertControllerWithTitle:label
+                                 message:@"Settings did not accept this page. It may be gated off in this environment; nothing was changed."
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                    style:UIAlertActionStyleDefault
+                                                  handler:nil]];
+            [weakSelf presentViewController:ac animated:YES completion:nil];
+        });
+    }];
 }
 
 - (void)presentSBInternalDomainPicker
@@ -24231,6 +24264,19 @@ void cyanide_present_contact(UIViewController *host)
         if (![row[@"kind"] isEqualToString:@"button"]) return;
         if ([row[@"action"] isEqualToString:@"sbinternal-domain"]) {
             [self presentSBInternalDomainPicker];
+        } else if ([row[@"action"] isEqualToString:@"settings-open-developer"]) {
+            // Root id confirmed in the 24A446 DeveloperSettings bundle binary.
+            [self openSettingsPageWithURLString:@"prefs:root=DEVELOPER_SETTINGS"
+                                          label:@"Developer Settings"];
+        } else if ([row[@"action"] isEqualToString:@"settings-open-screentime"]) {
+            // Navigation URL confirmed in the 24A446 Preferences.app binary.
+            [self openSettingsPageWithURLString:@"settings-navigation://com.apple.Settings.ScreenTime"
+                                          label:@"Screen Time Settings"];
+        } else if ([row[@"action"] isEqualToString:@"settings-open-internal"]) {
+            // Expected to fail without the AppleInternal bundle; the failure
+            // is logged and shown, never silently substituted.
+            [self openSettingsPageWithURLString:@"prefs:root=INTERNAL_SETTINGS&path=Prototyping"
+                                          label:@"Internal Settings"];
         } else if ([row[@"action"] isEqualToString:@"sbinternal-show"] ||
                    [row[@"action"] isEqualToString:@"sbinternal-hide"]) {
             BOOL show = [row[@"action"] isEqualToString:@"sbinternal-show"];
