@@ -33,8 +33,11 @@ void sb_internal_settings_forget_remote_state(void);
 // passcode entry (STRemotePasscodeController). The newer
 // ScreenTimeSettingsServiceClient (verifyPIN:/setPasscode:/
 // clearPasscodeWithError:, all synchronous) talks to
-// com.apple.ScreenTimeSettingsAgent.private and may require
-// com.apple.private.screen-time-settings; every write is verified by
+// com.apple.ScreenTimeSettingsAgent.private. SpringBoard.app holds
+// both com.apple.private.screen-time and
+// com.apple.private.screen-time-settings (24A446 entitlements,
+// 543 keys) plus the mach-lookup exception for that service; every
+// write is still verified by
 // readback and failures are reported, never silently substituted.
 // Passcodes are never stored or logged.
 typedef struct {

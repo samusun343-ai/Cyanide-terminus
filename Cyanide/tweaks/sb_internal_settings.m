@@ -1042,9 +1042,10 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
 //     audit token is a stock client of it.
 //   - ScreenTimeSettingsServiceClient -> ScreenTimeSettingsAgent
 //     (new settings store) with synchronous verifyPIN:/setPasscode:/
-//     clearPasscodeWithError:. Its entitlement
-//     (com.apple.private.screen-time-settings) may not be held by
-//     SpringBoard; failures surface as NSError and are reported.
+//     clearPasscodeWithError:. SpringBoard.app holds both
+//     com.apple.private.screen-time and
+//     com.apple.private.screen-time-settings (24A446 entitlements
+//     extracted and checked); failures still surface as NSError.
 //   - Downtime schedule / App Limits / Communication Limits policy /
 //     Content & Privacy detail values have no synchronous client API
 //     in 24A446: they are STBlueprint CoreData writes (user managed
