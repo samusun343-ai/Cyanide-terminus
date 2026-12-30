@@ -406,6 +406,172 @@ static uint64_t sbis_build_module(uint64_t settings)
     return module;
 }
 
+
+// Daemon-equivalent foundation, matched step by step against the
+// prototyped binary (24A446, class-dump + strings):
+//   daemon: Servers.domainServer = PTDomainServer; editingServer is
+//     lazy PTUIEditingServer(dataSource: domainServer,
+//     delegate: domainServer); domains register over XPC
+//     (registerDomainWithInfo: + proxy definition);
+//     PTDRootModuleController(domainServer, editingServer).module
+//     wraps editingServer.settingsEditingModule with volume /
+//     hardware-event / kill sections (daemon-only class, absent
+//     from PrototypeToolsUI/SpringBoard);
+//     SceneDelegate: PTUISettingsController(initWithRootModule:)
+//     in prototyped.Window(initWithWindowScene:).
+//   substitute: same PTDomainServer + PTUIEditingServer pair built
+//     in-process in SpringBoard (both frameworks are linked there),
+//     SB PTDomains registered directly from their _domainInfo, and
+//     settingsEditingModule presented the same way. Differences that
+//     remain, by construction: no XPC/proxy/archive persistence
+//     (edits write the live settings objects), no daemon-only
+//     volume/hardware/kill sections, and our overlay window instead
+//     of the daemon scene. The key-enumeration module below is NOT
+//     equivalent (flat key rows, no domain grouping, no typed rows
+//     from settingsControllerModule) and is only a last fallback,
+//     announced in the log.
+static const char *const sbis_domain_class_names[] = {
+    "CSLockScreenDomain", "NCUNUIKitPrototypeDomain",
+    "SBActionHardwareButtonDomain", "SBAlwaysOnDomain",
+    "SBAmbientDomain", "SBAppSwitcherDomain",
+    "SBApplicationSceneRemovalAnimationDomain", "SBAssistantIslandDomain",
+    "SBBannerTransitionDomain", "SBCameraHardwareButtonDomain",
+    "SBCaptureApplicationDomain", "SBCaptureButtonDomain",
+    "SBDeviceMotionEffectDomain", "SBDynamicFlashlightDomain",
+    "SBElasticHUDDomain", "SBExternalDisplaySettingsDomain",
+    "SBFHomeGrabberDomain", "SBFLegibilityDomain", "SBFSiriDomain",
+    "SBFTodayGestureDomain", "SBFWakeAnimationDomain",
+    "SBHCredenzaDomain", "SBHDisplayDomain", "SBHFloatingDockDomain",
+    "SBHHomeScreenDomain", "SBHUDDomain",
+    "SBHardwareButtonHintPrototypeDomain", "SBHomeGestureDomain",
+    "SBIdleTimerDomain", "SBInCallDomain",
+    "SBIndirectPanGestureDomain", "SBInteractiveScreenshotDomain",
+    "SBLiveActivityDomain", "SBMedusaDomain", "SBMenuBarDomain",
+    "SBPIPSettingsDomain", "SBProximityDomain", "SBReachabilityDomain",
+    "SBRecordingIndicatorDomain", "SBScreenLongevityDomain",
+    "SBScreenSharingOverlayUIDomain", "SBSpotlightDomain",
+    "SBSystemActionDomain", "SBSystemAnimationDomain",
+    "SBSystemApertureDomain", "SBSystemGesturesDomain",
+    "SBSystemNotesSettingsDomain", "SBSystemUISceneDomain",
+    "_TtC5UIKit20PocketSettingsDomain",
+    "_TtC5UIKit24_UIToolbarSettingsDomain",
+    "_TtC5UIKit30_UINavigationBarSettingsDomain",
+    "_TtC5UIKit31_UITabCrossFadeTransitionDomain",
+    "_TtC5UIKit31_UIZoomTransitionSettingsDomain",
+    "_TtC5UIKit32_UIFlexInteractionSettingsDomain",
+    "_TtC5UIKit32_UITabBarAnimationSettingsDomain",
+    "_TtC5UIKit35_UIDismissInteractionSettingsDomain",
+    "_UIActivityIndicatorSettingsDomain", "_UIButtonSettingsDomain",
+    "_UIDictationSettingsDomain", "_UIFluidNavigationTransitionsDomain",
+    "_UIFluidSliderSettingsDomain", "_UIHDRSettingsDomain",
+    "_UIKBFeedbackGeneratorDomain", "_UIPointerSettingsDomain",
+    "_UISceneLiveResizePrototypeSettingsDomain",
+    "_UITopSearchTransitionDomain", "_UITypeSelectTimeoutSettingsDomain",
+    "_UIWindowSceneActivationSettingsDomain",
+};
+
+// Returns the settingsEditingModule, or 0. domainServer/editingServer
+// are returned through the out params so the caller can retain them
+// for the UI's lifetime (the daemon keeps them in Servers).
+static uint64_t sbis_build_daemon_module(const char *domainClassName,
+                                         uint64_t *outDomainServer,
+                                         uint64_t *outEditingServer)
+{
+    if (outDomainServer) *outDomainServer = 0;
+    if (outEditingServer) *outEditingServer = 0;
+    uint64_t serverCls = r_class("PTDomainServer");
+    uint64_t editingCls = r_class("PTUIEditingServer");
+    printf("[SBINTERNAL] diag: foundation PTDomainServerClass=0x%llx "
+           "PTUIEditingServerClass=0x%llx\n",
+           (unsigned long long)serverCls, (unsigned long long)editingCls);
+    if (!r_is_objc_ptr(serverCls) || !r_is_objc_ptr(editingCls)) return 0;
+    uint64_t domainServer = r_msg2_main(serverCls, "alloc", 0, 0, 0, 0);
+    domainServer = r_is_objc_ptr(domainServer)
+        ? r_msg2_main(domainServer, "init", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(domainServer)) return 0;
+
+    // Register domains the way the XPC clients do, but in-process:
+    // PTDomain _sharedInstance -> _domainInfo -> registerDomainWithInfo:.
+    uint64_t attempted = 0, registered = 0;
+    const char *single[] = {domainClassName, NULL};
+    const char *const *names = (domainClassName && domainClassName[0])
+        ? single : sbis_domain_class_names;
+    uint64_t nameCount = (domainClassName && domainClassName[0])
+        ? 1 : sizeof(sbis_domain_class_names) /
+                  sizeof(sbis_domain_class_names[0]);
+    for (uint64_t i = 0; i < nameCount; i++) {
+        uint64_t cls = r_class(names[i]);
+        if (!r_is_objc_ptr(cls)) continue;
+        attempted++;
+        uint64_t domain = r_responds(cls, "_sharedInstance")
+            ? r_msg2_main(cls, "_sharedInstance", 0, 0, 0, 0) : 0;
+        uint64_t info = r_is_objc_ptr(domain) &&
+                        r_responds(domain, "_domainInfo")
+            ? r_msg2_main(domain, "_domainInfo", 0, 0, 0, 0) : 0;
+        if (!r_is_objc_ptr(info) && r_is_objc_ptr(domain)) {
+            uint64_t infoCls = r_class("PTDomainInfo");
+            uint64_t alloc = r_is_objc_ptr(infoCls)
+                ? r_msg2_main(infoCls, "alloc", 0, 0, 0, 0) : 0;
+            info = r_is_objc_ptr(alloc) &&
+                   r_responds(alloc, "initWithDomain:")
+                ? r_msg2_main(alloc, "initWithDomain:", domain, 0, 0, 0)
+                : 0;
+        }
+        if (r_is_objc_ptr(info) &&
+            r_responds(domainServer, "registerDomainWithInfo:")) {
+            r_msg2_main(domainServer, "registerDomainWithInfo:",
+                        info, 0, 0, 0);
+            registered++;
+        }
+    }
+    uint64_t domainInfoByID = r_responds(domainServer, "domainInfoByID")
+        ? r_msg2_main(domainServer, "domainInfoByID", 0, 0, 0, 0) : 0;
+    printf("[SBINTERNAL] diag: foundation domains attempted=%llu "
+           "registered=%llu domainInfoByID=%llu\n",
+           (unsigned long long)attempted, (unsigned long long)registered,
+           (unsigned long long)sbis_count_of(domainInfoByID, "count"));
+
+    uint64_t editingServer = r_msg2_main(editingCls, "alloc", 0, 0, 0, 0);
+    editingServer = r_is_objc_ptr(editingServer) &&
+                    r_responds(editingServer,
+                               "initWithDataSource:delegate:forRemoteEditing:")
+        ? r_msg2_main(editingServer,
+                      "initWithDataSource:delegate:forRemoteEditing:",
+                      domainServer, domainServer, 0, 0)
+        : 0;
+    if (!r_is_objc_ptr(editingServer)) {
+        printf("[SBINTERNAL] diag: foundation PTUIEditingServer init failed\n");
+        return 0;
+    }
+    if (r_responds(editingServer, "reloadDomains"))
+        r_msg2_main(editingServer, "reloadDomains", 0, 0, 0, 0);
+    uint64_t groups = r_responds(editingServer, "domainGroupNames")
+        ? r_msg2_main(editingServer, "domainGroupNames", 0, 0, 0, 0) : 0;
+    uint64_t module = r_responds(editingServer, "settingsEditingModule")
+        ? r_msg2_main(editingServer, "settingsEditingModule", 0, 0, 0, 0)
+        : 0;
+    uint64_t sections = sbis_count_of(module, "numberOfSections");
+    uint64_t enabled = sbis_count_of(module, "enabledSections");
+    uint64_t rows0 = 0;
+    if (r_is_objc_ptr(module) && sections > 0 &&
+        r_responds(module, "sectionAtIndex:")) {
+        uint64_t section0 = r_msg2_main(module, "sectionAtIndex:",
+                                        0, 0, 0, 0);
+        rows0 = sbis_count_of(section0, "numberOfRows");
+    }
+    printf("[SBINTERNAL] diag: foundation editingServer=0x%llx "
+           "groups=%llu module=0x%llx sections=%llu "
+           "enabledSections=%llu rowsInSection0=%llu\n",
+           (unsigned long long)editingServer,
+           (unsigned long long)sbis_count_of(groups, "count"),
+           (unsigned long long)module, (unsigned long long)sections,
+           (unsigned long long)enabled, (unsigned long long)rows0);
+    if (outDomainServer) *outDomainServer = domainServer;
+    if (outEditingServer) *outEditingServer = editingServer;
+    if (!r_is_objc_ptr(module) || sections == 0 || rows0 == 0) return 0;
+    return module;
+}
+
 bool sb_internal_settings_show_in_session(const char *domainClassName)
 {
     uint64_t app = sbis_app();
@@ -516,8 +682,28 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
                (unsigned long long)suppress);
     }
     uint64_t settingsVC = r_msg2_main(settingsCls, "alloc", 0, 0, 0, 0);
-    if (r_is_objc_ptr(settingsVC) &&
+    // Daemon-equivalent foundation first (PTDomainServer +
+    // PTUIEditingServer -> settingsEditingModule, the daemon's own
+    // construction). Only if that module is empty do we fall back to
+    // the root settings object's module / key-built module, and that
+    // fallback is announced, never silent.
+    uint64_t foundationDomainServer = 0, foundationEditingServer = 0;
+    uint64_t foundationModule = r_is_objc_ptr(settingsVC)
+        ? sbis_build_daemon_module(domainClassName,
+                                   &foundationDomainServer,
+                                   &foundationEditingServer)
+        : 0;
+    if (r_is_objc_ptr(settingsVC) && r_is_objc_ptr(foundationModule) &&
+        r_responds(settingsVC, "initWithRootModule:")) {
+        printf("[SBINTERNAL] diag: presenting daemon-equivalent "
+               "settingsEditingModule via initWithRootModule:\n");
+        settingsVC = r_msg2_main(settingsVC, "initWithRootModule:",
+                                 foundationModule, 0, 0, 0);
+    } else if (r_is_objc_ptr(settingsVC) &&
         (moduleSections == 0 || moduleRows0 == 0)) {
+        printf("[SBINTERNAL] diag: daemon-equivalent module empty; "
+               "falling back to root settings module (announced, "
+               "not equivalent)\n");
         // The settings object's own module has no rows (measured:
         // white/black overlay, dismiss check only). Build the module
         // foundation ourselves from the settings key structure and
@@ -559,26 +745,34 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
         r_msg2_main_struct_ret(screen, "bounds", &bounds, sizeof(bounds),
                                NULL, 0, NULL, 0, NULL, 0, NULL, 0);
     }
+    // Daemon: prototyped.Window(initWithWindowScene:) in its own
+    // scene. Substitute: UIWindow initWithWindowScene: on the key
+    // window's scene when available, initWithFrame: otherwise.
+    uint64_t keyWindow = r_msg2_main(app, "keyWindow", 0, 0, 0, 0);
+    uint64_t windowScene = r_is_objc_ptr(keyWindow) &&
+                           r_responds(keyWindow, "windowScene")
+        ? r_msg2_main(keyWindow, "windowScene", 0, 0, 0, 0) : 0;
     uint64_t windowCls = r_class("UIWindow");
     uint64_t window = r_is_objc_ptr(windowCls)
         ? r_msg2_main(windowCls, "alloc", 0, 0, 0, 0) : 0;
-    window = r_is_objc_ptr(window)
-        ? r_msg2_main_raw(window, "initWithFrame:", &bounds, sizeof(bounds),
-                          NULL, 0, NULL, 0, NULL, 0)
-        : 0;
+    if (r_is_objc_ptr(window) && r_is_objc_ptr(windowScene) &&
+        r_responds(window, "initWithWindowScene:")) {
+        window = r_msg2_main(window, "initWithWindowScene:",
+                             windowScene, 0, 0, 0);
+        if (r_is_objc_ptr(window))
+            r_msg2_main_raw(window, "setFrame:", &bounds, sizeof(bounds),
+                            NULL, 0, NULL, 0, NULL, 0);
+    } else if (r_is_objc_ptr(window)) {
+        window = r_msg2_main_raw(window, "initWithFrame:", &bounds,
+                                 sizeof(bounds),
+                                 NULL, 0, NULL, 0, NULL, 0);
+    }
+    printf("[SBINTERNAL] diag: window=0x%llx windowScene=0x%llx\n",
+           (unsigned long long)window, (unsigned long long)windowScene);
     if (!r_is_objc_ptr(window)) {
         r_msg2_main(settingsVC, "release", 0, 0, 0, 0);
         log_user("[SBINTERNAL] Could not create overlay window; nothing changed.\n");
         return false;
-    }
-    // Attach to the key window's scene when available so the window is in
-    // the active scene hierarchy.
-    uint64_t keyWindow = r_msg2_main(app, "keyWindow", 0, 0, 0, 0);
-    if (r_is_objc_ptr(keyWindow) && r_responds(keyWindow, "windowScene")) {
-        uint64_t scene = r_msg2_main(keyWindow, "windowScene", 0, 0, 0, 0);
-        if (r_is_objc_ptr(scene) && r_responds(window, "setWindowScene:")) {
-            r_msg2_main(window, "setWindowScene:", scene, 0, 0, 0);
-        }
     }
     // Force the settings UI to load and lay out; a black screen with only
     // the dismiss check means the table never populated.
@@ -725,8 +919,17 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
                 r_msg2_main(table, "layoutIfNeeded", 0, 0, 0, 0);
             uint64_t visible = r_responds(table, "visibleCells")
                 ? r_msg2_main(table, "visibleCells", 0, 0, 0, 0) : 0;
+            uint64_t visibleCount = sbis_count_of(visible, "count");
             printf("[SBINTERNAL] diag: after force visibleCells=%llu\n",
-                   (unsigned long long)sbis_count_of(visible, "count"));
+                   (unsigned long long)visibleCount);
+            printf("[SBINTERNAL] diag: verdict foundationModule=%d "
+                   "dsSections=%llu dsRows0=%llu visibleCells=%llu "
+                   "topVCClass=%s windowScene=%d\n",
+                   r_is_objc_ptr(foundationModule) ? 1 : 0,
+                   (unsigned long long)dsSections,
+                   (unsigned long long)dsRows0,
+                   (unsigned long long)visibleCount, topClass,
+                   r_is_objc_ptr(windowScene) ? 1 : 0);
         }
         uint64_t navBar = r_responds(settingsVC, "navigationBar")
             ? r_msg2_main(settingsVC, "navigationBar", 0, 0, 0, 0) : 0;
@@ -812,6 +1015,12 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
         if (r_is_objc_ptr(retained)) state = retained;
         sbis_dict_set(state, "window", window);
         sbis_dict_set(state, "settingsVC", settingsVC);
+        // The daemon keeps domainServer/editingServer in Servers for
+        // the UI's lifetime; retain ours the same way.
+        if (r_is_objc_ptr(foundationDomainServer))
+            sbis_dict_set(state, "domainServer", foundationDomainServer);
+        if (r_is_objc_ptr(foundationEditingServer))
+            sbis_dict_set(state, "editingServer", foundationEditingServer);
         sbis_assoc_set(app, "cyanideSBInternalSettingsState", state);
         r_msg2_main(state, "release", 0, 0, 0, 0);
     }
