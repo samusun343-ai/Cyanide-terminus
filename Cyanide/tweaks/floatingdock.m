@@ -209,28 +209,100 @@ static bool floatingdock_patch_gate(uint64_t controllerCls,
     return true;
 }
 
-static uint64_t floatingdock_create_controller(uint64_t iconController, uint64_t scene)
+// Direct construction, byte-for-byte the stock factory's create path
+// (24A446 -[SBHomeScreenController
+// createFloatingDockControllerIfSupportedForWindowScene:] 0x2253c7804,
+// IMP-decoded 2026-12-30): the factory first gates on
+// simulation ? EffectiveDeviceClass==2 : idiom==1 and returns nil on
+// iPhone, then does exactly
+//   [[SBFloatingDockController alloc]
+//       initWithWindowScene:scene
+//       homeScreenContextProvider:self
+//       applicationController:self->_applicationController (+0x188)]
+//   [self _configureFloatingDockController:controller forWindowScene:scene]
+//   one further (scene) message whose selector is in the DSC stub
+//   range and unidentified, then adds the controller to
+//   additionalFloatingDockControllers (creating the hash table if nil).
+// The init wrapper (0x2250bdbe4) has no idiom/device-class gate.
+// Replicating the create path therefore bypasses only the factory
+// gate; idiom/device class are never touched. The one unidentified
+// factory message is NOT guessed: it is logged as missing so a
+// measurement can tell whether it mattered.
+static uint64_t floatingdock_create_controller_direct(uint64_t scene)
 {
-    // iOS 27 successor (24A446 SBHomeScreenController):
-    // createFloatingDockControllerIfSupportedForWindowScene: — the support
-    // IMPs are patched before this runs, so "if supported" passes.
-    if (r_responds(iconController, "createFloatingDockControllerIfSupportedForWindowScene:")) {
-        return r_msg2_main(iconController, "createFloatingDockControllerIfSupportedForWindowScene:", scene, 0, 0, 0);
-    }
-    if (r_responds(iconController, "createFloatingDockControllerForWindowScene:")) {
-        return r_msg2_main(iconController, "createFloatingDockControllerForWindowScene:", scene, 0, 0, 0);
-    }
-
     if (!r_responds(scene, "homeScreenController")) return 0;
-    uint64_t homeScreenController = r_msg2(scene, "homeScreenController", 0, 0, 0, 0);
-    if (!r_is_objc_ptr(homeScreenController)) return 0;
-    if (r_responds(homeScreenController, "createFloatingDockControllerIfSupportedForWindowScene:")) {
-        return r_msg2_main(homeScreenController, "createFloatingDockControllerIfSupportedForWindowScene:", scene, 0, 0, 0);
-    }
-    if (!r_responds(homeScreenController, "createFloatingDockControllerForWindowScene:")) {
+    uint64_t home = r_msg2_main(scene, "homeScreenController", 0, 0, 0, 0);
+    uint64_t cls = r_class("SBFloatingDockController");
+    if (!r_is_objc_ptr(home) || !r_is_objc_ptr(cls) ||
+        !r_responds(home, "applicationController")) {
+        printf("[FLOATING-DOCK] direct create: home=0x%llx cls=0x%llx "
+               "applicationController unavailable\n",
+               (unsigned long long)home, (unsigned long long)cls);
         return 0;
     }
-    return r_msg2_main(homeScreenController, "createFloatingDockControllerForWindowScene:", scene, 0, 0, 0);
+    uint64_t appController = r_msg2_main(home, "applicationController",
+                                         0, 0, 0, 0);
+    uint64_t alloc = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    uint64_t controller = 0;
+    if (r_is_objc_ptr(alloc) &&
+        r_responds(alloc, "initWithWindowScene:homeScreenContextProvider:applicationController:")) {
+        controller = r_msg2_main(alloc,
+            "initWithWindowScene:homeScreenContextProvider:applicationController:",
+            scene, home, appController, 0);
+    }
+    printf("[FLOATING-DOCK] direct create: controller=0x%llx home=0x%llx "
+           "appController=0x%llx (factory gate bypassed, idiom untouched; "
+           "one unidentified factory message not replicated)\n",
+           (unsigned long long)controller, (unsigned long long)home,
+           (unsigned long long)appController);
+    if (!r_is_objc_ptr(controller)) return 0;
+    if (r_responds(home, "_configureFloatingDockController:forWindowScene:"))
+        r_msg2_main(home, "_configureFloatingDockController:forWindowScene:",
+                    controller, scene, 0, 0);
+    if (r_responds(home, "additionalFloatingDockControllers")) {
+        uint64_t additional = r_msg2_main(home,
+            "additionalFloatingDockControllers", 0, 0, 0, 0);
+        if (!r_is_objc_ptr(additional)) {
+            uint64_t tableCls = r_class("NSHashTable");
+            additional = r_is_objc_ptr(tableCls) &&
+                         r_responds(tableCls, "weakObjectsHashTable")
+                ? r_msg2_main(tableCls, "weakObjectsHashTable", 0, 0, 0, 0)
+                : 0;
+            if (r_is_objc_ptr(additional) &&
+                r_responds(home, "setAdditionalFloatingDockControllers:"))
+                r_msg2_main(home, "setAdditionalFloatingDockControllers:",
+                            additional, 0, 0, 0);
+        }
+        if (r_is_objc_ptr(additional) && r_responds(additional, "addObject:"))
+            r_msg2_main(additional, "addObject:", controller, 0, 0, 0);
+        printf("[FLOATING-DOCK] direct create: additionalFloatingDockControllers=0x%llx count=%llu\n",
+               (unsigned long long)additional,
+               (unsigned long long)(r_is_objc_ptr(additional) &&
+                   r_responds(additional, "count")
+                   ? r_msg2_main(additional, "count", 0, 0, 0, 0) : 0));
+    }
+    return controller;
+}
+
+static uint64_t floatingdock_create_controller(uint64_t iconController, uint64_t scene)
+{
+    // Stock factory first (iPad / simulation): if it creates, that is
+    // the full stock path including the unidentified message.
+    if (r_responds(iconController, "createFloatingDockControllerIfSupportedForWindowScene:")) {
+        uint64_t c = r_msg2_main(iconController, "createFloatingDockControllerIfSupportedForWindowScene:", scene, 0, 0, 0);
+        if (r_is_objc_ptr(c)) return c;
+    }
+    if (r_responds(scene, "homeScreenController")) {
+        uint64_t home = r_msg2(scene, "homeScreenController", 0, 0, 0, 0);
+        if (r_is_objc_ptr(home) &&
+            r_responds(home, "createFloatingDockControllerIfSupportedForWindowScene:")) {
+            uint64_t c = r_msg2_main(home, "createFloatingDockControllerIfSupportedForWindowScene:", scene, 0, 0, 0);
+            if (r_is_objc_ptr(c)) return c;
+            printf("[FLOATING-DOCK] stock factory returned nil (Phone idiom "
+                   "gate); using direct create\n");
+        }
+    }
+    return floatingdock_create_controller_direct(scene);
 }
 
 static uint64_t floatingdock_view_controller(uint64_t controller)
@@ -582,12 +654,10 @@ bool floatingdock_apply_in_session(void)
         log_user("[FLOATING-DOCK] The iPad Dock is still active in SpringBoard.\n");
         return true;
     }
-    // iOS 27's factory checks for iPad hardware itself, so opening the class
-    // gates below would patch SpringBoard and still get no Dock.
-    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27) {
-        log_user("[FLOATING-DOCK] iPad Dock isn't adapted to iOS 27 yet. Nothing changed.\n");
-        return false;
-    }
+    // iOS 27: the factory re-checks idiom/device class itself, so the
+    // class gates below are not enough; floatingdock_create_controller
+    // replicates the factory's own create path when it returns nil
+    // (24A446 IMP-decoded). No idiom/device-class rewrite anywhere.
 
     uint64_t controllerCls = r_class("SBFloatingDockController");
     uint64_t coverSheetCls = r_class("SBCoverSheetPrimarySlidingViewController");
@@ -855,6 +925,33 @@ bool floatingdock_has_state(void)
            [NSUserDefaults.standardUserDefaults dictionaryForKey:kFloatingDockSessionKey] != nil;
 }
 
+// Complete restore includes the factory bookkeeping: take our
+// controller back out of additionalFloatingDockControllers.
+static void floatingdock_remove_from_additional(uint64_t controller)
+{
+    if (!r_is_objc_ptr(controller)) return;
+    uint64_t workspaceCls = r_class("SBMainWorkspace");
+    uint64_t workspace = r_is_objc_ptr(workspaceCls)
+        ? r_msg2(workspaceCls, "sharedInstance", 0, 0, 0, 0) : 0;
+    uint64_t scene = r_is_objc_ptr(workspace) &&
+                     r_responds(workspace, "mainWindowScene")
+        ? r_msg2(workspace, "mainWindowScene", 0, 0, 0, 0) : 0;
+    uint64_t home = r_is_objc_ptr(scene) &&
+                    r_responds(scene, "homeScreenController")
+        ? r_msg2_main(scene, "homeScreenController", 0, 0, 0, 0) : 0;
+    uint64_t additional = r_is_objc_ptr(home) &&
+        r_responds(home, "additionalFloatingDockControllers")
+        ? r_msg2_main(home, "additionalFloatingDockControllers", 0, 0, 0, 0)
+        : 0;
+    if (r_is_objc_ptr(additional) && r_responds(additional, "removeObject:")) {
+        r_msg2_main(additional, "removeObject:", controller, 0, 0, 0);
+        printf("[FLOATING-DOCK] removed controller from "
+               "additionalFloatingDockControllers, count=%llu\n",
+               (unsigned long long)(r_responds(additional, "count")
+                   ? r_msg2_main(additional, "count", 0, 0, 0, 0) : 0));
+    }
+}
+
 bool floatingdock_stop_in_session(void)
 {
     if (!gFloatingDockApplied && !floatingdock_recover_session()) {
@@ -881,6 +978,7 @@ bool floatingdock_stop_in_session(void)
         stockRestored = true;
     }
 
+    floatingdock_remove_from_additional(reusableControllerHint);
     bool defaultsRestored = floatingdock_restore_library_pref();
     floatingdock_restore_gates();
     bool ok = contextRestored && stockRestored && defaultsRestored;

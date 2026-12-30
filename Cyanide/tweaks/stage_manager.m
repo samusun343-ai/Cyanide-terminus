@@ -18,9 +18,13 @@
 //   4. SBSwitcherController._generateWindowManagementContext picks
 //      baseStyle 0=SingleApp / 1=Flexible; _handleMultitasking-
 //      EnablementChange is the regeneration trigger.
-//  FloatingDock's factory re-checks idiom/device class separately
-//  and is NOT bypassed here; that missing piece is logged, not
-//  silently substituted.
+//  FloatingDock (G6): its factory re-checks idiom/device class and
+//  returns nil on iPhone, but the factory's own create path
+//  (alloc/initWithWindowScene:homeScreenContextProvider:
+//  applicationController: + _configure... + additional set) has no
+//  such gate; floatingdock.m replicates it. Stage Manager creates
+//  the dock if absent and owns its restore; a separately enabled
+//  dock is left alone.
 //  Stock form (24A446 IMP-verified 2026-12-30): a real iPad has
 //  chamoisWindowingEnabled=NO but the Chamois feature storage byte
 //  is NOT off: _ChamoisWindowingUIDefaultValueFunction is only
@@ -44,6 +48,7 @@
 //
 
 #import "stage_manager.h"
+#import "floatingdock.h"
 #import "remote_objc.h"
 #import "../LogTextView.h"
 #import "../TaskRop/RemoteCall.h"
@@ -305,6 +310,117 @@ static void sm_context_values(uint64_t *baseStyle, uint64_t *flexible)
     *flexible = sm_call(context, "isFlexibleWindowingEnabled");
 }
 
+
+// Deep stage/decoration diag (bounded: at most 6 overlays, one-shot,
+// no timers/observers). This is what discriminates the measured
+// symptoms in one log:
+//  controls missing: nubHidden / topVC nil / optionsMask=0 /
+//    layoutStyle 0=Undefined,4=Hidden (placement missing maps to
+//    Hidden) / controlsView frame zero, hidden or alpha 0
+//  square corners: cornerRadii 0 with maximized=0 (visible-layout
+//    miss) vs maximized=1 (stock) vs wantsEnhanced=0
+//  overlap/mis-hit: overlay frames, stripWidth/prefers*, min window
+//    size vs Phone bounds, floatingDockHeight (0 = dock missing
+//    while settings prefer it shown)
+// Ivar offsets are 24A446 class-dump verified:
+//  SBMedusaDecorated...VC _topAffordanceViewController +0x430
+//  SBTopAffordanceVC _optionsMask +0x3f8, _hidden +0x440,
+//    _windowControlsLayout +0x448 {style, underlaps, margin}
+static bool sm_rect(uint64_t obj, const char *sel, double out[4])
+{
+    out[0] = out[1] = out[2] = out[3] = -1;
+    if (!r_is_objc_ptr(obj) || !r_responds(obj, sel)) return false;
+    return r_msg2_main_struct_ret(obj, sel, out, sizeof(double) * 4,
+                                  NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+}
+
+static uint64_t sm_ivar_ptr(uint64_t obj, uint64_t offset)
+{
+    uint64_t value = 0;
+    if (r_is_objc_ptr(obj)) remote_read(obj + offset, &value, sizeof(value));
+    return r_is_objc_ptr(value) ? value : 0;
+}
+
+static void sm_diag_stage(const char *when)
+{
+    uint64_t switcher = sm_switcher();
+    uint64_t fluid = sm_call(switcher, "switcherViewController");
+    char fluidName[96];
+    sm_class_name(fluid, fluidName, sizeof(fluidName));
+    uint64_t config = sm_call(fluid, "windowingConfiguration");
+    uint64_t layouts = sm_call(fluid, "appLayouts");
+    uint64_t overlays = sm_call(fluid, "liveContentOverlays");
+    uint64_t overlayCount = r_is_objc_ptr(overlays)
+        ? sm_call(overlays, "count") : 0;
+    printf("[STAGEMGR] stage %s: fluid=%s appLayouts=%llu overlays=%llu "
+           "stripWidth=%.1f prefersStripHidden=%llu prefersDockHidden=%llu "
+           "minWindow=%.0fx%.0f floatingDockHeight=%.1f\n", when,
+           fluidName[0] ? fluidName : "?",
+           (unsigned long long)(r_is_objc_ptr(layouts)
+               ? sm_call(layouts, "count") : 0),
+           (unsigned long long)overlayCount,
+           sm_double(config, "stripWidth"),
+           (unsigned long long)sm_call(config, "prefersStripHidden"),
+           (unsigned long long)sm_call(config, "prefersDockHidden"),
+           sm_double(config, "minimumWindowWidth"),
+           sm_double(config, "minimumWindowHeight"),
+           sm_double(fluid, "floatingDockHeight"));
+    if (!r_is_objc_ptr(overlays) || !r_responds(overlays, "allValues"))
+        return;
+    uint64_t values = r_msg2_main(overlays, "allValues", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(values)) return;
+    uint64_t n = sm_call(values, "count");
+    if (n > 6) n = 6;
+    for (uint64_t i = 0; i < n; i++) {
+        uint64_t overlay = r_responds(values, "objectAtIndex:")
+            ? r_msg2_main(values, "objectAtIndex:", i, 0, 0, 0) : 0;
+        if (!r_is_objc_ptr(overlay)) continue;
+        char overlayName[96];
+        sm_class_name(overlay, overlayName, sizeof(overlayName));
+        double radii[4];
+        sm_rect(overlay, "cornerRadii", radii);
+        uint64_t decorated = sm_call(overlay,
+            "_medusaDecoratedDeviceApplicationSceneViewController");
+        uint64_t topVC = sm_ivar_ptr(decorated, 0x430);
+        uint64_t optionsMask = 0, layoutStyle = 0;
+        unsigned char topHidden = 0xFF;
+        double margin[2] = {-1, -1};
+        if (r_is_objc_ptr(topVC)) {
+            remote_read(topVC + 0x3f8, &optionsMask, sizeof(optionsMask));
+            remote_read(topVC + 0x440, &topHidden, 1);
+            remote_read(topVC + 0x448, &layoutStyle, sizeof(layoutStyle));
+            remote_read(topVC + 0x458, margin, sizeof(margin));
+        }
+        uint64_t controls = sm_call(overlay, "windowControlsView");
+        double cframe[4], oframe[4];
+        sm_rect(controls, "frame", cframe);
+        sm_rect(sm_call(overlay, "contentOverlayView"), "frame", oframe);
+        printf("[STAGEMGR] decoration %s[%llu]: %s maximized=%llu "
+               "cornerRadii=%.1f,%.1f,%.1f,%.1f wantsEnhanced=%llu "
+               "layoutRole=%llu nubHidden=%llu topVC=0x%llx "
+               "optionsMask=%llu topHidden=%u layoutStyle=%llu "
+               "margin=%.1f,%.1f controls=0x%llx "
+               "controlsFrame=%.0f,%.0f,%.0fx%.0f controlsHidden=%llu "
+               "controlsAlpha=%.2f overlayFrame=%.0f,%.0f,%.0fx%.0f\n",
+               when, (unsigned long long)i,
+               overlayName[0] ? overlayName : "?",
+               (unsigned long long)sm_call(overlay, "isMaximized"),
+               radii[0], radii[1], radii[2], radii[3],
+               (unsigned long long)sm_call(overlay,
+                   "wantsEnhancedWindowingEnabled"),
+               (unsigned long long)sm_call(decorated, "layoutRole"),
+               (unsigned long long)sm_call(decorated, "isNubViewHidden"),
+               (unsigned long long)topVC,
+               (unsigned long long)optionsMask, topHidden,
+               (unsigned long long)layoutStyle, margin[0], margin[1],
+               (unsigned long long)controls,
+               cframe[0], cframe[1], cframe[2], cframe[3],
+               (unsigned long long)sm_call(controls, "isHidden"),
+               sm_double(controls, "alpha"),
+               oframe[0], oframe[1], oframe[2], oframe[3]);
+    }
+}
+
 static uint64_t sm_default_get(uint64_t asd, const char *name)
 {
     return sm_call(asd, name);
@@ -391,6 +507,29 @@ static void sm_regenerate_if_needed(bool wantFlexible, const char *why)
 static bool sm_restore(uint64_t app, uint64_t pc, uint64_t state)
 {
     bool found = false;
+    // FloatingDock we created for Stage Manager (G6) goes first, so
+    // its own restore (stock Dock container, previous controller,
+    // library pref, gate IMPs, additional-set removal) runs while
+    // the context is still Flexible, as on a stock iPad turning
+    // Stage Manager off. A dock the user enabled separately is not
+    // owned and is left alone. No saved state (respring) means
+    // ownership is unknown: do not stop a dock we cannot prove is
+    // ours; its own toggle/session restore handles it, and the
+    // verdict line says so.
+    uint64_t dockOwned = r_is_objc_ptr(state)
+        ? sm_dict_get_num(state, "dockOwned", &found) : 0;
+    if (found && dockOwned) {
+        bool dockStopped = floatingdock_has_state()
+            ? floatingdock_stop_in_session() : true;
+        printf("[STAGEMGR] stage: owned FloatingDock stop=%d\n",
+               dockStopped);
+        sm_dict_set_num(state, "dockOwned", 0);
+    } else {
+        printf("[STAGEMGR] stage: FloatingDock not owned by Stage "
+               "Manager (savedState=%d hasState=%d), left as-is\n",
+               r_is_objc_ptr(state) != 0, floatingdock_has_state());
+    }
+    found = false;
     uint64_t caps = r_is_objc_ptr(state)
         ? sm_dict_get_num(state, "caps", &found) : 0;
     if (!found) caps = 0;
@@ -491,12 +630,31 @@ bool stage_manager_enable_in_session(void)
     bool ok = sm_write_byte("___FlexibleWindowingUIStorage", 3, NULL);
     // Stage 3: caps last.
     if (ok) ok = sm_write_caps(pc, 2);
+    // Stage 3.5: FloatingDock (G6), the stock Stage Manager dock.
+    // Created before regeneration so windowing configuration sees
+    // a real floatingDockHeight instead of preferring a dock that
+    // does not exist (geometry/hit-test mismatch). Only when no
+    // dock session exists; a separately enabled dock stays the
+    // user's. Failure is partial, not silent and not fatal to
+    // Flexible: verdict says dock=missing.
+    bool dockOk = true;
+    if (ok && !floatingdock_has_state()) {
+        printf("[STAGEMGR] stage: about to create FloatingDock (G6)\n");
+        dockOk = floatingdock_apply_in_session();
+        sm_dict_set_num(state, "dockOwned", dockOk ? 1 : 0);
+        printf("[STAGEMGR] stage: FloatingDock create=%d owned=%d\n",
+               dockOk, dockOk);
+    } else if (ok) {
+        printf("[STAGEMGR] stage: FloatingDock already present, "
+               "not owned by Stage Manager\n");
+    }
     // Stage 4: at most one regeneration.
     if (ok) sm_regenerate_if_needed(true, "enable");
 
     uint64_t baseStyle = 0, flexible = 0;
     sm_context_values(&baseStyle, &flexible);
     sm_diag_gates("after enable");
+    sm_diag_stage("after enable");
     if (!ok || baseStyle != 1 || flexible == 0) {
         printf("[STAGEMGR] verdict: enable FAILED (writes ok=%d "
                "baseStyle=%llu flexible=%llu); rolling back to "
@@ -508,11 +666,15 @@ bool stage_manager_enable_in_session(void)
                           : "rollback incomplete, use Restore/respring");
         return false;
     }
-    printf("[STAGEMGR] verdict: enable ok baseStyle=%llu flexible=%llu\n",
-           (unsigned long long)baseStyle, (unsigned long long)flexible);
-    log_user("[STAGEMGR] Stage Manager gates enabled in SpringBoard "
-             "only; device class/idiom untouched. FloatingDock's own "
-             "factory gate is not bypassed. Disable to restore.\n");
+    printf("[STAGEMGR] verdict: enable %s baseStyle=%llu flexible=%llu "
+           "dock=%s\n", dockOk ? "ok" : "PARTIAL",
+           (unsigned long long)baseStyle, (unsigned long long)flexible,
+           dockOk ? "present" : "MISSING (see [FLOATING-DOCK] lines)");
+    log_user("[STAGEMGR] Stage Manager enabled in SpringBoard only; "
+             "device class/idiom untouched. %s Disable to restore.\n",
+             dockOk ? "FloatingDock created by the stock create path."
+                    : "WARNING: FloatingDock missing, Stage Manager "
+                      "is partial (no dock drag entry).");
     return true;
 }
 
@@ -527,6 +689,7 @@ bool stage_manager_disable_in_session(void)
     }
     uint64_t state = sm_assoc_get(app, "cyanideStageManagerState");
     sm_diag_gates("before disable");
+    sm_diag_stage("before disable");
     if (!r_is_objc_ptr(state))
         printf("[STAGEMGR] stage: no saved state; restoring "
                "stock-off values\n");
