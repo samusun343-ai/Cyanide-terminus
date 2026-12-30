@@ -52,6 +52,10 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     SectionMascot,
     SectionShyLabels,
     SectionCozyBadges,
+    SectionStageManager,
+    SectionScreenTime,
+    SectionSettingsPages,
+    SectionHiddenApps,
     SectionCount,
 };
 

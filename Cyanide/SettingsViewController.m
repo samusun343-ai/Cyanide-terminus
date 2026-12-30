@@ -18476,22 +18476,46 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"button", @"title": @"Close SpringBoard Internal Settings", @"action": @"sbinternal-hide" },
         @{ @"kind": @"info", @"title": @"Domain",
            @"subtitle": domain.length ? domain : @"SpringBoard root settings" },
-        @{ @"kind": @"button", @"title": @"Choose domain…", @"action": @"sbinternal-domain" },
-        @{ @"kind": @"info", @"title": @"Settings app hidden pages",
-           @"subtitle": @"iOS 27.0.1 (24A446) has no AppleInternal settings bundle, so the Settings internal page cannot open here. Developer Settings and Screen Time exist as real Settings pages; these buttons open them directly. Developer Settings only appears when its capability gate passes." },
-        @{ @"kind": @"button", @"title": @"Open Developer Settings", @"action": @"settings-open-developer" },
-        @{ @"kind": @"button", @"title": @"Open Screen Time Settings", @"action": @"settings-open-screentime" },
-        @{ @"kind": @"button", @"title": @"Try Internal Settings Page", @"action": @"settings-open-internal" },
-        @{ @"kind": @"button", @"title": @"Open Settings Page…", @"action": @"settings-page-picker" },
+        @{ @"kind": @"button", @"title": @"Choose domain\u2026", @"action": @"sbinternal-domain" },
+    ];
+}
+
+- (NSArray<NSDictionary *> *)stageManagerRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Stage Manager (iPhone ratio)",
+           @"subtitle": @"Enables Flexible windowing gates inside SpringBoard only, without the MobileGestalt device-class rewrite that turns every app into Pad idiom and breaks app aspect ratios. Originals are saved and restored on disable. FloatingDock's own gate is not bypassed. Run tweaks first so the SpringBoard session exists." },
+        @{ @"kind": @"button", @"title": @"Enable Stage Manager", @"action": @"stagemgr-enable" },
+        @{ @"kind": @"button", @"title": @"Disable Stage Manager (Restore)", @"action": @"stagemgr-disable" },
+    ];
+}
+
+- (NSArray<NSDictionary *> *)screenTimeRows
+{
+    return @[
         @{ @"kind": @"info", @"title": @"Screen Time functions",
            @"subtitle": @"Real Screen Time settings live in the ScreenTimeAgent daemon, not in preferences. The probe checks whether SpringBoard may reach that daemon (read-only). The block buttons use SpringBoard's own test override: apps look blocked with the lockout UI, but real Screen Time state is unchanged and a respring clears it. Run tweaks first so the SpringBoard session exists." },
         @{ @"kind": @"button", @"title": @"Probe Screen Time Agent Connection", @"action": @"screentime-probe" },
         @{ @"kind": @"button", @"title": @"Block Test Apps (SB Override)", @"action": @"screentime-block" },
         @{ @"kind": @"button", @"title": @"Unblock Test Apps", @"action": @"screentime-unblock" },
-        @{ @"kind": @"info", @"title": @"Stage Manager (iPhone ratio)",
-           @"subtitle": @"Enables Flexible windowing gates inside SpringBoard only, without the MobileGestalt device-class rewrite that turns every app into Pad idiom. Originals are saved and restored on disable. FloatingDock's own gate is not bypassed. Run tweaks first so the SpringBoard session exists." },
-        @{ @"kind": @"button", @"title": @"Enable Stage Manager", @"action": @"stagemgr-enable" },
-        @{ @"kind": @"button", @"title": @"Disable Stage Manager (Restore)", @"action": @"stagemgr-disable" },
+        @{ @"kind": @"button", @"title": @"Open Screen Time Settings", @"action": @"settings-open-screentime" },
+    ];
+}
+
+- (NSArray<NSDictionary *> *)settingsPagesRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Settings app hidden pages",
+           @"subtitle": @"iOS 27.0.1 (24A446) has no AppleInternal settings bundle, so the Settings internal page cannot open here. Developer Settings exists as a real Settings page; this button opens it directly. It only appears when its capability gate passes." },
+        @{ @"kind": @"button", @"title": @"Open Developer Settings", @"action": @"settings-open-developer" },
+        @{ @"kind": @"button", @"title": @"Try Internal Settings Page", @"action": @"settings-open-internal" },
+        @{ @"kind": @"button", @"title": @"Open Settings Page\u2026", @"action": @"settings-page-picker" },
+    ];
+}
+
+- (NSArray<NSDictionary *> *)hiddenAppsRows
+{
+    return @[
         @{ @"kind": @"info", @"title": @"Hidden system apps",
            @"subtitle": @"Of 217 /Applications apps in 24A446, 202 are hidden UI services. These are the launchable internal/diagnostic ones; whether their content is gated is shown by the result, never silently substituted." },
         @{ @"kind": @"button", @"title": @"Open Field Test (FTMInternal)", @"action": @"app-ftm" },
@@ -18942,6 +18966,10 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionMascot: return self.mascotRows;
         case SectionShyLabels: return self.shyLabelsRows;
         case SectionCozyBadges: return self.cozyBadgesRows;
+        case SectionStageManager: return self.stageManagerRows;
+        case SectionScreenTime: return self.screenTimeRows;
+        case SectionSettingsPages: return self.settingsPagesRows;
+        case SectionHiddenApps: return self.hiddenAppsRows;
         case SectionQuickLoader: return self.quickLoaderRows;
         case SectionRepoTweaks: return self.repoTweaksRows;
         default: return @[];
@@ -18969,12 +18997,16 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"Gravity Lite",       @"icon": @"arrow.down.circle.fill",              @"color": [UIColor systemGreenColor],  @"section": @(SectionGravityLite) },
         @{ @"title": @"App Switcher Grid",  @"icon": @"square.grid.2x2.fill",                @"color": [UIColor systemOrangeColor], @"section": @(SectionAppSwitcherGrid) },
         @{ @"title": @"iPad Dock",          @"icon": @"dock.rectangle",                      @"color": [UIColor systemBlueColor],   @"section": @(SectionFloatingDock) },
+        @{ @"title": @"Stage Manager",      @"icon": @"rectangle.3.group.fill",              @"color": [UIColor systemPurpleColor], @"section": @(SectionStageManager) },
         @{ @"title": @"Auto-Close Switcher Cards", @"icon": @"rectangle.stack.badge.minus",  @"color": [UIColor systemRedColor],    @"section": @(SectionSwitcherAutoClose) },
         @{ @"title": @"Location Simulator", @"icon": @"location.fill",                       @"color": [UIColor systemGreenColor],  @"section": @(SectionLocationSim) },
         @{ @"title": @"SnowBoard Lite",     @"icon": @"square.stack.3d.up.fill",             @"color": [UIColor systemCyanColor],   @"section": @(SectionSnowBoardLite) },
         @{ @"title": @"LiveWP",             @"icon": @"play.rectangle.fill",                 @"color": [UIColor systemPurpleColor], @"section": @(SectionLiveWP) },
         @{ @"title": @"LockGlyph",          @"icon": @"lock.circle.fill",                    @"color": [UIColor systemGreenColor],  @"section": @(SectionLockGlyph) },
         @{ @"title": @"SB Internal Settings", @"icon": @"wrench.and.screwdriver.fill",       @"color": [UIColor systemOrangeColor], @"section": @(SectionSBInternalSettings) },
+        @{ @"title": @"Screen Time",        @"icon": @"hourglass",                           @"color": [UIColor systemIndigoColor], @"section": @(SectionScreenTime) },
+        @{ @"title": @"Hidden Settings Pages",     @"icon": @"gearshape.fill",                      @"color": [UIColor systemGrayColor],   @"section": @(SectionSettingsPages) },
+        @{ @"title": @"Hidden Apps",        @"icon": @"eye.slash.fill",                      @"color": [UIColor systemTealColor],   @"section": @(SectionHiddenApps) },
         @{ @"title": @"ShyLabels",            @"icon": @"eye.slash.fill",                      @"color": [UIColor systemIndigoColor], @"section": @(SectionShyLabels) },
         @{ @"title": @"CozyBadges",           @"icon": @"app.badge.fill",                      @"color": [UIColor systemPinkColor],   @"section": @(SectionCozyBadges) },
         @{ @"title": @"Mascot",             @"icon": @"pawprint.fill",                       @"color": [UIColor systemTealColor],   @"section": @(SectionMascot) },
@@ -24429,7 +24461,11 @@ void cyanide_present_contact(UIViewController *host)
         return;
     }
 
-    if (indexPath.section == SectionSBInternalSettings) {
+    if (indexPath.section == SectionSBInternalSettings ||
+        indexPath.section == SectionStageManager ||
+        indexPath.section == SectionScreenTime ||
+        indexPath.section == SectionSettingsPages ||
+        indexPath.section == SectionHiddenApps) {
         NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
         if (![row[@"kind"] isEqualToString:@"button"]) return;
         if ([row[@"action"] isEqualToString:@"sbinternal-domain"]) {

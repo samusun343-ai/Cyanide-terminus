@@ -145,6 +145,58 @@ static void sm_regenerate_context(void)
     }
 }
 
+
+static uint64_t sm_call(uint64_t obj, const char *sel)
+{
+    return r_is_objc_ptr(obj) && r_responds(obj, sel)
+        ? r_msg2_main(obj, sel, 0, 0, 0, 0) : 0;
+}
+
+static unsigned sm_byte(const char *name)
+{
+    uint64_t addr = sm_symbol(name);
+    unsigned char byte = 0xFF;
+    if (addr) remote_read(addr, &byte, 1);
+    return byte;
+}
+
+// All seven pad gates in one line, before and after, so a single
+// measurement shows exactly where enablement stops:
+//  G1 caps/isMedusaCapable  G2 windowScene.supportsMultitasking
+//  G3 feature storage bytes G4 appSwitcher defaults
+//  G5 context baseStyle     G6 FloatingDock supported (not bypassed)
+//  G7 per-app medusa (sampled via switcher isMedusaCapable)
+static void sm_diag_gates(const char *when)
+{
+    uint64_t pc = sm_platform_controller();
+    uint64_t app = sm_app();
+    uint64_t switcher = sm_call(app, "_switcherController");
+    uint64_t windowScene = sm_call(switcher, "windowScene");
+    uint64_t context = sm_call(switcher, "windowManagementContext");
+    uint64_t asd = sm_app_switcher_defaults();
+    uint64_t dockCls = r_class("SBFloatingDockController");
+    printf("[STAGEMGR] gates %s: G1 caps=%llu isMedusaCapable=%llu "
+           "G2 supportsMultitasking=%llu "
+           "G3 flexStorage=%u chamoisStorage=%u "
+           "G4 medusaDefault=%llu chamoisDefault=%llu "
+           "G5 baseStyle=%llu flexible=%llu isChamoisEnabled=%llu "
+           "G6 floatingDockSupported=%llu "
+           "G7 switcherIsMedusaCapable=%llu\n", when,
+           (unsigned long long)sm_call(pc, "medusaCapabilities"),
+           (unsigned long long)sm_call(pc, "isMedusaCapable"),
+           (unsigned long long)sm_call(windowScene, "supportsMultitasking"),
+           sm_byte("___FlexibleWindowingUIStorage"),
+           sm_byte("___ChamoisWindowingUIStorage"),
+           (unsigned long long)sm_call(asd, "medusaMultitaskingEnabled"),
+           (unsigned long long)sm_call(asd, "chamoisWindowingEnabled"),
+           (unsigned long long)sm_call(context, "baseStyle"),
+           (unsigned long long)sm_call(context, "isFlexibleWindowingEnabled"),
+           (unsigned long long)sm_call(switcher, "isChamoisMultitaskingEnabled"),
+           (unsigned long long)(r_is_objc_ptr(dockCls)
+               ? sm_call(dockCls, "isFloatingDockSupported") : 0),
+           (unsigned long long)sm_call(switcher, "isMedusaCapable"));
+}
+
 bool stage_manager_enable_in_session(void)
 {
     uint64_t app = sm_app();
@@ -167,6 +219,7 @@ bool stage_manager_enable_in_session(void)
         }
     }
     sm_diag_context("before enable");
+    sm_diag_gates("before enable");
 
     // 1. caps ivar (+0x28 in 24A446; verified by readback through
     //    -medusaCapabilities, rolled back if it does not take).
@@ -228,6 +281,7 @@ bool stage_manager_enable_in_session(void)
     // 4. Regenerate the window management context.
     sm_regenerate_context();
     sm_diag_context("after enable");
+    sm_diag_gates("after enable");
     log_user("[STAGEMGR] Stage Manager gates enabled in SpringBoard "
              "only; device class/idiom untouched. FloatingDock's own "
              "factory gate is not bypassed. Disable to restore.\n");
@@ -278,6 +332,7 @@ bool stage_manager_disable_in_session(void)
     }
     sm_regenerate_context();
     sm_diag_context("after disable");
+    sm_diag_gates("after disable");
     sm_assoc_set(app, "cyanideStageManagerState", 0);
     log_user("[STAGEMGR] Stage Manager gates restored to originals.\n");
     return true;
