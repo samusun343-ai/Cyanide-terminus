@@ -7,6 +7,7 @@
 #import "ProcessTelemetryViewController.h"
 #import "ios27_availability.h"
 #import "MobileGestaltViewController.h"
+#import "tweaks/mobilegestalt.h"
 #import "TendiesViewController.h"
 #import "FileBrowserViewController.h"
 #import "DaemonsViewController.h"
@@ -19006,7 +19007,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"button", @"title": @"Open Multitasking & Gestures in Settings (official page)",
            @"action": @"stagemgr-official-page" },
         @{ @"kind": @"info", @"title": @"Official Settings page",
-           @"subtitle": @"Opens prefs:root=com.apple.MultitaskingAndGesturesSettings, the stock page (bundle com.apple.MultitaskingAndGesturesSettings, registered in SettingsHost). Before opening, the stock mode keys (SBMedusaMultitaskingEnabled / SBChamoisWindowingEnabled) and the device-emulation bundle are written so the page's own gates see a multitasking-capable device; Disable restores originals and clears the bundle. The page gate is the MobileGestalt DeviceSupportsEnhancedMultitasking capability (OR SingleDisplay): enable Stage Manager Capability (Phone Idiom) in MobileGestalt tweaks first -- capability only, device class and Phone idiom stay, unlike iPadOS Interface. Relaunch Settings or respring so Preferences re-reads the MG cache. If the page still does not render, the log line [STAGEMGR] official-page shows which write was refused." },
+           @"subtitle": @"Opens prefs:root=com.apple.MultitaskingAndGesturesSettings, the stock page (bundle com.apple.MultitaskingAndGesturesSettings, registered in SettingsHost). Before opening, the stock mode keys (SBMedusaMultitaskingEnabled / SBChamoisWindowingEnabled) and the device-emulation bundle are written so the page's own gates see a multitasking-capable device; Disable restores originals and clears the bundle. The page gate is the MobileGestalt DeviceSupportsEnhancedMultitasking capability (OR SingleDisplay): this button applies the Stage Manager Capability (Phone Idiom) MG tweak itself -- capability only, device class and Phone idiom stay, unlike iPadOS Interface. Relaunch Settings or respring so Preferences re-reads the MG cache. If the page still does not render, the log line [STAGEMGR] official-page shows which write was refused." },
         @{ @"kind": @"button", @"title": @"Disable / Restore originals", @"action": @"stagemgr-disable" },
         @{ @"kind": @"button",
            @"title": persistent ? @"Persistent: ON (no re-apply needed after respring)"
@@ -25585,6 +25586,37 @@ void cyanide_present_contact(UIViewController *host)
             [d setBool:YES forKey:@"StageManagerOpenOfficialPage"];
             printf("[STAGEMGR] official-page requested rcReady=%d\n",
                    g_springboard_rc_ready);
+            // Fundamental entrance oversight (2026-12-31): the
+            // page gate is the MG capability, but this button never
+            // applied it -- it only told the user to enable a
+            // separate MG toggle first, so the stock page could
+            // not render from this entrance. Apply the
+            // capability-only tweak (Phone idiom kept) here, in
+            // the same kernel-access file-tool form the MG screen
+            // uses, before the page is opened below.
+            settings_kernel_file_tool_async("MobileGestalt", NO,
+                ^BOOL(NSString **message) {
+                    const MGTweak *cap = NULL;
+                    for (const MGTweak *t = mg_tweaks(); t->title; t++)
+                        if (!strcmp(t->title,
+                                "Stage Manager Capability (Phone Idiom)"))
+                            cap = t;
+                    if (!cap) { *message = @"capability tweak missing"; return NO; }
+                    NSMutableDictionary *mg = mg_load(message);
+                    if (!mg) return NO;
+                    if (mg_tweak_is_on(mg, cap)) {
+                        printf("[STAGEMGR] official-page MG capability already on\n");
+                        return YES;
+                    }
+                    if (!mg_tweak_set(mg, cap, YES, message)) return NO;
+                    BOOL wrote = mg_write(mg, message);
+                    printf("[STAGEMGR] official-page MG capability write=%d\n",
+                           wrote);
+                    return wrote;
+                }, ^(BOOL ok, NSString *message) {
+                    printf("[STAGEMGR] official-page MG capability ok=%d %s\n",
+                           ok, message ? message.UTF8String : "");
+                });
             if (!g_springboard_rc_ready) {
                 settings_run_pending_actions_for_keys([NSSet setWithObject:
                     kSettingsStageManagerEnableAction]);
