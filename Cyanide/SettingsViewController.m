@@ -693,7 +693,17 @@ static NSString *settings_st_documents_path(NSString *name)
 {
     NSString *docs = NSSearchPathForDirectoriesInDomains(
         NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    return docs.length ? [docs stringByAppendingPathComponent:name] : nil;
+    if (!docs.length) return nil;
+    // LiveContainer nests the guest data container under the host
+    // Documents directory (.../Documents/Data/Application/<uuid>/
+    // Documents), so the search path shows a doubled Documents path
+    // and the file is not where Files shows Cyanide's documents.
+    // Cut at the first Documents component: that is the host
+    // Documents root the user sees in Files.
+    NSRange marker = [docs rangeOfString:@"/Documents/"];
+    if (marker.location != NSNotFound)
+        docs = [docs substringToIndex:marker.location + marker.length - 1];
+    return [docs stringByAppendingPathComponent:name];
 }
 
 // Write the currently shown stored-passcode result to the destination
