@@ -122,6 +122,51 @@ static bool gl_get_bool(uint64_t obj, const char *selName)
     return (r_msg2_main(obj, selName, 0, 0, 0, 0) & 0xff) != 0;
 }
 
+// Class name for diag: one device log must show WHICH list was captured
+// (root page vs folder vs App Library pod vs stack configuration).
+static void gl_class_name(uint64_t obj, char *out, size_t outLen)
+{
+    if (outLen) out[0] = 0;
+    if (!r_is_objc_ptr(obj)) return;
+    uint64_t cls = r_msg2_main(obj, "class", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(cls)) return;
+    uint64_t name = r_dlsym_call(R_TIMEOUT, "NSStringFromClass",
+                                 cls, 0, 0, 0, 0, 0, 0, 0);
+    if (r_is_objc_ptr(name)) r_read_nsstring(name, out, outLen);
+}
+
+static bool gl_is_kind(uint64_t obj, const char *className)
+{
+    uint64_t cls = r_class(className);
+    if (!r_is_objc_ptr(obj) || !r_is_objc_ptr(cls)) return false;
+    return (r_msg2_main(obj, "isKindOfClass:", cls, 0, 0, 0) & 0xff) != 0;
+}
+
+// App Library pod lists and the widget-stack configuration list are
+// SBIconListView subclasses (24A446 headers:
+// SBHLibraryCategoryPodIconListView, _SBHLibraryPodIconListView,
+// SBHStackConfigurationIconListView). Gravity must never capture them:
+// their icons live at mini context scale, and physics there is the
+// measured App Library picture (full-size icons overlapping in pods,
+// pods displaced). Simulation: sweep/gravity-sim.py S3/S4/S9.
+static bool gl_list_is_library_or_stack(uint64_t listView)
+{
+    return gl_is_kind(listView, "SBHLibraryCategoryPodIconListView") ||
+           gl_is_kind(listView, "_SBHLibraryPodIconListView") ||
+           gl_is_kind(listView, "SBHStackConfigurationIconListView");
+}
+
+// App Library / Today overlay presented? SBHIconManager declares
+// isMainDisplayLibraryViewVisible and isOverlayTodayOrLibraryViewVisible
+// in 24A446. While either is up, the captured home list is occluded and
+// its icon views may be purged/reused under a live animator; the old
+// watchdog could not see this (desired list stays the home page).
+static bool gl_library_or_today_visible(uint64_t mgr)
+{
+    return gl_get_bool(mgr, "isMainDisplayLibraryViewVisible") ||
+           gl_get_bool(mgr, "isOverlayTodayOrLibraryViewVisible");
+}
+
 // Widget classification on iOS 27.0.1 (SpringBoardHome 24A446):
 // a widget/stack on the Home Screen is an SBWidgetIcon model
 // (SBWidgetIcon : SBLeafIcon) shown by a plain SBIconView
@@ -1304,6 +1349,16 @@ static bool gl_build_group_snapshot(uint64_t groups,
     gl_set_double(listView, "setAlpha:", 0.0);
 
     uint64_t behaviorCount = gl_array_count(gl_safe_msg(animator, "behaviors", 0, 0, 0, 0));
+    {
+        char listClass[96];
+        gl_class_name(listView, listClass, sizeof(listClass));
+        double listContentScale = -1;
+        gl_get_double(listView, "iconContentScale", &listContentScale);
+        printf("[GRAVITY] diag geometry %s snapshot listClass=%s listBounds=%.0f,%.0f %.0fx%.0f listContentScale=%.3f items=%d\n",
+               isDock ? "dock" : "home", listClass,
+               listBounds.x, listBounds.y, listBounds.w, listBounds.h,
+               listContentScale, added);
+    }
     printf("[GRAVITY] Captured %s snapshots: %d/%d item(s) widgets=%d miniIgnored=%d (%.0fx%.0f pt), behaviors=%llu overlayClips=%d\n",
            isDock ? "dock" : "home screen", added, expected, widgetCount,
            miniIgnored, overlayFrame.w, overlayFrame.h,
@@ -1464,16 +1519,27 @@ static bool gl_install_behaviors(uint64_t animator, uint64_t items,
 static void gl_rollback_live_group(uint64_t listView, uint64_t animator,
                                    uint64_t icons, uint64_t frames,
                                    uint64_t bounds, uint64_t transforms,
-                                   uint64_t assertions)
+                                   uint64_t assertions, uint64_t scales)
 {
     if (r_is_objc_ptr(animator)) {
         r_msg2_main(animator, "removeAllBehaviors", 0, 0, 0, 0);
     }
     uint64_t n = gl_array_count(icons);
     if (n > 256) n = 256;
+    int foreign = 0;
     for (uint64_t i = 0; i < n; i++) {
         uint64_t icon = gl_array_object(icons, i);
         if (!r_is_objc_ptr(icon)) continue;
+        // A view SpringBoard has since reused in another list (App
+        // Library pod, folder, another page) is owned by that list
+        // now: writing captured home geometry onto it, or re-adding
+        // it here, is what enlarged pod icons and shrank folder
+        // mini-grids (sim S4/S5). Leave foreign items untouched.
+        uint64_t parent = gl_safe_msg(icon, "superview", 0, 0, 0, 0);
+        if (r_is_objc_ptr(parent) && parent != listView) {
+            foreign++;
+            continue;
+        }
         // Exact original geometry, in dependency order: bounds, then
         // transform, then frame. An identity transform reset alone
         // would leave a scaled icon enlarged until layout repaired it.
@@ -1493,6 +1559,19 @@ static void gl_rollback_live_group(uint64_t listView, uint64_t animator,
         if (gl_rect_from_value(frameValue, &frame) && gl_rect_valid(frame)) {
             gl_set_rect(icon, "setFrame:", frame);
         }
+        // iconContentScale last: setBounds:/setFrame: can trigger
+        // _updateIconContentScale, so the captured scale is re-asserted
+        // after geometry, not before it.
+        double origScale = -1;
+        if (i < gl_array_count(scales) &&
+            gl_get_double(gl_array_object(scales, i), "doubleValue",
+                          &origScale) && origScale > 0) {
+            gl_set_double(icon, "setIconContentScale:", origScale);
+        }
+    }
+    if (foreign > 0) {
+        printf("[GRAVITY] diag rollback: %d item(s) reused in another list, left untouched\n",
+               foreign);
     }
     uint64_t m = gl_array_count(assertions);
     if (m > 256) m = 256;
@@ -1546,11 +1625,13 @@ static bool gl_build_group_live(uint64_t groups,
     uint64_t frames = gl_new_remote("NSMutableArray");
     uint64_t boundsArr = gl_new_remote("NSMutableArray");
     uint64_t transformsArr = gl_new_remote("NSMutableArray");
+    uint64_t scalesArr = gl_new_remote("NSMutableArray");
     uint64_t assertions = gl_new_remote("NSMutableArray");
     if (!r_is_objc_ptr(items) || !r_is_objc_ptr(plainItems) ||
         !r_is_objc_ptr(iconViews) ||
         !r_is_objc_ptr(widgetItems) || !r_is_objc_ptr(frames) ||
         !r_is_objc_ptr(boundsArr) || !r_is_objc_ptr(transformsArr) ||
+        !r_is_objc_ptr(scalesArr) ||
         !r_is_objc_ptr(assertions)) {
         if (items) gl_release(items);
         if (plainItems) gl_release(plainItems);
@@ -1559,6 +1640,7 @@ static bool gl_build_group_live(uint64_t groups,
         if (frames) gl_release(frames);
         if (boundsArr) gl_release(boundsArr);
         if (transformsArr) gl_release(transformsArr);
+        if (scalesArr) gl_release(scalesArr);
         if (assertions) gl_release(assertions);
         return false;
     }
@@ -1571,6 +1653,17 @@ static bool gl_build_group_live(uint64_t groups,
     int seenCount = 0;
     GL_CGRect capturedFrames[ICON_CAP] = {{0}};
     uint64_t reason = gl_key("Cyanide Gravity Lite");
+    // Context scale of this list (SBIconListView.iconContentScale,
+    // 24A446). Every captured icon must carry the same scale: an icon
+    // reused from a mini context (App Library pod, folder mini-grid)
+    // keeps its stale iconContentScale while layout is paused, which
+    // is the measured picture -- normal folder frame, ~0.5x mini-grid
+    // in the top-left; full-size icons overlapping in pods (sim
+    // S4/S5). The old gate never read iconContentScale, and stop
+    // never restored it.
+    double listContentScale = -1;
+    gl_get_double(listView, "iconContentScale", &listContentScale);
+    double scaleMin = 1e9, scaleMax = -1;
     uint32_t oldSettle = r_settle_us(0);
     for (int i = 0; i < iconCount; i++) {
         uint64_t icon = itemViews[i];
@@ -1625,6 +1718,21 @@ static bool gl_build_group_live(uint64_t groups,
             failReason = "geometry-mismatch";
             break;
         }
+        double itemContentScale = -1;
+        if (!gl_get_double(item, "iconContentScale", &itemContentScale) ||
+            !(itemContentScale > 0.0) || itemContentScale > 1.02 ||
+            (listContentScale > 0.0 &&
+             fabs(itemContentScale - listContentScale) > 0.05)) {
+            printf("[GRAVITY] diag live content-scale refused (%s item %d): iconContentScale=%.3f listContentScale=%.3f frame %.0fx%.0f bounds %.0fx%.0f; snapshot fallback\n",
+                   isDock ? "dock" : "home", expected,
+                   itemContentScale, listContentScale,
+                   itemFrame.w, itemFrame.h, itemBounds.w, itemBounds.h);
+            captureFailed = true;
+            failReason = "content-scale-mismatch";
+            break;
+        }
+        if (itemContentScale < scaleMin) scaleMin = itemContentScale;
+        if (itemContentScale > scaleMax) scaleMax = itemContentScale;
         if (itemFrame.w > listBounds.w + 4.0 ||
             itemFrame.h > listBounds.h + 4.0) {
             printf("[GRAVITY] diag live item %.0fx%.0f exceeds list %.0fx%.0f (%s); snapshot fallback\n",
@@ -1684,6 +1792,11 @@ static bool gl_build_group_live(uint64_t groups,
             gl_release(boundsValue);
         }
         gl_array_add_transform(transformsArr, itemTransform);
+        uint64_t scaleValue = gl_number_with_double(itemContentScale);
+        if (r_is_objc_ptr(scaleValue)) {
+            gl_array_add(scalesArr, scaleValue);
+            gl_release(scaleValue);
+        }
         gl_array_add(assertions, assertion);
         gl_release(frameValue);
     }
@@ -1696,7 +1809,7 @@ static bool gl_build_group_live(uint64_t groups,
                isDock ? "dock" : "home screen", added, expected, widgetCount,
                nestedWidgets, miniIgnored, widgetsExcluded,
                failReason[0] ? failReason : "empty");
-        gl_rollback_live_group(listView, 0, items, frames, boundsArr, transformsArr, assertions);
+        gl_rollback_live_group(listView, 0, items, frames, boundsArr, transformsArr, assertions, scalesArr);
         gl_release(items);
         gl_release(plainItems);
         gl_release(iconViews);
@@ -1704,10 +1817,22 @@ static bool gl_build_group_live(uint64_t groups,
         gl_release(frames);
         gl_release(boundsArr);
         gl_release(transformsArr);
+        gl_release(scalesArr);
         gl_release(assertions);
         return false;
     }
 
+    {
+        char listClass[96];
+        gl_class_name(listView, listClass, sizeof(listClass));
+        printf("[GRAVITY] diag geometry %s listClass=%s listBounds=%.0f,%.0f %.0fx%.0f listContentScale=%.3f items=%d contentScaleRange=%.3f..%.3f sampleFrame=%.0f,%.0f %.0fx%.0f\n",
+               isDock ? "dock" : "home", listClass,
+               listBounds.x, listBounds.y, listBounds.w, listBounds.h,
+               listContentScale, added,
+               scaleMax >= 0 ? scaleMin : -1, scaleMax,
+               capturedFrames[0].x, capturedFrames[0].y,
+               capturedFrames[0].w, capturedFrames[0].h);
+    }
     uint64_t animator = gl_animator_for_reference_view(listView);
     uint64_t collision = 0, itemBehavior = 0, widgetBehavior = 0, gravity = 0;
     if (!r_is_objc_ptr(animator) ||
@@ -1717,7 +1842,7 @@ static bool gl_build_group_live(uint64_t groups,
                               &gravity)) {
         printf("[GRAVITY] live physics install failed for %s; snapshot fallback.\n",
                isDock ? "dock" : "home screen");
-        gl_rollback_live_group(listView, animator, items, frames, boundsArr, transformsArr, assertions);
+        gl_rollback_live_group(listView, animator, items, frames, boundsArr, transformsArr, assertions, scalesArr);
         if (animator) gl_release(animator);
         gl_release(items);
         gl_release(plainItems);
@@ -1726,6 +1851,7 @@ static bool gl_build_group_live(uint64_t groups,
         gl_release(frames);
         gl_release(boundsArr);
         gl_release(transformsArr);
+        gl_release(scalesArr);
         gl_release(assertions);
         return false;
     }
@@ -1741,7 +1867,7 @@ static bool gl_build_group_live(uint64_t groups,
                                   capturedFrames, added, listBounds)) {
         printf("[GRAVITY] live geometry verify failed for %s; rolled back, snapshot fallback.\n",
                isDock ? "dock" : "home screen");
-        gl_rollback_live_group(listView, animator, items, frames, boundsArr, transformsArr, assertions);
+        gl_rollback_live_group(listView, animator, items, frames, boundsArr, transformsArr, assertions, scalesArr);
         gl_release(collision);
         gl_release(itemBehavior);
         if (widgetBehavior) gl_release(widgetBehavior);
@@ -1754,13 +1880,14 @@ static bool gl_build_group_live(uint64_t groups,
         gl_release(frames);
         gl_release(boundsArr);
         gl_release(transformsArr);
+        gl_release(scalesArr);
         gl_release(assertions);
         return false;
     }
 
     uint64_t group = gl_new_remote("NSMutableDictionary");
     if (!r_is_objc_ptr(group)) {
-        gl_rollback_live_group(listView, animator, items, frames, boundsArr, transformsArr, assertions);
+        gl_rollback_live_group(listView, animator, items, frames, boundsArr, transformsArr, assertions, scalesArr);
         gl_release(collision);
         gl_release(itemBehavior);
         if (widgetBehavior) gl_release(widgetBehavior);
@@ -1773,6 +1900,7 @@ static bool gl_build_group_live(uint64_t groups,
         gl_release(frames);
         gl_release(boundsArr);
         gl_release(transformsArr);
+        gl_release(scalesArr);
         gl_release(assertions);
         return false;
     }
@@ -1810,6 +1938,7 @@ static bool gl_build_group_live(uint64_t groups,
     gl_dict_set(group, "originalFrames", frames);
     gl_dict_set(group, "originalBounds", boundsArr);
     gl_dict_set(group, "originalTransforms", transformsArr);
+    gl_dict_set(group, "originalContentScales", scalesArr);
     gl_dict_set(group, "pauseAssertions", assertions);
     gl_dict_set(group, "listView", listView);
     if (mode) gl_dict_set(group, "mode", mode);
@@ -1850,6 +1979,7 @@ static bool gl_build_group_live(uint64_t groups,
     gl_release(frames);
     gl_release(boundsArr);
     gl_release(transformsArr);
+    gl_release(scalesArr);
     gl_release(assertions);
     return true;
 }
@@ -1860,9 +1990,21 @@ static bool gl_build_group(uint64_t groups,
                            GravityLiteConfig config,
                            bool isDock)
 {
+    // Never capture an App Library pod / stack-configuration list, on
+    // either path (see gl_list_is_library_or_stack). Explicit log, no
+    // silent degradation: the caller leaves that surface untouched.
+    if (gl_list_is_library_or_stack(listView)) {
+        char listClass[96];
+        gl_class_name(listView, listClass, sizeof(listClass));
+        printf("[GRAVITY] diag build refused: %s listClass=%s is library/stack, not capturing\n",
+               isDock ? "dock" : "home", listClass);
+        return false;
+    }
     if (gl_build_group_live(groups, listView, iconViewCls, config, isDock)) {
         return true;
     }
+    printf("[GRAVITY] diag %s: live in-place refused, snapshot fallback (explicit)\n",
+           isDock ? "dock" : "home");
     return gl_build_group_snapshot(groups, listView, iconViewCls, config, isDock);
 }
 
@@ -1899,6 +2041,7 @@ bool gravitylite_stop_in_session(void)
     uint64_t count = gl_array_count(groups);
     if (count > 64) count = 64;
     int restoredIcons = 0, repairedParents = 0, assertionsRemoved = 0;
+    int foreignItems = 0;
     int clipsRestored = 0;
     for (uint64_t i = 0; i < count; i++) {
         uint64_t group = gl_array_object(groups, i);
@@ -1914,6 +2057,8 @@ bool gravitylite_stop_in_session(void)
         uint64_t originalFrames  = gl_dict_get(group, "originalFrames");
         uint64_t originalBounds  = gl_dict_get(group, "originalBounds");
         uint64_t originalTransforms = gl_dict_get(group, "originalTransforms");
+        uint64_t originalScales = gl_dict_get(group, "originalContentScales");
+        uint64_t originalScalesCount = gl_array_count(originalScales);
         uint64_t listView  = gl_dict_get(group, "listView");
         uint64_t overlay   = gl_dict_get(group, "overlay");
         double modeValue = -1, dockValue = -1, widgetValue = 0;
@@ -1939,10 +2084,20 @@ bool gravitylite_stop_in_session(void)
             for (uint64_t j = 0; j < n; j++) {
                 uint64_t item = gl_array_object(items, j);
                 if (!r_is_objc_ptr(item)) continue;
-                // Repair: an item no longer in its list (transition
-                // moved it) goes back before frames/layout, never
-                // left orphaned in a foreign container.
-                if (gl_safe_msg(item, "superview", 0, 0, 0, 0) != listView) {
+                // Repair only a truly orphaned item (no superview).
+                // An item with a DIFFERENT superview was reused by
+                // SpringBoard in another list (pod/folder/page):
+                // stealing it back and writing captured geometry on
+                // it is the measured enlargement/shrink mechanism
+                // (sim S4/S5). Leave foreign items untouched; the
+                // pause assertion removal + layout below lets
+                // SpringBoard recompute its own list from the model.
+                uint64_t parent = gl_safe_msg(item, "superview", 0, 0, 0, 0);
+                if (r_is_objc_ptr(parent) && parent != listView) {
+                    foreignItems++;
+                    continue;
+                }
+                if (!r_is_objc_ptr(parent)) {
                     r_msg2_main(listView, "addSubview:", item, 0, 0, 0);
                     repairedParents++;
                 }
@@ -1969,6 +2124,16 @@ bool gravitylite_stop_in_session(void)
                 if (gl_rect_from_value(gl_array_object(originalFrames, j), &frame) &&
                     gl_rect_valid(frame)) {
                     gl_set_rect(item, "setFrame:", frame);
+                }
+                // iconContentScale last (setBounds:/setFrame: can
+                // trigger _updateIconContentScale). Older groups have
+                // no stored scale: layout below recomputes it.
+                double origScale = -1;
+                if (j < originalScalesCount &&
+                    gl_get_double(gl_array_object(originalScales, j),
+                                  "doubleValue", &origScale) &&
+                    origScale > 0) {
+                    gl_set_double(item, "setIconContentScale:", origScale);
                 }
             }
             uint64_t an = gl_array_count(pauseAssertions);
@@ -2037,9 +2202,9 @@ bool gravitylite_stop_in_session(void)
     }
     gl_set_state(ctrl, 0);
     int orphans = gl_cleanup_gravity_overlays_in_app_windows();
-    printf("[GRAVITY] Restored %d icons (stop #%d groups=%llu assertionsRemoved=%d repairedParents=%d clipsRestored=%d orphanOverlays=%d).\n",
+    printf("[GRAVITY] Restored %d icons (stop #%d groups=%llu assertionsRemoved=%d repairedParents=%d foreignItems=%d clipsRestored=%d orphanOverlays=%d).\n",
            restoredIcons, s_stop_count, (unsigned long long)count,
-           assertionsRemoved, repairedParents, clipsRestored, orphans);
+           assertionsRemoved, repairedParents, foreignItems, clipsRestored, orphans);
     return true;
 }
 
@@ -2087,7 +2252,7 @@ bool gravitylite_apply_in_session(GravityLiteConfig config)
     // what scrambled the Home Screen; see gl_build_group_live.
     printf("[GRAVITY] Using iOS %d live in-place path (snapshot fallback).\n",
            iosMajor > 0 ? iosMajor : 0);
-    printf("[GRAVITY] build=in-place-v3 path=live-in-place-first widgets=live shake=feed watchdog=on\n");
+    printf("[GRAVITY] build=in-place-v4 path=live-in-place-first widgets=live shake=feed watchdog=on\n");
     printf("[GRAVITY] Resolving SpringBoard icon lists...\n");
 
     uint64_t mgr = gl_icon_manager(ctrl);
@@ -2115,78 +2280,51 @@ bool gravitylite_apply_in_session(GravityLiteConfig config)
 
     uint64_t dockListView = gl_dock_list_view(ctrl, mgr);
 
-    // Home candidates, most specific first: the controller's current
-    // root/folder list, then every visible SBIconListView in the
-    // windows (excluding the dock), then the root folder controller's
-    // lists. A candidate is only used if a complete snapshot group
-    // builds from it; a failed candidate leaves nothing behind.
-    enum { LV_CAP = 64 };
-    uint64_t candidates[LV_CAP] = {0};
-    int candidateCount = 0;
-    uint64_t direct = gl_current_root_list_view(ctrl, mgr);
-    if (r_is_objc_ptr(direct)) candidates[candidateCount++] = direct;
-
-    uint64_t windowLists[LV_CAP] = {0};
-    int windowCount = sb_collect_views_in_windows_main(listViewCls, windowLists, LV_CAP);
-    if (windowCount <= 0) {
-        uint64_t rootFC = gl_root_folder_controller(ctrl, mgr);
-        uint64_t rootView = gl_safe_msg(rootFC, "rootFolderView", 0, 0, 0, 0);
-        if (!r_is_objc_ptr(rootView)) rootView = gl_safe_msg(rootFC, "view", 0, 0, 0, 0);
-        if (r_is_objc_ptr(rootView)) {
-            windowCount = sb_collect_views_main(rootView, listViewCls, windowLists, LV_CAP);
-        }
+    // Direct list only: the current root page, or the open folder's
+    // list, plus the Dock. The old form also shopped every
+    // SBIconListView in the windows as a fallback candidate -- which
+    // includes App Library pod lists and other pages (all
+    // SBIconListView subclasses, 24A446). If the home build failed,
+    // gravity could land on a pod list instead: home untouched, pod
+    // icons under physics, and the watchdog (desired=home !=
+    // captured=pod) restore+re-applying in a loop (sim S9). That
+    // shopping also cost a full window BFS probe per candidate on
+    // every apply. No candidate shopping, no partial apply: if the
+    // direct list cannot be captured safely, nothing is applied and
+    // the log says why.
+    if (gl_library_or_today_visible(mgr)) {
+        printf("[GRAVITY] apply #%d refused: App Library/Today visible; not applying, re-apply pending.\n",
+               s_apply_count);
+        s_pending_reapply = true;
+        s_pending_attempts = 0;
+        gl_release(groups);
+        gl_release(state);
+        return false;
     }
-    for (int i = 0; i < windowCount && candidateCount < LV_CAP; i++) {
-        uint64_t listView = windowLists[i];
-        if (!r_is_objc_ptr(listView)) continue;
-        if (dockListView && listView == dockListView) continue;
-        if (gl_ptr_seen(listView, candidates, candidateCount)) continue;
-        if (!gl_view_has_visible_window_rect(listView)) continue;
-        candidates[candidateCount++] = listView;
+    uint64_t direct = 0;
+    for (int attempt = 0; attempt < 12 && !r_is_objc_ptr(direct); attempt++) {
+        direct = gl_current_root_list_view(ctrl, mgr);
+        if (!r_is_objc_ptr(direct)) usleep(100000);
     }
-
-    // Capture-count diagnosis: 8 home items in the 2026-12-29 user log
-    // could be a widget-heavy page or a capture miss. Log every
-    // candidate with its visible-rect state and icon-view count, and
-    // do not let a non-visible direct candidate win over a visible
-    // page list.
-    for (int i = 0; i < candidateCount; i++) {
-        uint64_t probe[256] = {0};
-        int n = sb_collect_views_main(candidates[i], iconViewCls, probe, 256);
-        printf("[GRAVITY] diag candidate %d/%d list=0x%llx visibleRect=%d iconViews=%d%s\n",
-               i + 1, candidateCount, (unsigned long long)candidates[i],
-               gl_view_has_visible_window_rect(candidates[i]) ? 1 : 0, n,
-               candidates[i] == direct ? " (direct)" : "");
-    }
-    if (candidateCount > 1 && r_is_objc_ptr(direct) &&
-        !gl_view_has_visible_window_rect(direct)) {
-        for (int i = 1; i < candidateCount; i++) candidates[i - 1] = candidates[i];
-        candidates[candidateCount - 1] = direct;
-        printf("[GRAVITY] diag direct candidate not visible; visible pages first\n");
-    }
-
     bool homeBuilt = false;
     uint64_t homeListView = 0;
-    // Waiting for the Home Screen to exist may take retries; a build
-    // that failed on a present candidate (geometry/verify) will fail
-    // the same way, and each retry re-runs capture + 250ms of physics
-    // on screen. Two passes when candidates exist, then stop clean.
-    int maxAttempts = candidateCount > 0 ? 2 : 12;
-    for (int attempt = 0; attempt < maxAttempts && !homeBuilt; attempt++) {
-        for (int i = 0; i < candidateCount && !homeBuilt; i++) {
-            if (gl_build_group(groups, candidates[i], iconViewCls, config, false)) {
-                homeBuilt = true;
-                homeListView = candidates[i];
-            }
+    if (r_is_objc_ptr(direct)) {
+        char listClass[96];
+        gl_class_name(direct, listClass, sizeof(listClass));
+        int visibleRect = gl_view_has_visible_window_rect(direct) ? 1 : 0;
+        printf("[GRAVITY] diag direct list=0x%llx listClass=%s visibleRect=%d dockList=0x%llx\n",
+               (unsigned long long)direct, listClass, visibleRect,
+               (unsigned long long)dockListView);
+        if (!visibleRect) {
+            printf("[GRAVITY] apply #%d refused: direct list not visible; not applying.\n",
+                   s_apply_count);
+        } else if (gl_build_group(groups, direct, iconViewCls, config, false)) {
+            homeBuilt = true;
+            homeListView = direct;
         }
-        if (!homeBuilt && attempt == 0)
-            printf("[GRAVITY] Waiting for home screen icon list/window...\n");
-        if (!homeBuilt) usleep(100000);
     }
-
     if (!homeBuilt) {
-        printf("[GRAVITY] Home screen icon list could not be captured from %d candidate(s); not applying.\n",
-               candidateCount);
+        printf("[GRAVITY] Home screen icon list could not be captured safely; not applying (no partial apply).\n");
         gl_release(groups);
         gl_release(state);
         return false;
@@ -2480,9 +2618,10 @@ int gravitylite_healthcheck_in_session(GravityLiteConfig config)
 
     if (!r_is_objc_ptr(state)) {
         if (!s_pending_reapply) return GL_HEALTH_NO_STATE;
-        if (gl_get_bool(mgr, "isEditing")) {
+        if (gl_get_bool(mgr, "isEditing") ||
+            gl_library_or_today_visible(mgr)) {
             if (lastLoggedReason != 100) {
-                printf("[GRAVITY] diag watchdog: still editing, re-apply pending\n");
+                printf("[GRAVITY] diag watchdog: still editing or library visible, re-apply pending\n");
                 lastLoggedReason = 100;
             }
             return GL_HEALTH_STOPPED_EDITING;
@@ -2496,7 +2635,7 @@ int gravitylite_healthcheck_in_session(GravityLiteConfig config)
             return GL_HEALTH_UNSAFE;
         }
         lastReapplyAt = now;
-        printf("[GRAVITY] diag watchdog: editing ended, re-applying (attempt %d/5)\n",
+        printf("[GRAVITY] diag watchdog: editing/library ended, re-applying (attempt %d/5)\n",
                s_pending_attempts);
         bool ok = gravitylite_apply_in_session(config);
         lastLoggedReason = -1;
@@ -2532,6 +2671,21 @@ int gravitylite_healthcheck_in_session(GravityLiteConfig config)
     }
     if (!homeList && count > 0)
         homeList = gl_dict_get(gl_array_object(groups, 0), "listView");
+    // App Library / Today presented: the captured home list is
+    // occluded and its icon views may be purged/reused under the
+    // animator. desired-list comparison cannot see this (the home
+    // page does not change), which is how pod icons ended up under
+    // physics (sim S10). Restore now, re-apply when it closes.
+    if (!editing && gl_library_or_today_visible(mgr)) {
+        printf("[GRAVITY] diag watchdog transition=library folderOpen=%d: restoring, re-apply pending\n",
+               folderOpen ? 1 : 0);
+        gravitylite_stop_in_session();
+        s_pending_reapply = true;
+        s_pending_attempts = 0;
+        mismatchStreak = 0;
+        lastLoggedReason = -1;
+        return GL_HEALTH_STOPPED_EDITING;
+    }
     if (editing) {
         printf("[GRAVITY] diag watchdog transition=editing folderOpen=%d: restoring, re-apply pending\n",
                folderOpen ? 1 : 0);
@@ -2634,10 +2788,12 @@ int gravitylite_healthcheck_in_session(GravityLiteConfig config)
                 gl_set_bool(listView, "setAllowsReordering:", false);
                 repairs++;
             }
-            // Sample parents (first 8 items): a transition that
-            // moved items out of the list breaks restore-by-layout.
+            // Parents of ALL items (cached invocation, ~1 round trip
+            // each): a transition that moved items out of the list
+            // breaks restore-by-layout, and sampling only the first
+            // 8 missed reuse of the rest.
             uint64_t n = gl_array_count(items);
-            if (n > 8) n = 8;
+            if (n > 256) n = 256;
             for (uint64_t j = 0; j < n; j++) {
                 uint64_t item = gl_array_object(items, j);
                 if (r_is_objc_ptr(item) &&
@@ -2645,6 +2801,37 @@ int gravitylite_healthcheck_in_session(GravityLiteConfig config)
                     reasons |= R_PARENT;
                     break;
                 }
+            }
+            // iconContentScale drift, rotating 4-item sample per tick
+            // (a double read is a slow struct-return invocation; all
+            // items every tick would dominate the watchdog budget,
+            // sim S11). Drift means SpringBoard changed the item's
+            // context scale under pauseLayout: restore, do not
+            // re-apply the same form.
+            {
+                static uint64_t s_scaleCursor = 0;
+                uint64_t originalScales =
+                    gl_dict_get(group, "originalContentScales");
+                uint64_t sn = gl_array_count(originalScales);
+                if (sn > n) sn = n;
+                for (uint64_t k = 0; k < 4 && sn > 0; k++) {
+                    uint64_t j = (s_scaleCursor + k) % sn;
+                    double nowScale = -1, origScale = -1;
+                    if (gl_get_double(gl_array_object(items, j),
+                                      "iconContentScale", &nowScale) &&
+                        gl_get_double(gl_array_object(originalScales, j),
+                                      "doubleValue", &origScale) &&
+                        origScale > 0 && fabs(nowScale - origScale) > 0.05) {
+                        printf("[GRAVITY] diag watchdog content-scale drift item %llu iconContentScale=%.3f original=%.3f: restoring, not re-applying\n",
+                               (unsigned long long)j, nowScale, origScale);
+                        gravitylite_stop_in_session();
+                        s_pending_reapply = false;
+                        mismatchStreak = 0;
+                        lastLoggedReason = -1;
+                        return GL_HEALTH_UNSAFE;
+                    }
+                }
+                s_scaleCursor += 4;
             }
             uint64_t clipViews = gl_dict_get(group, "clipViews");
             uint64_t cn = gl_array_count(clipViews);
