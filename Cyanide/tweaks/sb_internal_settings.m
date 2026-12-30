@@ -313,6 +313,99 @@ void sb_internal_settings_forget_remote_state(void)
     // State lives in SpringBoard; nothing app-side to forget.
 }
 
+// Build a PTModule from a PTSettings object's own key structure.
+// This is the foundation the daemon normally provides through
+// PTDomainServer/PTUIEditingServer proxy definitions; in-process we
+// enumerate the settings keys directly (PTSettings -_allKeys /
+// -_allChildAndLeafKeys, 24A446 PrototypeTools) and make one row per
+// key: drill-down rows for child settings, value rows for leaves.
+// Returns 0 when no keys/rows could be built; diag lines show the
+// counts so one measurement separates empty settings from a broken
+// table.
+static uint64_t sbis_build_module(uint64_t settings)
+{
+    uint64_t keys = 0;
+    const char *keySels[] = {"_allChildAndLeafKeys", "_allKeys", NULL};
+    for (int i = 0; keySels[i] && !r_is_objc_ptr(keys); i++) {
+        if (r_responds(settings, keySels[i]))
+            keys = r_msg2_main(settings, keySels[i], 0, 0, 0, 0);
+    }
+    uint64_t keyCount = sbis_count_of(keys, "count");
+    // NSSet has no objectAtIndex:; normalize to an array.
+    uint64_t keyArray = keys;
+    if (r_is_objc_ptr(keys) && !r_responds(keys, "objectAtIndex:") &&
+        r_responds(keys, "allObjects"))
+        keyArray = r_msg2_main(keys, "allObjects", 0, 0, 0, 0);
+    printf("[SBINTERNAL] diag: build module keys=%llu\n",
+           (unsigned long long)keyCount);
+    if (!r_is_objc_ptr(keyArray) || keyCount == 0) return 0;
+
+    uint64_t arrayCls = r_class("NSMutableArray");
+    uint64_t rows = r_is_objc_ptr(arrayCls)
+        ? r_msg2_main(arrayCls, "array", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(rows)) return 0;
+    uint64_t rowCls = r_class("PTRow");
+    uint64_t drillCls = r_class("PTDrillDownRow");
+    uint64_t settingsCls = r_class("PTSettings");
+    uint64_t builtRows = 0;
+    for (uint64_t i = 0; i < keyCount && i < 512; i++) {
+        uint64_t key = r_msg2_main(keyArray, "objectAtIndex:", i, 0, 0, 0);
+        if (!r_is_objc_ptr(key)) continue;
+        // Child settings object => drill-down row; otherwise value row.
+        uint64_t child = r_responds(settings, "valueForKey:")
+            ? r_msg2_main(settings, "valueForKey:", key, 0, 0, 0) : 0;
+        bool isChild = r_is_objc_ptr(child) && r_is_objc_ptr(settingsCls) &&
+                       r_responds(child, "isKindOfClass:") &&
+                       r_msg2_main(child, "isKindOfClass:",
+                                   settingsCls, 0, 0, 0);
+        uint64_t row = 0;
+        if (isChild && r_is_objc_ptr(drillCls) &&
+            r_responds(drillCls, "rowWithTitle:childSettingsKeyPath:"))
+            row = r_msg2_main(drillCls,
+                              "rowWithTitle:childSettingsKeyPath:",
+                              key, key, 0, 0);
+        else if (r_is_objc_ptr(rowCls) &&
+                 r_responds(rowCls, "rowWithTitle:valueKeyPath:"))
+            row = r_msg2_main(rowCls, "rowWithTitle:valueKeyPath:",
+                              key, key, 0, 0);
+        if (r_is_objc_ptr(row)) {
+            r_msg2_main(rows, "addObject:", row, 0, 0, 0);
+            builtRows++;
+        }
+    }
+    printf("[SBINTERNAL] diag: build module rows=%llu\n",
+           (unsigned long long)builtRows);
+    if (builtRows == 0) return 0;
+
+    uint64_t moduleCls = r_class("PTModule");
+    if (!r_is_objc_ptr(moduleCls)) return 0;
+    uint64_t title = r_nsstr_retained("SpringBoard Internal Settings");
+    uint64_t section = r_responds(moduleCls, "sectionWithRows:title:")
+        ? r_msg2_main(moduleCls, "sectionWithRows:title:",
+                      rows, title, 0, 0) : 0;
+    uint64_t contents = r_is_objc_ptr(arrayCls)
+        ? r_msg2_main(arrayCls, "array", 0, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(contents) && r_is_objc_ptr(section))
+        r_msg2_main(contents, "addObject:", section, 0, 0, 0);
+    uint64_t module = r_is_objc_ptr(contents) &&
+                      r_responds(moduleCls, "moduleWithTitle:contents:")
+        ? r_msg2_main(moduleCls, "moduleWithTitle:contents:",
+                      title, contents, 0, 0) : 0;
+    if (r_is_objc_ptr(title)) r_msg2(title, "release", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(module)) return 0;
+    if (r_responds(module, "setSettings:"))
+        r_msg2_main(module, "setSettings:", settings, 0, 0, 0);
+    if (r_responds(module, "setTitle:"))
+        r_msg2_main(module, "setTitle:",
+                    r_nsstr_retained("SpringBoard Internal Settings"),
+                    0, 0, 0);
+    printf("[SBINTERNAL] diag: built module sections=%llu "
+           "enabledSections=%llu\n",
+           (unsigned long long)sbis_count_of(module, "numberOfSections"),
+           (unsigned long long)sbis_count_of(module, "enabledSections"));
+    return module;
+}
+
 bool sb_internal_settings_show_in_session(const char *domainClassName)
 {
     uint64_t app = sbis_app();
@@ -423,24 +516,24 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
                (unsigned long long)suppress);
     }
     uint64_t settingsVC = r_msg2_main(settingsCls, "alloc", 0, 0, 0, 0);
-    if (r_is_objc_ptr(settingsVC) && moduleSections == 0) {
-        // Empty module from -module: build one explicitly through
-        // +[PTModule moduleWithSettings:] and use initWithRootModule:.
-        // Announced in the log; same settings object, other constructor.
-        uint64_t moduleCls = r_class("PTModule");
-        uint64_t built = r_is_objc_ptr(moduleCls) &&
-                         r_responds(moduleCls, "moduleWithSettings:")
-            ? r_msg2_main(moduleCls, "moduleWithSettings:",
-                          rootSettings, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(settingsVC) &&
+        (moduleSections == 0 || moduleRows0 == 0)) {
+        // The settings object's own module has no rows (measured:
+        // white/black overlay, dismiss check only). Build the module
+        // foundation ourselves from the settings key structure and
+        // present that; announced in the log, same settings object.
+        printf("[SBINTERNAL] diag: module has no rows; building module "
+               "from settings keys\n");
+        uint64_t built = sbis_build_module(rootSettings);
         uint64_t builtSections = sbis_count_of(built, "numberOfSections");
-        printf("[SBINTERNAL] diag: module empty via -module; "
-               "moduleWithSettings: sections=%llu\n",
-               (unsigned long long)builtSections);
         if (r_is_objc_ptr(built) && builtSections > 0 &&
             r_responds(settingsVC, "initWithRootModule:")) {
             settingsVC = r_msg2_main(settingsVC, "initWithRootModule:",
                                      built, 0, 0, 0);
         } else {
+            printf("[SBINTERNAL] diag: built module unusable "
+                   "(sections=%llu); using initWithRootSettings:\n",
+                   (unsigned long long)builtSections);
             settingsVC = r_msg2_main(settingsVC, "initWithRootSettings:",
                                      rootSettings, 0, 0, 0);
         }
@@ -601,9 +694,6 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
         // Force the table visible and populated: full frame, opaque,
         // unhidden, light appearance (PTUI cells may assume light),
         // then reload + layout once more in the window hierarchy.
-        if (r_responds(window, "setOverrideUserInterfaceStyle:"))
-            r_msg2_main(window, "setOverrideUserInterfaceStyle:",
-                        1 /* light */, 0, 0, 0);
         if (r_is_objc_ptr(topView)) {
             r_msg2_main_raw(topView, "setFrame:", &bounds, sizeof(bounds),
                             NULL, 0, NULL, 0, NULL, 0);
