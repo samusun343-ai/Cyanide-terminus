@@ -108,6 +108,40 @@ static void sm_dict_set_num(uint64_t dict, const char *keyName, uint64_t num)
     if (r_is_objc_ptr(key)) r_msg2(key, "release", 0, 0, 0, 0);
 }
 
+static void sm_dict_set_double(uint64_t dict, const char *keyName, double v)
+{
+    if (!r_is_objc_ptr(dict)) return;
+    uint64_t key = r_nsstr_retained(keyName);
+    uint64_t numCls = r_class("NSNumber");
+    uint64_t value = 0;
+    if (r_is_objc_ptr(numCls) && r_responds(numCls, "numberWithDouble:"))
+        r_msg2_main_struct_ret(numCls, "numberWithDouble:", &value,
+                               sizeof(value), &v, sizeof(v),
+                               NULL, 0, NULL, 0, NULL, 0);
+    if (r_is_objc_ptr(key) && r_is_objc_ptr(value))
+        r_msg2_main(dict, "setObject:forKey:", value, key, 0, 0);
+    if (r_is_objc_ptr(key)) r_msg2(key, "release", 0, 0, 0, 0);
+}
+
+static double sm_dict_get_double(uint64_t dict, const char *keyName,
+                                 bool *found)
+{
+    *found = false;
+    if (!r_is_objc_ptr(dict)) return 0;
+    uint64_t key = r_nsstr_retained(keyName);
+    if (!r_is_objc_ptr(key)) return 0;
+    uint64_t value = r_msg2_main(dict, "objectForKey:", key, 0, 0, 0);
+    r_msg2(key, "release", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(value) || !r_responds(value, "doubleValue"))
+        return 0;
+    double v = 0;
+    if (!r_msg2_main_struct_ret(value, "doubleValue", &v, sizeof(v),
+                                NULL, 0, NULL, 0, NULL, 0, NULL, 0))
+        return 0;
+    *found = true;
+    return v;
+}
+
 // Storage byte addresses. The previous route called dlsym itself
 // through r_dlsym_call, which resolves the function name in the
 // local shared cache; "dlsym" is not in that cache, so every call
@@ -268,6 +302,196 @@ static void sm_class_name(uint64_t obj, char *out, size_t outLen)
     uint64_t namePtr = r_dlsym_call(R_TIMEOUT, "object_getClassName",
                                     obj, 0, 0, 0, 0, 0, 0, 0);
     if (namePtr) remote_read(namePtr, out, outLen - 1);
+}
+
+static uint64_t sm_windowing_settings(void)
+{
+    uint64_t switcher = sm_call(sm_app(), "_switcherController");
+    uint64_t settings = sm_call(switcher, "switcherSettings");
+    if (!r_is_objc_ptr(settings)) {
+        uint64_t defaultsCls = r_class("SBDefaults");
+        uint64_t defaults = r_is_objc_ptr(defaultsCls)
+            ? sm_call(defaultsCls, "localDefaults") : 0;
+        if (r_is_objc_ptr(defaults))
+            settings = sm_call(defaults, "appSwitcherSettings");
+    }
+    return r_is_objc_ptr(settings)
+        ? sm_call(settings, "windowingSettings") : 0;
+}
+
+static void sm_set_double(uint64_t obj, const char *name, double v)
+{
+    char setter[128];
+    snprintf(setter, sizeof(setter), "set%c%s:",
+             name[0] - 'a' + 'A', name + 1);
+    if (!r_is_objc_ptr(obj) || !r_responds(obj, setter)) return;
+    uint64_t ret = 0;
+    r_msg2_main_struct_ret(obj, setter, &ret, sizeof(ret),
+                           &v, sizeof(v), NULL, 0, NULL, 0, NULL, 0);
+}
+
+// Phone-appropriate Flexible geometry (user measurement 2026-12-30
+// 16:40-16:43 JST: stable but windows near-fullscreen, overlapping,
+// square outline, no top controls; "not appropriate"). Stock
+// windowing defaults are iPad-sized: minimum window width leaves
+// only a near-fullscreen grid step at Phone width, so every window
+// opens huge and overlaps. Scale the minimums to the actual screen
+// so the grid gains half-width (Split View two-up) and shorter
+// steps, keep corners rounded, put the three-dots/window controls
+// inside the window, and forbid true-maximize. Split View and
+// Slide Over are arrangements inside Flexible in 27.0.1 (baseStyle
+// has only SingleApp/Flexible; SBSplitResize/SBStashSlideOver
+// modifiers exist), so strip+dock stay visible as their entry.
+// Originals are saved once and restored on disable.
+static void sm_apply_phone_geometry(uint64_t state, bool saveOriginals)
+{
+    uint64_t ws = sm_windowing_settings();
+    if (!r_is_objc_ptr(ws)) {
+        printf("[STAGEMGR] geometry: windowingSettings missing\n");
+        return;
+    }
+    double bounds[4] = {0, 0, 390, 844};
+    uint64_t screenCls = r_class("UIScreen");
+    uint64_t screen = r_is_objc_ptr(screenCls)
+        ? sm_call(screenCls, "mainScreen") : 0;
+    if (r_is_objc_ptr(screen) && r_responds(screen, "bounds"))
+        r_msg2_main_struct_ret(screen, "bounds", bounds, sizeof(bounds),
+                               NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+    double w = bounds[2] > 0 ? bounds[2] : 390;
+    double h = bounds[3] > 0 ? bounds[3] : 844;
+    double shortSide = w < h ? w : h;
+    double longSide = w < h ? h : w;
+    struct { const char *name; double value; } doubles[] = {
+        {"minimumWindowWidth", shortSide * 0.44},
+        {"minimumWindowHeight", longSide * 0.30},
+        {"switcherCornerRadius", 20},
+        {"threeDotsTopAffordanceLeadingEdgeOffset", 14},
+        {"threeDotsTopAffordanceTopEdgeOffset", 10},
+        {"windowControlsInlineLeadingEdgeOffset", 14},
+        {"windowControlsInlineTopNoSafeAreaEdgeOffset", 10},
+        {"windowControlsInlineTopWithSafeAreaEdgeOffset", 10},
+        {"partiallyOffscreenWindowMargin", 8},
+        {NULL, 0},
+    };
+    for (int i = 0; doubles[i].name; i++) {
+        char key[112];
+        snprintf(key, sizeof(key), "geo:%s", doubles[i].name);
+        double before = sm_double(ws, doubles[i].name);
+        if (saveOriginals) sm_dict_set_double(state, key, before);
+        sm_set_double(ws, doubles[i].name, doubles[i].value);
+        printf("[STAGEMGR] geometry: %s %.1f -> %.1f (readback %.1f)\n",
+               doubles[i].name, before, doubles[i].value,
+               sm_double(ws, doubles[i].name));
+    }
+    if (saveOriginals)
+        sm_dict_set_num(state, "geo:allowTrueMaximizeForAllApps",
+                        sm_call(ws, "allowTrueMaximizeForAllApps"));
+    if (r_responds(ws, "setAllowTrueMaximizeForAllApps:"))
+        r_msg2_main(ws, "setAllowTrueMaximizeForAllApps:", 0, 0, 0, 0);
+    printf("[STAGEMGR] geometry verdict: bounds=%.0fx%.0f "
+           "minWindow=%.0fx%.0f corner=%.1f maximize=%llu "
+           "slideOverEnter=%.2f slideOverExit=%.2f\n",
+           w, h, sm_double(ws, "minimumWindowWidth"),
+           sm_double(ws, "minimumWindowHeight"),
+           sm_double(ws, "switcherCornerRadius"),
+           (unsigned long long)sm_call(ws, "allowTrueMaximizeForAllApps"),
+           sm_double(ws, "slideOverEnterCenterRegionThreshold"),
+           sm_double(ws, "slideOverExitCenterRegionThreshold"));
+}
+
+static void sm_restore_phone_geometry(uint64_t state)
+{
+    if (!r_is_objc_ptr(state)) return;
+    uint64_t ws = sm_windowing_settings();
+    if (!r_is_objc_ptr(ws)) return;
+    const char *names[] = {"minimumWindowWidth", "minimumWindowHeight",
+        "switcherCornerRadius", "threeDotsTopAffordanceLeadingEdgeOffset",
+        "threeDotsTopAffordanceTopEdgeOffset",
+        "windowControlsInlineLeadingEdgeOffset",
+        "windowControlsInlineTopNoSafeAreaEdgeOffset",
+        "windowControlsInlineTopWithSafeAreaEdgeOffset",
+        "partiallyOffscreenWindowMargin", NULL};
+    for (int i = 0; names[i]; i++) {
+        char key[112]; bool found = false;
+        snprintf(key, sizeof(key), "geo:%s", names[i]);
+        double v = sm_dict_get_double(state, key, &found);
+        if (found) sm_set_double(ws, names[i], v);
+    }
+    bool found = false;
+    uint64_t maximize = sm_dict_get_num(
+        state, "geo:allowTrueMaximizeForAllApps", &found);
+    if (found && r_responds(ws, "setAllowTrueMaximizeForAllApps:"))
+        r_msg2_main(ws, "setAllowTrueMaximizeForAllApps:", maximize,
+                    0, 0, 0);
+    printf("[STAGEMGR] geometry: originals restored\n");
+}
+
+// Rotation gate (user measurement 2026-12-30 16:44 JST: landscape
+// does not rotate apps). -[SBFluidSwitcherViewController
+// supportedInterfaceOrientations] IMP 0x224c3d638 is literally
+// movz w0,#2; ret (portrait only) in 24A446. Borrow the donor
+// -[SBFocusActivityPickerTransientOverlayViewController
+// supportedInterfaceOrientations] IMP 0x2252c4338, literally
+// movz w0,#26; ret (all but upside-down), save the original IMP
+// and restore it on disable.
+static uint64_t sm_orientation_method(void)
+{
+    uint64_t cls = r_class("SBFluidSwitcherViewController");
+    uint64_t sel = r_sel("supportedInterfaceOrientations");
+    if (!r_is_objc_ptr(cls) || !sel) return 0;
+    return r_dlsym_call(R_TIMEOUT, "class_getInstanceMethod",
+                        cls, sel, 0, 0, 0, 0, 0, 0);
+}
+
+static void sm_apply_orientation(uint64_t state, bool saveOriginals)
+{
+    uint64_t method = sm_orientation_method();
+    uint64_t donorCls = r_class(
+        "SBFocusActivityPickerTransientOverlayViewController");
+    uint64_t sel = r_sel("supportedInterfaceOrientations");
+    uint64_t donorMethod = r_is_objc_ptr(donorCls) && sel
+        ? r_dlsym_call(R_TIMEOUT, "class_getInstanceMethod",
+                       donorCls, sel, 0, 0, 0, 0, 0, 0) : 0;
+    uint64_t donorImp = donorMethod
+        ? r_dlsym_call(R_TIMEOUT, "method_getImplementation",
+                       donorMethod, 0, 0, 0, 0, 0, 0, 0) : 0;
+    uint64_t currentImp = method
+        ? r_dlsym_call(R_TIMEOUT, "method_getImplementation",
+                       method, 0, 0, 0, 0, 0, 0, 0) : 0;
+    if (!method || !donorImp || !currentImp) {
+        printf("[STAGEMGR] orientation: method/donor missing "
+               "method=0x%llx donorImp=0x%llx\n",
+               (unsigned long long)method,
+               (unsigned long long)donorImp);
+        return;
+    }
+    if (currentImp == donorImp) {
+        printf("[STAGEMGR] orientation: already all-but-upside-down\n");
+        return;
+    }
+    if (saveOriginals)
+        sm_dict_set_num(state, "orientationImp", currentImp);
+    uint64_t old = r_dlsym_call(R_TIMEOUT, "method_setImplementation",
+                                method, donorImp, 0, 0, 0, 0, 0, 0);
+    uint64_t fluid = sm_call(sm_call(sm_app(), "_switcherController"),
+                             "switcherViewController");
+    printf("[STAGEMGR] orientation verdict: mask=%llu oldImp=0x%llx "
+           "donorImp=0x%llx\n",
+           (unsigned long long)sm_call(fluid,
+                                       "supportedInterfaceOrientations"),
+           (unsigned long long)old, (unsigned long long)donorImp);
+}
+
+static void sm_restore_orientation(uint64_t state)
+{
+    if (!r_is_objc_ptr(state)) return;
+    bool found = false;
+    uint64_t imp = sm_dict_get_num(state, "orientationImp", &found);
+    uint64_t method = sm_orientation_method();
+    if (!found || !imp || !method) return;
+    r_dlsym_call(R_TIMEOUT, "method_setImplementation",
+                 method, imp, 0, 0, 0, 0, 0, 0);
+    printf("[STAGEMGR] orientation: original IMP restored\n");
 }
 
 static void sm_diag_decoration(const char *when)
@@ -586,6 +810,8 @@ static bool sm_restore(uint64_t app, uint64_t pc, uint64_t state)
                "Manager (savedState=%d hasState=%d), left as-is\n",
                r_is_objc_ptr(state) != 0, floatingdock_has_state());
     }
+    sm_restore_phone_geometry(state);
+    sm_restore_orientation(state);
     found = false;
     uint64_t caps = r_is_objc_ptr(state)
         ? sm_dict_get_num(state, "caps", &found) : 0;
@@ -595,7 +821,9 @@ static bool sm_restore(uint64_t app, uint64_t pc, uint64_t state)
     // 2. defaults (observer-fired regeneration now yields SingleApp).
     uint64_t asd = sm_app_switcher_defaults();
     const char *boolKeys[] = {"medusaMultitaskingEnabled",
-                              "chamoisWindowingEnabled", NULL};
+                              "chamoisWindowingEnabled",
+                              "chamoisHideStrips", "chamoisHideDock",
+                              NULL};
     for (int i = 0; boolKeys[i]; i++) {
         char saveKey[112];
         snprintf(saveKey, sizeof(saveKey), "defaults:%s", boolKeys[i]);
@@ -671,6 +899,10 @@ bool stage_manager_enable_in_session(void)
                         sm_default_get(asd, "medusaMultitaskingEnabled"));
         sm_dict_set_num(state, "defaults:chamoisWindowingEnabled",
                         sm_default_get(asd, "chamoisWindowingEnabled"));
+        sm_dict_set_num(state, "defaults:chamoisHideStrips",
+                        sm_default_get(asd, "chamoisHideStrips"));
+        sm_dict_set_num(state, "defaults:chamoisHideDock",
+                        sm_default_get(asd, "chamoisHideDock"));
         printf("[STAGEMGR] stage: originals saved\n");
     } else {
         printf("[STAGEMGR] stage: re-enable, keeping first originals\n");
@@ -680,6 +912,10 @@ bool stage_manager_enable_in_session(void)
     // medusa YES, chamois NO.
     sm_default_set(asd, "medusaMultitaskingEnabled", 1);
     sm_default_set(asd, "chamoisWindowingEnabled", 0);
+    // Strip and dock are the Split View / Slide Over entry points
+    // inside Flexible; keep them visible.
+    sm_default_set(asd, "chamoisHideStrips", 0);
+    sm_default_set(asd, "chamoisHideDock", 0);
     sm_diag_context("after defaults stage");
     // Stage 2: Flexible storage byte only. The Chamois byte is a
     // stock feature-availability value (no device-class gate) and
@@ -708,6 +944,12 @@ bool stage_manager_enable_in_session(void)
     } else if (ok) {
         printf("[STAGEMGR] stage: FloatingDock already present, "
                "not owned by Stage Manager\n");
+    }
+    // Stage 3.6: Phone geometry + rotation mask, before the
+    // context regenerates so configuration is built from them.
+    if (ok) {
+        sm_apply_phone_geometry(state, !already);
+        sm_apply_orientation(state, !already);
     }
     // Stage 4: at most one regeneration.
     if (ok) sm_regenerate_if_needed(true, "enable");
