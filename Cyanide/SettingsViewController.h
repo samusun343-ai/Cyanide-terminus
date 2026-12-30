@@ -57,6 +57,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     SectionSettingsPages,
     SectionHiddenApps,
     SectionTestRecipes,
+    SectionTrashGhost,
     SectionCount,
 };
 

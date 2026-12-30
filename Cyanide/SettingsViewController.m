@@ -63,6 +63,7 @@
 #import "tweaks/sb_internal_settings.h"
 #import "tweaks/stage_manager.h"
 #import "tweaks/test_recipes.h"
+#import "tweaks/trash_ghost.h"
 #import "tweaks/mascot.h"
 #import "tweak_webapp.h"
 #import "tweaks/appswitchergrid.h"
@@ -651,6 +652,7 @@ static NSString * const kSettingsScreenTimeBlockAction = @"ScreenTimeBlockAction
 static NSString * const kSettingsScreenTimeUnblockAction = @"ScreenTimeUnblockAction";
 static NSString * const kSettingsSBInternalHideAction = @"SBInternalHideAction";
 static NSString * const kSettingsTestRecipeAction = @"TestRecipeAction";
+static NSString * const kSettingsTrashGhostProbeAction = @"TrashGhostProbeAction";
 static NSString * const kSettingsTestRecipePendingClass = @"TestRecipePendingClass";
 static NSString * const kSettingsTestRecipePendingIncrease = @"TestRecipePendingIncrease";
 NSString * const kSettingsMascotEnabled = @"MascotEnabled";
@@ -11295,6 +11297,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runScreenTimeUnblock = [scopedActionKeys containsObject:kSettingsScreenTimeUnblockAction];
             BOOL runSBInternalHide = [scopedActionKeys containsObject:kSettingsSBInternalHideAction];
             BOOL runTestRecipe = [scopedActionKeys containsObject:kSettingsTestRecipeAction];
+            BOOL runTrashGhostProbe = [scopedActionKeys containsObject:kSettingsTrashGhostProbeAction];
             BOOL runMascot = settings_enabled_tweak_should_run(d, kSettingsMascotEnabled, springBoardPendingOnly);
             BOOL runShyLabels = settings_enabled_tweak_should_run(d, kSettingsShyLabelsEnabled, springBoardPendingOnly);
             BOOL runCozyBadges = settings_enabled_tweak_should_run(d, kSettingsCozyBadgesEnabled, springBoardPendingOnly);
@@ -11328,7 +11331,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL cleanupDisabledSpringBoardTweaks = settings_disabled_applied_springboard_cleanup_needed(d);
             NSSet<NSString *> *scopedKeys = pendingOnly ? settings_run_only_keys() : nil;
             BOOL undoDarkTweaks = settings_dark_tweaks_undo_needed(d, scopedKeys);
-            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runSBInternalHide || runTestRecipe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
+            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runSBInternalHide || runTestRecipe || runTrashGhostProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
             BOOL needsSpringBoard = needsSpringBoardWork || forceSpringBoardRefresh;
 
             BOOL hasRunWork = patchSandboxExt || runPowercuff || resetPowercuff || runCarPlaySiri || needsSpringBoard || terminusSelfTest;
@@ -11370,6 +11373,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock) total++;
             if (runSBInternalHide) total++;
             if (runTestRecipe) total++;
+            if (runTrashGhostProbe) total++;
             if (runMascot) total++;
             if (runShyLabels) total++;
             if (runCozyBadges) total++;
@@ -11412,6 +11416,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runScreenTimeUnblock) [enabledTweaks addObject:@"screentime-unblock"];
             if (runSBInternalHide) [enabledTweaks addObject:@"sb-internal-hide"];
             if (runTestRecipe) [enabledTweaks addObject:@"test-recipe"];
+            if (runTrashGhostProbe) [enabledTweaks addObject:@"trash-ghost-probe"];
             if (runMascot) [enabledTweaks addObject:@"mascot"];
             if (runShyLabels) [enabledTweaks addObject:@"shylabels"];
             if (runCozyBadges) [enabledTweaks addObject:@"cozybadges"];
@@ -12371,6 +12376,13 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                         printf("[TESTRECIPE] scoped %s result=%d\n",
                                recipeClass.UTF8String ?: "?", ok);
                         if (!ok) [runWarnings addObject:@"Test Recipe"];
+                    }
+
+                    if (runTrashGhostProbe) {
+                        settings_progress(&step, total, "Probing Files Trash metadata");
+                        bool ok = trash_ghost_probe_in_session();
+                        printf("[TRASHGHOST] scoped probe result=%d\n", ok);
+                        if (!ok) [runWarnings addObject:@"Trash Ghost Probe"];
                     }
 
                     if (runMascot) {
@@ -18712,6 +18724,15 @@ static const NSInteger kPasscodePreviewRow = 1;
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
+- (NSArray<NSDictionary *> *)trashGhostRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Trash ghost entries",
+           @"subtitle": @"Files Trash entries whose file no longer exists and only metadata remains: they show in Trash but can neither be deleted nor restored, and ghost folders may open iCloud Drive. Repair is staged and non-destructive: scan, verified backup, then the daemon's own reconciliation (FPCK) on chosen targets only. Empty-trash and all-clear resets are never used. First step is this read-only probe." },
+        @{ @"kind": @"button", @"title": @"Probe Trash Metadata (Read-Only)", @"action": @"trashghost-probe" },
+    ];
+}
+
 - (void)openSettingsPageWithURLString:(NSString *)urlString label:(NSString *)label
 {
     NSURL *url = [NSURL URLWithString:urlString];
@@ -19157,6 +19178,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionSettingsPages: return self.settingsPagesRows;
         case SectionHiddenApps: return self.hiddenAppsRows;
         case SectionTestRecipes: return self.testRecipeRows;
+        case SectionTrashGhost: return self.trashGhostRows;
         case SectionQuickLoader: return self.quickLoaderRows;
         case SectionRepoTweaks: return self.repoTweaksRows;
         default: return @[];
@@ -19195,6 +19217,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"Hidden Settings Pages",     @"icon": @"gearshape.fill",                      @"color": [UIColor systemGrayColor],   @"section": @(SectionSettingsPages) },
         @{ @"title": @"Hidden Apps",        @"icon": @"eye.slash.fill",                      @"color": [UIColor systemTealColor],   @"section": @(SectionHiddenApps) },
         @{ @"title": @"Test Recipes",       @"icon": @"flask.fill",                          @"color": [UIColor systemOrangeColor], @"section": @(SectionTestRecipes) },
+        @{ @"title": @"Trash Ghost Repair", @"icon": @"trash.slash.fill",                    @"color": [UIColor systemBrownColor],  @"section": @(SectionTrashGhost) },
         @{ @"title": @"ShyLabels",            @"icon": @"eye.slash.fill",                      @"color": [UIColor systemIndigoColor], @"section": @(SectionShyLabels) },
         @{ @"title": @"CozyBadges",           @"icon": @"app.badge.fill",                      @"color": [UIColor systemPinkColor],   @"section": @(SectionCozyBadges) },
         @{ @"title": @"Mascot",             @"icon": @"pawprint.fill",                       @"color": [UIColor systemTealColor],   @"section": @(SectionMascot) },
@@ -24654,10 +24677,16 @@ void cyanide_present_contact(UIViewController *host)
         indexPath.section == SectionScreenTime ||
         indexPath.section == SectionSettingsPages ||
         indexPath.section == SectionHiddenApps ||
-        indexPath.section == SectionTestRecipes) {
+        indexPath.section == SectionTestRecipes ||
+        indexPath.section == SectionTrashGhost) {
         NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
         if (![row[@"kind"] isEqualToString:@"button"]) return;
-        if ([row[@"action"] isEqualToString:@"testrecipe-picker"]) {
+        if ([row[@"action"] isEqualToString:@"trashghost-probe"]) {
+            printf("[TRASHGHOST] probe requested (rcReady=%d)\n",
+                   g_springboard_rc_ready);
+            settings_run_pending_actions_for_keys(
+                [NSSet setWithObject:kSettingsTrashGhostProbeAction]);
+        } else if ([row[@"action"] isEqualToString:@"testrecipe-picker"]) {
             [self presentTestRecipePicker];
         } else if ([row[@"action"] isEqualToString:@"sbinternal-domain"]) {
             [self presentSBInternalDomainPicker];
