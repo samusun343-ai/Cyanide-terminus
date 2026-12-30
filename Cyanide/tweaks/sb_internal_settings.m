@@ -2665,10 +2665,61 @@ bool sb_screentime_activity_read_in_session(char *resultOut,
         }
         printf("[STACTIVITY] diag: routeC %s\n", routeC);
     }
+    // Route D: direct daemon connection probe (2026-12-30 user
+    // question: can the daemon be called?). The 24A446
+    // UsageTrackingAgent listener (USXPCListenerDelegate IMP
+    // 0x10001f904) accepts the plain service with no entitlement
+    // check but only exports the monitoring interface; .private
+    // requires connectionHasPrivateEntitlement:
+    // (com.apple.private.usage-tracking only, no alternative) and
+    // .data-access requires the family-controls app-and-website-usage
+    // entitlement. resetDeviceActivityDataWithReplyHandler: itself
+    // re-checks the private entitlement and otherwise replies
+    // RequiresPrivateUsageTrackingAgentEntitlement, so even a
+    // constructed reply block or a synchronous proxy cannot reach
+    // the delete. This probe only opens each stock connection class,
+    // resumes it and reads processIdentifier (transport evidence,
+    // not a method call), then invalidates.
+    char routeD[384] = {0};
+    {
+        const char *classes[3] = {
+            "USTrackingAgentConnection",
+            "USTrackingAgentPrivateConnection",
+            "USTrackingAgentDataAccessConnection",
+        };
+        const char *labels[3] = {"plain", "private", "data-access"};
+        char parts[3][96] = {{0}, {0}, {0}};
+        for (int i = 0; i < 3; i++) {
+            uint64_t cls = r_class(classes[i]);
+            uint64_t conn = (r_is_objc_ptr(cls) &&
+                             r_responds(cls, "newConnection"))
+                ? r_msg2_main(cls, "newConnection", 0, 0, 0, 0) : 0;
+            long pid = -1;
+            if (r_is_objc_ptr(conn)) {
+                if (r_responds(conn, "resume"))
+                    r_msg2_main(conn, "resume", 0, 0, 0, 0);
+                usleep(300000);
+                if (r_responds(conn, "processIdentifier"))
+                    pid = (long)(int64_t)r_msg2_main(
+                        conn, "processIdentifier", 0, 0, 0, 0);
+                if (r_responds(conn, "invalidate"))
+                    r_msg2_main(conn, "invalidate", 0, 0, 0, 0);
+            }
+            snprintf(parts[i], sizeof(parts[i]), "%s pid=%ld",
+                     labels[i], pid);
+            printf("[STACTIVITY] diag: daemon probe %s\n", parts[i]);
+        }
+        snprintf(routeD, sizeof(routeD),
+                 "D daemon-probe: %s, %s, %s (pid>0 is transport only; "
+                 "private/data-access method calls are entitlement-"
+                 "gated in the daemon, see audit)",
+                 parts[0], parts[1], parts[2]);
+    }
 
     snprintf(resultOut, resultOutLen,
-             "Activity log, last 24 hours (routes answered %d/3). %s | %s | %s",
-             answered, routeA, routeB, routeC);
+             "Activity log, last 24 hours (routes answered %d/3). "
+             "%s | %s | %s | %s",
+             answered, routeA, routeB, routeC, routeD);
     printf("[STACTIVITY] verdict: read answered=%d/3\n", answered);
     log_user("[STACTIVITY] Activity log read (last 24h): routes "
              "answered %d/3. Details in the Screen Time section and "
