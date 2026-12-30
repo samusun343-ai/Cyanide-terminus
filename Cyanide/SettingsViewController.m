@@ -849,7 +849,7 @@ static bool settings_screentime_run_pending(void)
         ok = sb_screentime_set_communication_safety_in_session(
             [action hasSuffix:@"on"], error, sizeof(error));
     } else if ([action isEqualToString:@"activity-read"]) {
-        char result[2400] = {0};
+        char result[3200] = {0};
         ok = sb_screentime_activity_read_in_session(result, sizeof(result));
         NSString *text = [NSString stringWithUTF8String:result];
         NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -859,7 +859,7 @@ static bool settings_screentime_run_pending(void)
     } else if ([action isEqualToString:@"activity-delete-web"]) {
         // Back up what is readable first, then delete, in one scoped
         // run so the backup always precedes the irreversible step.
-        char before[2400] = {0};
+        char before[3200] = {0};
         (void)sb_screentime_activity_read_in_session(before, sizeof(before));
         settings_st_activity_backup(
             [NSString stringWithUTF8String:before],
@@ -19370,6 +19370,31 @@ static const NSInteger kPasscodePreviewRow = 1;
 - (void)openSettingsPageWithURLString:(NSString *)urlString label:(NSString *)label
 {
     NSURL *url = [NSURL URLWithString:urlString];
+    printf("[SETTINGSPAGE] open %s url=%s\n",
+           label.UTF8String ?: "?", urlString.UTF8String ?: "?");
+    if (!url) {
+        printf("[SETTINGSPAGE] invalid URL for %s\n", label.UTF8String ?: "?");
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [[UIApplication sharedApplication] openURL:url options:@{}
+                             completionHandler:^(BOOL success) {
+        printf("[SETTINGSPAGE] %s openURL success=%d\n",
+               label.UTF8String ?: "?", success);
+        if (success) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIAlertController *ac = [UIAlertController
+                alertControllerWithTitle:label
+                                 message:@"Settings did not accept this page. It may be gated off in this environment; nothing was changed."
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                    style:UIAlertActionStyleDefault
+                                                  handler:nil]];
+            [weakSelf presentViewController:ac animated:YES completion:nil];
+        });
+    }];
+}
+
 
 - (NSArray<NSDictionary *> *)trashGhostRows
 {
