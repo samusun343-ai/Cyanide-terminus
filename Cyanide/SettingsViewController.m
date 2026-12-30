@@ -25360,9 +25360,15 @@ void cyanide_present_contact(UIViewController *host)
         indexPath.section == SectionTrashGhost ||
         indexPath.section == SectionXPCProbe ||
         indexPath.section == SectionControlCenter ||
-        indexPath.section == SectionDeveloperMode) {
+        indexPath.section == SectionDeveloperMode ||
+        indexPath.section == SectionCameraHidden ||
+        indexPath.section == SectionHiddenProbe) {
         NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
         if (![row[@"kind"] isEqualToString:@"button"]) return;
+        printf("[DISPATCH] section=%ld action=%s rcReady=%d\n",
+               (long)indexPath.section,
+               [row[@"action"] UTF8String] ?: "(none)",
+               g_springboard_rc_ready);
         if ([row[@"action"] isEqualToString:@"app2"]) {
             [self openAppWithBundleID:row[@"bundle"] label:row[@"label"]];
         } else if ([row[@"action"] isEqualToString:@"appurl"]) {
@@ -25386,13 +25392,7 @@ void cyanide_present_contact(UIViewController *host)
                    g_springboard_rc_ready);
             settings_run_pending_actions_for_keys(
                 [NSSet setWithObject:kSettingsXPCProbeAction]);
-        }
-    }
-    if (indexPath.section == SectionCameraHidden ||
-        indexPath.section == SectionHiddenProbe) {
-        NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
-        if (![row[@"kind"] isEqualToString:@"button"]) return;
-        if ([row[@"action"] isEqualToString:@"hidden-probe"]) {
+        } else if ([row[@"action"] isEqualToString:@"hidden-probe"]) {
             printf("[HIDDENPROBE] probe requested (rcReady=%d)\n",
                    g_springboard_rc_ready);
             settings_run_pending_actions_for_keys(
