@@ -2311,6 +2311,73 @@ static size_t st_data_hex(uint64_t data, char *out, size_t outLen)
     return w;
 }
 
+// Direct SecItemCopyMatching for the legacy Restrictions keychain item
+// (service "ParentalControls", account "user"; query shape from the
+// 24A446 _keychainPasswordForRestrictions disassembly: class/account/
+// service/return-data, no access group). That getter swallows the
+// OSStatus, so a missing item (-25300), a missing entitlement
+// (-34018) and an auth failure (-25293) all read as "(none found)".
+// This probe reports the status per access group (default, then
+// SpringBoard's two keychain-access-groups from its 24A446
+// entitlements: "apple", "com.apple.preferences") so one measurement
+// separates "item does not exist" from "cannot read it". The value
+// itself is only copied into the caller's buffer, never logged.
+// kSec* constant values are the stable public CFString values.
+static int st_keychain_probe(const char *accessGroup, char *stored,
+                             size_t storedLen)
+{
+    uint64_t dictCls = r_class("NSMutableDictionary");
+    uint64_t numCls = r_class("NSNumber");
+    if (!r_is_objc_ptr(dictCls) || !r_is_objc_ptr(numCls)) return -1;
+    uint64_t query = r_msg2_main(dictCls, "dictionary", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(query)) return -1;
+    struct { const char *key; const char *value; } pairs[] = {
+        { "class", "genp" },          // kSecClass / generic password
+        { "acct", "user" },           // kSecAttrAccount
+        { "svce", "ParentalControls" }, // kSecAttrService
+        { "m_Limit", "m_LimitOne" },  // kSecMatchLimit / One
+    };
+    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+        uint64_t v = r_nsstr_retained(pairs[i].value);
+        if (r_is_objc_ptr(v)) {
+            sbis_dict_set(query, pairs[i].key, v);
+            r_msg2(v, "release", 0, 0, 0, 0);
+        }
+    }
+    if (accessGroup) {
+        uint64_t v = r_nsstr_retained(accessGroup);
+        if (r_is_objc_ptr(v)) {
+            sbis_dict_set(query, "agrp", v); // kSecAttrAccessGroup
+            r_msg2(v, "release", 0, 0, 0, 0);
+        }
+    }
+    uint64_t yes = r_msg2_main(numCls, "numberWithBool:", 1, 0, 0, 0);
+    if (r_is_objc_ptr(yes)) sbis_dict_set(query, "r_Data", yes);
+    uint64_t slot = r_dlsym_call(R_TIMEOUT, "calloc", 1, 8,
+                                 0, 0, 0, 0, 0, 0);
+    if (!slot) return -1;
+    int status = (int)(int32_t)r_dlsym_call(R_TIMEOUT,
+        "SecItemCopyMatching", query, slot, 0, 0, 0, 0, 0, 0);
+    uint64_t data = remote_read64(slot);
+    r_dlsym_call(R_TIMEOUT, "free", slot, 0, 0, 0, 0, 0, 0, 0);
+    if (status == 0 && r_is_objc_ptr(data) && stored && storedLen > 1 &&
+        r_responds(data, "length") && r_responds(data, "bytes")) {
+        uint64_t len = r_msg2_main(data, "length", 0, 0, 0, 0);
+        uint64_t bytes = r_msg2_main(data, "bytes", 0, 0, 0, 0);
+        if (len && len < storedLen && bytes &&
+            remote_read(bytes, stored, len))
+            stored[len] = '\0';
+        else
+            stored[0] = '\0';
+    }
+    if (r_is_objc_ptr(data))
+        r_dlsym_call(R_TIMEOUT, "CFRelease", data, 0, 0, 0, 0, 0, 0, 0);
+    printf("[SCREENTIME] diag: keychain direct group=%s status=%d "
+           "(value not logged)\n",
+           accessGroup ? accessGroup : "(default)", status);
+    return status;
+}
+
 bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
                                                    size_t resultOutLen)
 {
@@ -2346,13 +2413,30 @@ bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
                "length=%zu (value not logged)\n",
                haveStored, strlen(stored));
     }
+    // The stock getter swallows the OSStatus; probe directly so a
+    // missing item is told apart from an unreadable one, and so an
+    // item under SpringBoard's second access group is still found.
+    int kcStatus[3] = { -1, -1, -1 };
+    const char *kcGroups[3] = { NULL, "apple", "com.apple.preferences" };
+    for (int i = 0; i < 3; i++) {
+        char probe[64] = {0};
+        kcStatus[i] = st_keychain_probe(kcGroups[i], probe,
+                                        sizeof(probe));
+        if (!haveStored && kcStatus[i] == 0 && probe[0]) {
+            snprintf(stored, sizeof(stored), "%s", probe);
+            haveStored = true;
+        }
+        memset(probe, 0, sizeof(probe));
+    }
     char hashHex[600] = {0}, saltHex[600] = {0};
     bool haveHash = false, haveSalt = false;
+    int legacyPresent = -1;
     if (r_responds(cls, "hasHashAndSaltLegacyPassword")) {
         uint64_t has = r_msg2_main(cls, "hasHashAndSaltLegacyPassword",
                                    0, 0, 0, 0);
-        printf("[SCREENTIME] diag: legacy hash+salt present=%llu\n",
-               (unsigned long long)(has & 1));
+        legacyPresent = (int)(has & 1);
+        printf("[SCREENTIME] diag: legacy hash+salt present=%d\n",
+               legacyPresent);
     }
     if (r_responds(cls, "hashForHashAndSaltLegacyRestrictions")) {
         uint64_t h = r_msg2_main(cls,
@@ -2386,9 +2470,26 @@ bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
                                                err, sizeof(err));
         printf("[SCREENTIME] diag: stored passcode verify=%d\n", verified);
     }
+    // Daemon truth for comparison: a passcode can be set in the
+    // daemon (passcodeSet=1 measured 2026-12-30) while both legacy
+    // stores are empty, because the modern Screen Time flow writes
+    // only daemon/CoreData state; the Keychain item and the legacy
+    // hash are written by the old Restrictions path
+    // (SFRestrictionsPasscodeController setPIN:) and migration.
+    char pcErr[256] = {0};
+    int passcodeSet = st_read_bool_retry("STPrivateServiceClient",
+        "isRestrictionsPasscodeSetWithError:", pcErr, sizeof(pcErr));
+    printf("[SCREENTIME] diag: stored verdict passcodeSet=%d "
+           "keychainStatus default=%d apple=%d preferences=%d "
+           "legacyPresent=%d haveStored=%d haveHash=%d haveSalt=%d\n",
+           passcodeSet, kcStatus[0], kcStatus[1], kcStatus[2],
+           legacyPresent, haveStored, haveHash, haveSalt);
     snprintf(resultOut, resultOutLen,
              "Stored passcode (Keychain, this device only): %s%s. "
              "Legacy hash: %s. Legacy salt: %s. "
+             "Diag: passcodeSet=%s, keychain status default=%d "
+             "apple=%d preferences=%d (-25300 = no such item, "
+             "-34018 = missing entitlement), legacy present=%s. "
              "Shown in memory only; not logged or saved unless you "
              "explicitly export it.",
              haveStored ? stored : "(none found)",
@@ -2400,7 +2501,9 @@ bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
                                       : " (match unverified)"))
                         : "",
              haveHash ? hashHex : "(none)",
-             haveSalt ? saltHex : "(none)");
+             haveSalt ? saltHex : "(none)",
+             st_yn(passcodeSet), kcStatus[0], kcStatus[1],
+             kcStatus[2], st_yn(legacyPresent));
     memset(stored, 0, sizeof(stored));
     log_user("[SCREENTIME] Stored passcode read: present=%s, "
              "legacyHash=%s, legacySalt=%s, verified=%s. "
