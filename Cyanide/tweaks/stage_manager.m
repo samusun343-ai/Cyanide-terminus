@@ -371,16 +371,22 @@ static void sm_apply_phone_geometry(uint64_t state, bool saveOriginals)
     double shortSide = w < h ? w : h;
     double longSide = w < h ? h : w;
     struct { const char *name; double value; } doubles[] = {
-        {"minimumWindowWidth", shortSide * 0.44},
-        {"minimumWindowHeight", longSide * 0.30},
-        {"switcherCornerRadius", 20},
+        {"minimumWindowWidth", shortSide * 0.46},
+        {"minimumWindowHeight", longSide * 0.34},
+        {"switcherCornerRadius", 28},
         {"threeDotsTopAffordanceLeadingEdgeOffset", 14},
         {"threeDotsTopAffordanceTopEdgeOffset", 10},
         {"windowControlsInlineLeadingEdgeOffset", 14},
         {"windowControlsInlineTopNoSafeAreaEdgeOffset", 10},
         {"windowControlsInlineTopWithSafeAreaEdgeOffset", 10},
-        {"partiallyOffscreenWindowMargin", 8},
+        {"partiallyOffscreenWindowMargin", 4},
         {"rimShadowOpacity", 0},
+        {"rimShadowRadius", 0},
+        {"diffuseShadowOpacity", 0},
+        {"diffuseShadowRadius", 0},
+        {"windowControlsModalLeadingEdgeOffset", 14},
+        {"windowControlsModalTopNoSafeAreaEdgeOffset", 10},
+        {"windowControlsModalTopWithSafeAreaEdgeOffset", 10},
         {NULL, 0},
     };
     for (int i = 0; doubles[i].name; i++) {
@@ -478,7 +484,11 @@ static void sm_restore_phone_geometry(uint64_t state)
         "windowControlsInlineLeadingEdgeOffset",
         "windowControlsInlineTopNoSafeAreaEdgeOffset",
         "windowControlsInlineTopWithSafeAreaEdgeOffset",
-        "partiallyOffscreenWindowMargin", "rimShadowOpacity", NULL};
+        "partiallyOffscreenWindowMargin", "rimShadowOpacity",
+        "rimShadowRadius", "diffuseShadowOpacity", "diffuseShadowRadius",
+        "windowControlsModalLeadingEdgeOffset",
+        "windowControlsModalTopNoSafeAreaEdgeOffset",
+        "windowControlsModalTopWithSafeAreaEdgeOffset", NULL};
     for (int i = 0; names[i]; i++) {
         char key[112]; bool found = false;
         snprintf(key, sizeof(key), "geo:%s", names[i]);
@@ -671,9 +681,28 @@ static void sm_apply_controls(uint64_t state)
         uint64_t topVC = sm_ivar_ptr(decorated, 0x430);
         if (r_is_objc_ptr(topVC)) {
             topPresent++;
+            // Existing windows were created under Hidden placement:
+            // force the stock inline form on the live affordance
+            // (ivars 24A446: _optionsMask +0x3f8, _hidden +0x440,
+            // _windowControlsLayout +0x448 {style,underlaps,margin}).
             uint64_t m = 0;
             remote_read(topVC + 0x3f8, &m, sizeof(m));
+            if (!m) { m = 0x63ff0; remote_write(topVC + 0x3f8, &m, sizeof(m)); }
             if (m) maskNonzero++;
+            unsigned char hid = 0;
+            remote_write(topVC + 0x440, &hid, 1);
+            uint64_t style = 2;
+            remote_write(topVC + 0x448, &style, sizeof(style));
+            double margin[2] = {14, 10};
+            remote_write(topVC + 0x458, margin, sizeof(margin));
+            if (r_responds(topVC, "setHidden:"))
+                r_msg2_main(topVC, "setHidden:", 0, 0, 0, 0);
+            uint64_t cv = sm_call(topVC, "windowControlsView");
+            if (r_is_objc_ptr(cv)) {
+                if (r_responds(cv, "setHidden:"))
+                    r_msg2_main(cv, "setHidden:", 0, 0, 0, 0);
+                sm_set_double(cv, "alpha", 1);
+            }
         }
         double f[4];
         if (sm_rect(sm_call(overlay, "windowControlsView"), "frame", f) &&
@@ -693,6 +722,90 @@ static void sm_restore_controls(uint64_t state)
     sm_unswap_imp(state, "controlsMaskImp",
         sm_method("SBDefaultImplementationsSwitcherModifier",
                   "topAffordanceOptionsMaskForLeafAppLayout:"));
+}
+
+
+// iPhone-optimized windowing configuration (audit:
+// sweep/audit-iphone17e-multitask-optimization.md). Settings alone
+// do not resize existing/default windows: the configuration object
+// carries iPad defaultWindowSize/grid/strip. Mutate the live
+// configuration after regeneration to 17e usable bounds
+// (390x844, notch top47/bottom34; landscape side47/bottom20):
+// default 88% usable width, half-width tile for Split, strip 56,
+// corner 28, no square rim/diffuse frame.
+static void sm_set_size(uint64_t obj, const char *name, double w, double h)
+{
+    char setter[128];
+    snprintf(setter, sizeof(setter), "set%c%s:", name[0]-'a'+'A', name+1);
+    if (!r_is_objc_ptr(obj) || !r_responds(obj, setter)) return;
+    double v[2] = {w, h}; uint64_t ret = 0;
+    r_msg2_main_struct_ret(obj, setter, &ret, sizeof(ret),
+                           v, sizeof(v), NULL, 0, NULL, 0, NULL, 0);
+}
+static uint64_t sm_number_array(const double *vals, int n)
+{
+    uint64_t cls = r_class("NSMutableArray");
+    uint64_t arr = r_is_objc_ptr(cls) ? sm_call(cls, "array") : 0;
+    uint64_t numCls = r_class("NSNumber");
+    if (!r_is_objc_ptr(arr) || !r_is_objc_ptr(numCls)) return 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t v = 0;
+        r_msg2_main_struct_ret(numCls, "numberWithDouble:", &v, sizeof(v),
+                               &vals[i], sizeof(vals[i]),
+                               NULL, 0, NULL, 0, NULL, 0);
+        if (r_is_objc_ptr(v) && r_responds(arr, "addObject:"))
+            r_msg2_main(arr, "addObject:", v, 0, 0, 0);
+    }
+    return arr;
+}
+static void sm_apply_phone_configuration(void)
+{
+    uint64_t fluid = sm_call(sm_switcher(), "switcherViewController");
+    uint64_t config = sm_call(fluid, "windowingConfiguration");
+    if (!r_is_objc_ptr(config)) {
+        printf("[STAGEMGR] phone verdict: configuration missing\n");
+        return;
+    }
+    double bounds[4] = {0,0,390,844};
+    sm_rect(config, "containerBounds", bounds);
+    double w = bounds[2] > 0 ? bounds[2] : 390;
+    double h = bounds[3] > 0 ? bounds[3] : 844;
+    bool portrait = h >= w;
+    double usableW = portrait ? w : w - 94;   // landscape notch sides
+    double usableH = portrait ? h - 81 : h - 20;
+    double defW = usableW * 0.88, defH = usableH * 0.82;
+    sm_set_size(config, "defaultWindowSize", defW, defH);
+    sm_set_size(config, "minimumDefaultWindowSize",
+                usableW * 0.46, usableH * 0.38);
+    double gw[3] = {(usableW - 8) / 2, defW, usableW - 16};
+    double gh[3] = {(usableH - 8) / 2, usableH * 0.62, usableH - 16};
+    uint64_t widths = sm_number_array(gw, 3);
+    uint64_t heights = sm_number_array(gh, 3);
+    if (r_is_objc_ptr(widths) && r_responds(config, "setGridWidths:"))
+        r_msg2_main(config, "setGridWidths:", widths, 0, 0, 0);
+    if (r_is_objc_ptr(heights) && r_responds(config, "setGridHeights:"))
+        r_msg2_main(config, "setGridHeights:", heights, 0, 0, 0);
+    struct { const char *n; double v; } vals[] = {
+        {"stripWidth", 56}, {"screenEdgePadding", 8},
+        {"stageInterItemSpacing", 8}, {"minimumOnscreenWindowMargin", 8},
+        {"maximumWindowWidthForOverlapping", usableW - 16},
+        {"solariumStageCornerRadii", 28},
+        {"nonSolariumStageCornerRadii", 28},
+        {"stripCornerRadii", 16}, {"slideOverBorderWidth", 0},
+        {"minimumWindowWidth", usableW * 0.46},
+        {"minimumWindowHeight", usableH * 0.38}, {NULL, 0}};
+    for (int i = 0; vals[i].n; i++) sm_set_double(config, vals[i].n, vals[i].v);
+    double ds[2] = {-1,-1};
+    if (r_responds(config, "defaultWindowSize"))
+        r_msg2_main_struct_ret(config, "defaultWindowSize", ds, sizeof(ds),
+                               NULL,0,NULL,0,NULL,0,NULL,0);
+    printf("[STAGEMGR] phone verdict: bounds=%.0fx%.0f usable=%.0fx%.0f "
+           "default=%.0fx%.0f gridW=%.0f/%.0f/%.0f gridH=%.0f/%.0f/%.0f "
+           "strip=%.0f corner=%.0f slideBorder=%.0f\n",
+           w, h, usableW, usableH, ds[0], ds[1], gw[0], gw[1], gw[2],
+           gh[0], gh[1], gh[2], sm_double(config, "stripWidth"),
+           sm_double(config, "solariumStageCornerRadii"),
+           sm_double(config, "slideOverBorderWidth"));
 }
 
 static void sm_diag_decoration(const char *when)
@@ -1322,6 +1435,13 @@ bool stage_manager_enable_in_session(void)
         printf("[STAGEMGR] stage: mode changed, regenerating context\n");
         sm_regenerate_context();
     } else if (ok) sm_regenerate_if_needed(true, "enable");
+    if (ok) {
+        // Regeneration rebuilds configuration/affordances from iPad
+        // defaults; reapply iPhone form on the live objects.
+        sm_apply_phone_geometry(state, false);
+        sm_apply_controls(state);
+        sm_apply_phone_configuration();
+    }
 
     uint64_t baseStyle = 0, flexible = 0;
     sm_context_values(&baseStyle, &flexible);
@@ -1367,6 +1487,25 @@ bool stage_manager_enable_in_session(void)
                     : "WARNING: FloatingDock missing, Stage Manager "
                       "is partial (no dock drag entry).");
     return true;
+}
+
+bool stage_manager_official_page_in_session(void)
+{
+    // Writes must happen in SpringBoard: Cyanide-process
+    // CFPreferences writes land in the guest container and the
+    // Settings gate never sees them (official page not rendering).
+    long long mode = [NSUserDefaults.standardUserDefaults
+        integerForKey:@"StageManagerMode"];
+    if (mode != 2) mode = 1;
+    bool ok = sm_bundle_apply();
+    ok = sm_pref_set_int("com.apple.springboard",
+                         "SBMedusaMultitaskingEnabled", 1, false) && ok;
+    ok = sm_pref_set_int("com.apple.springboard",
+                         "SBChamoisWindowingEnabled",
+                         mode == 2 ? 1 : 0, false) && ok;
+    printf("[STAGEMGR] official-page verdict: sbWrites=%d mode=%lld\n",
+           ok, mode);
+    return ok;
 }
 
 bool stage_manager_disable_in_session(void)

@@ -20,5 +20,6 @@
 
 bool stage_manager_enable_in_session(void);
 bool stage_manager_disable_in_session(void);
+bool stage_manager_official_page_in_session(void);
 
 #endif /* stage_manager_h */

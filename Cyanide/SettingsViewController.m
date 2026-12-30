@@ -12693,6 +12693,16 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                                      ? (ok ? "enabled" : "did not enable cleanly")
                                      : (ok ? "restored" : "did not restore cleanly"));
                         if (!ok) [runWarnings addObject:@"Stage Manager"];
+                        if (ok && runStageManagerEnable &&
+                            [d boolForKey:@"StageManagerOpenOfficialPage"]) {
+                            [d setBool:NO forKey:@"StageManagerOpenOfficialPage"];
+                            bool pok = stage_manager_official_page_in_session();
+                            printf("[STAGEMGR] official-page after scoped enable=%d\n", pok);
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                NSURL *u = [NSURL URLWithString:@"prefs:root=com.apple.MultitaskingAndGesturesSettings"];
+                                [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil];
+                            });
+                        }
                     }
 
                     if (runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings) {
@@ -25513,31 +25523,34 @@ void cyanide_present_contact(UIViewController *host)
                    [d boolForKey:@"StageManagerSlideOverOff"]);
             [self reloadSectionOrAll:SectionStageManager];
         } else if ([row[@"action"] isEqualToString:@"stagemgr-official-page"]) {
-            // Stock keys the official page reads/writes, plus the
-            // emulation bundle its capability gate needs. Refusals
-            // are logged, never hidden.
+            // Gate writes must run in SpringBoard, not Cyanide's
+            // guest container. Enable (persistent bundle) first,
+            // then open the stock page.
             NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-            NSInteger mode = [d integerForKey:@"StageManagerMode"];
-            struct { CFStringRef domain; CFStringRef key; int value; } writes[] = {
-                { CFSTR("com.apple.springboard"), CFSTR("SBMedusaMultitaskingEnabled"), mode != 0 },
-                { CFSTR("com.apple.springboard"), CFSTR("SBChamoisWindowingEnabled"), mode == 2 },
-                { CFSTR("com.apple.frontboardservices.device_emulation"), CFSTR("FBSEnableDeviceEmulation"), 1 },
-                { CFSTR("com.apple.frontboardservices.device_emulation"), CFSTR("FBSEmulatedDeviceClass"), 2 },
-                { CFSTR("com.apple.springboard"), CFSTR("SBMedusaDeviceSimulation"), 4 },
-            };
-            for (unsigned i = 0; i < sizeof(writes)/sizeof(writes[0]); i++) {
-                CFPreferencesSetAppValue(writes[i].key,
-                    (__bridge CFNumberRef)@(writes[i].value), writes[i].domain);
-                Boolean okSync = CFPreferencesAppSynchronize(writes[i].domain);
-                CFTypeRef rb = CFPreferencesCopyAppValue(writes[i].key, writes[i].domain);
-                printf("[STAGEMGR] official-page write %s=%d sync=%d readback=%s\n",
-                       [(__bridge NSString *)writes[i].key UTF8String],
-                       writes[i].value, okSync,
-                       rb ? [[(__bridge id)rb description] UTF8String] : "(none)");
-                if (rb) CFRelease(rb);
+            if ([d integerForKey:@"StageManagerMode"] == 0)
+                [d setInteger:1 forKey:@"StageManagerMode"];
+            [d setBool:YES forKey:kSettingsStageManagerPersistent];
+            [d setBool:YES forKey:@"StageManagerOpenOfficialPage"];
+            printf("[STAGEMGR] official-page requested rcReady=%d
+",
+                   g_springboard_rc_ready);
+            if (!g_springboard_rc_ready) {
+                settings_run_pending_actions_for_keys([NSSet setWithObject:
+                    kSettingsStageManagerEnableAction]);
+            } else {
+                dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                    @synchronized (settings_rc_lock()) {
+                        bool ok = stage_manager_enable_in_session() &&
+                                  stage_manager_official_page_in_session();
+                        printf("[STAGEMGR] official-page result=%d
+", ok);
+                        if (ok) dispatch_async(dispatch_get_main_queue(), ^{
+                            [self openSettingsPageWithURLString:@"prefs:root=com.apple.MultitaskingAndGesturesSettings"
+                                                          label:@"Multitasking & Gestures"];
+                        });
+                    }
+                });
             }
-            [self openSettingsPageWithURLString:@"prefs:root=com.apple.MultitaskingAndGesturesSettings"
-                                          label:@"Multitasking & Gestures"];
         } else if ([row[@"action"] hasPrefix:@"stagemgr-"]) {
             NSString *action = row[@"action"];
             BOOL isMode = [action hasPrefix:@"stagemgr-mode-"];
