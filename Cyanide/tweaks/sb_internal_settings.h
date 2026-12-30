@@ -110,8 +110,10 @@ int sb_screentime_verify_passcode_in_session(const char *pin,
 // SHA1), read via +hashForHashAndSaltLegacyRestrictions /
 // +saltForHashAndSaltLegacyRestrictions and shown as hex. The stored
 // value is cross-checked once with verifyPIN: so a stale legacy value
-// is labelled as such. resultOut is caller memory only: the value is
-// never logged, never written to defaults, and the legacy
+// is labelled as such. resultOut is caller memory only: this read
+// never logs the value and never writes defaults; the Settings UI
+// writes it to Documents/pas.txt or the Cyanide log only when the
+// user explicitly taps Export and picks that destination. The legacy
 // pinFromHashAndSaltLegacyPassword brute-force recovery is NOT used.
 bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
                                                    size_t resultOutLen);

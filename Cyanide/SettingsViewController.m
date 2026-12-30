@@ -662,15 +662,119 @@ static NSString *g_st_pending_action = nil;
 static NSString *g_st_pending_current_pin = nil;
 static NSString *g_st_pending_new_pin = nil;
 static NSString * const kSettingsScreenTimeSummary = @"ScreenTimeSettingsSummary";
+static NSString * const kSettingsScreenTimeDetail = @"ScreenTimeSettingsDetail";
+// Verify / stored-passcode results: memory only, never defaults, and
+// never logged or written to a file unless the user explicitly taps
+// the export button and picks a destination (Documents/pas.txt or the
+// Cyanide log). The stored result contains this device's own passcode.
+static NSString *g_st_verify_result = nil;
+static NSString *g_st_stored_result = nil;
+static NSDate *g_st_stored_read_at = nil;
+static NSString *g_st_export_result = nil;
+// Export destination chosen before the stored value was read: the
+// explicit export tap reads first, then writes to this destination.
+// Consumed by the stored-passcode run; expires so a stale choice can
+// never turn a later plain "Show" into a write.
+static NSString *g_st_pending_export = nil;
+static NSDate *g_st_pending_export_at = nil;
+
+static NSString *settings_st_timestamp(NSDate *date)
+{
+    if (!date) return @"unknown";
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"yyyy-MM-dd HH:mm:ss ZZZZZ";
+    df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    df.timeZone = [NSTimeZone localTimeZone];
+    return [df stringFromDate:date];
+}
+
+static NSString *settings_st_documents_path(NSString *name)
+{
+    NSString *docs = NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return docs.length ? [docs stringByAppendingPathComponent:name] : nil;
+}
+
+// Write the currently shown stored-passcode result to the destination
+// the user just picked: @"pas" = Documents/pas.txt (Files app, On My
+// iPhone > Cyanide; Info.plist UIFileSharingEnabled +
+// LSSupportsOpeningDocumentsInPlace), @"log" = the existing Cyanide
+// log (log_user: in-app log + Documents/live.log). Called only from
+// the explicit export button (or the read that button started).
+static bool settings_st_export_stored(NSString *destination)
+{
+    if (!g_st_stored_result.length) {
+        g_st_export_result = @"Nothing exported: no stored passcode "
+            @"result has been read yet.";
+        return false;
+    }
+    NSString *acquired = settings_st_timestamp(g_st_stored_read_at);
+    NSString *exported = settings_st_timestamp([NSDate date]);
+    if ([destination isEqualToString:@"log"]) {
+        NSString *liveLog = settings_st_documents_path(@"live.log");
+        log_user("[SCREENTIME] Stored passcode export (explicit user "
+                 "action): acquired=%s exported=%s\n",
+                 acquired.UTF8String, exported.UTF8String);
+        log_user("[SCREENTIME] Stored passcode result: %s\n",
+                 g_st_stored_result.UTF8String);
+        g_st_export_result = [NSString stringWithFormat:
+            @"Written to the Cyanide log at %@ (acquired %@). "
+            @"Log file: %@ (Files > On My iPhone > Cyanide > live.log), "
+            @"also in the in-app log.",
+            exported, acquired, liveLog ?: @"Documents/live.log"];
+        return true;
+    }
+    NSString *path = settings_st_documents_path(@"pas.txt");
+    if (!path.length) {
+        g_st_export_result = @"Export failed: Documents directory "
+            @"unavailable; nothing written.";
+        log_user("[SCREENTIME] Stored passcode export to pas.txt "
+                 "failed: no Documents directory.\n");
+        return false;
+    }
+    NSString *content = [NSString stringWithFormat:
+        @"Screen Time stored passcode (this device)\n"
+        @"Acquired: %@\n"
+        @"Exported: %@\n"
+        @"Result: %@\n",
+        acquired, exported, g_st_stored_result];
+    NSError *error = nil;
+    BOOL wrote = [content writeToFile:path atomically:YES
+                             encoding:NSUTF8StringEncoding error:&error];
+    if (wrote) {
+        [NSFileManager.defaultManager
+            setAttributes:@{ NSFilePosixPermissions: @0600 }
+             ofItemAtPath:path error:nil];
+        g_st_export_result = [NSString stringWithFormat:
+            @"Written to %@ at %@ (acquired %@). In Files: "
+            @"On My iPhone > Cyanide > pas.txt. "
+            @"Exporting again overwrites this file.",
+            path, exported, acquired];
+        log_user("[SCREENTIME] Stored passcode exported to %s "
+                 "(explicit user action; value in file only).\n",
+                 path.UTF8String);
+        return true;
+    }
+    g_st_export_result = [NSString stringWithFormat:
+        @"Export to %@ failed: %@. Nothing written.",
+        path, error.localizedDescription ?: @"unknown error"];
+    log_user("[SCREENTIME] Stored passcode export to pas.txt failed: "
+             "%s\n", (error.localizedDescription ?: @"unknown").UTF8String);
+    return false;
+}
 
 static bool settings_screentime_run_pending(void)
 {
     NSString *action = g_st_pending_action;
     NSString *currentPin = g_st_pending_current_pin;
     NSString *newPin = g_st_pending_new_pin;
+    NSString *pendingExport = g_st_pending_export;
+    NSDate *pendingExportAt = g_st_pending_export_at;
     g_st_pending_action = nil;
     g_st_pending_current_pin = nil;
     g_st_pending_new_pin = nil;
+    g_st_pending_export = nil;
+    g_st_pending_export_at = nil;
     char error[256] = {0};
     bool ok = false;
     if ([action isEqualToString:@"read"]) {
@@ -680,8 +784,29 @@ static bool settings_screentime_run_pending(void)
             NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
             [d setObject:[NSString stringWithUTF8String:state.summary]
                   forKey:kSettingsScreenTimeSummary];
+            if (state.detail[0])
+                [d setObject:[NSString stringWithUTF8String:state.detail]
+                      forKey:kSettingsScreenTimeDetail];
             [d synchronize];
         }
+    } else if ([action isEqualToString:@"verify-passcode"]) {
+        char result[640] = {0};
+        int ret = sb_screentime_verify_passcode_in_session(
+            currentPin.UTF8String, result, sizeof(result));
+        ok = ret >= 0;
+        g_st_verify_result = [NSString stringWithUTF8String:result];
+    } else if ([action isEqualToString:@"stored-passcode"]) {
+        char result[1600] = {0};
+        ok = sb_screentime_read_stored_passcode_in_session(
+            result, sizeof(result));
+        g_st_stored_result = [NSString stringWithUTF8String:result];
+        g_st_stored_read_at = [NSDate date];
+        memset(result, 0, sizeof(result));
+        // Only the explicit export tap sets pendingExport (and only
+        // for 10 minutes): finish that one chosen write now.
+        if (pendingExport.length && pendingExportAt &&
+            [[NSDate date] timeIntervalSinceDate:pendingExportAt] < 600)
+            settings_st_export_stored(pendingExport);
     } else if ([action isEqualToString:@"change-passcode"]) {
         ok = sb_screentime_change_passcode_in_session(
             currentPin.UTF8String, newPin.UTF8String,
@@ -705,12 +830,17 @@ static bool settings_screentime_run_pending(void)
     if (!ok && error[0])
         log_user("[SCREENTIME] %s failed: %s\n", action.UTF8String, error);
     // Refresh the displayed current values after any change attempt.
-    if (action && ![action isEqualToString:@"read"]) {
+    if (action && ![action isEqualToString:@"read"] &&
+        ![action isEqualToString:@"verify-passcode"] &&
+        ![action isEqualToString:@"stored-passcode"]) {
         ScreenTimeSettingsState state;
         if (sb_screentime_read_state_in_session(&state) && state.summary[0]) {
             NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
             [d setObject:[NSString stringWithUTF8String:state.summary]
                   forKey:kSettingsScreenTimeSummary];
+            if (state.detail[0])
+                [d setObject:[NSString stringWithUTF8String:state.detail]
+                      forKey:kSettingsScreenTimeDetail];
             [d synchronize];
         }
     }
@@ -18769,13 +18899,32 @@ static const NSInteger kPasscodePreviewRow = 1;
 {
     NSString *summary = [NSUserDefaults.standardUserDefaults
         stringForKey:kSettingsScreenTimeSummary];
+    NSString *detail = [NSUserDefaults.standardUserDefaults
+        stringForKey:kSettingsScreenTimeDetail];
+    NSString *pasPath = settings_st_documents_path(@"pas.txt");
     return @[
         @{ @"kind": @"info", @"title": @"Screen Time settings (this device)",
-           @"subtitle": @"Real settings live in the ScreenTimeAgent / ScreenTimeSettingsAgent daemons, not in preferences. Changes below go through Apple's own synchronous client APIs from inside SpringBoard and are verified by readback; failures are shown, never silently substituted. Downtime schedule, App Limits, Communication Limits policy and Content & Privacy detail values have no synchronous client API in iOS 27.0.1 (Blueprint/CoreData or Swift value-type saves), so those open the real Settings page instead of being faked here." },
+           @"subtitle": @"Real settings live in the ScreenTimeAgent / ScreenTimeSettingsAgent daemons, not in preferences. Changes below go through Apple's own synchronous client APIs from inside SpringBoard and are verified by readback; failures are shown, never silently substituted. Detail values (Content & Privacy restrictions, Downtime state) are read below. Writing Downtime schedule, App Limits, Communication Limits policy and Content & Privacy detail has no synchronous client API in iOS 27.0.1: the write path is a CoreData Blueprint (managed user object) or an opaque Swift value-type XPC save, neither constructible from remotecall, and Communication override authentication is block-based. Those writes are not faked here; the Settings button at the bottom is only a shortcut, not a substitute." },
         @{ @"kind": @"info", @"title": @"Current values",
            @"subtitle": summary.length ? summary
                : @"Not read yet. Tap Read Current Screen Time Settings." },
+        @{ @"kind": @"info", @"title": @"Detail values (read-only)",
+           @"subtitle": detail.length ? detail
+               : @"Not read yet. Tap Read Current Screen Time Settings." },
         @{ @"kind": @"button", @"title": @"Read Current Screen Time Settings", @"action": @"stset-read" },
+        @{ @"kind": @"button", @"title": @"Verify Screen Time Passcode\u2026", @"action": @"stset-verify-passcode" },
+        @{ @"kind": @"info", @"title": @"Verify result",
+           @"subtitle": g_st_verify_result.length ? g_st_verify_result
+               : @"Not verified yet. Enter a passcode to check it against the daemon (one check, nothing changed)." },
+        @{ @"kind": @"button", @"title": @"Show Stored Passcode / Hash\u2026", @"action": @"stset-stored-passcode" },
+        @{ @"kind": @"info", @"title": @"Stored passcode / hash (this device, memory only)",
+           @"subtitle": g_st_stored_result.length ? g_st_stored_result
+               : @"Not read. Reads this device's own stored passcode (Keychain) and legacy hash/salt, cross-checks it once with the daemon, and shows it here only. Never logged or saved unless you explicitly export it below." },
+        @{ @"kind": @"button", @"title": @"Export Stored Passcode Result\u2026", @"action": @"stset-export-stored" },
+        @{ @"kind": @"info", @"title": @"Export destination / result",
+           @"subtitle": g_st_export_result.length ? g_st_export_result
+               : [NSString stringWithFormat:@"Not exported. Nothing is written automatically. Export asks where: Documents/pas.txt (%@; in Files: On My iPhone > Cyanide > pas.txt, overwritten each export) or the Cyanide log (Documents/live.log and the in-app log). The file/log entry carries the read result, its verify label, and the acquisition time.", pasPath ?: @"Documents/pas.txt"] },
+        @{ @"kind": @"button", @"title": @"Clear Shown Passcode Result", @"action": @"stset-clear-stored" },
         @{ @"kind": @"button", @"title": @"Change Screen Time Passcode\u2026", @"action": @"stset-change-passcode" },
         @{ @"kind": @"button", @"title": @"Clear Screen Time Passcode\u2026", @"action": @"stset-clear-passcode" },
         @{ @"kind": @"button", @"title": @"Turn Screen Time On", @"action": @"stset-enabled-on" },
@@ -18826,12 +18975,16 @@ static const NSInteger kPasscodePreviewRow = 1;
 - (void)presentScreenTimePasscodePromptForAction:(NSString *)action
 {
     BOOL changing = [action isEqualToString:@"change-passcode"];
+    BOOL verifying = [action isEqualToString:@"verify-passcode"];
     UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:changing ? @"Change Screen Time Passcode"
-                                          : @"Clear Screen Time Passcode"
-        message:changing
+        alertControllerWithTitle:verifying ? @"Verify Screen Time Passcode"
+            : (changing ? @"Change Screen Time Passcode"
+                        : @"Clear Screen Time Passcode")
+        message:verifying
+            ? @"Enter a passcode to check whether it matches this device's current Screen Time passcode. One check against the daemon; nothing is changed, stored or logged. Failed checks count toward the daemon's attempt limit."
+            : (changing
             ? @"Enter the current passcode (leave blank if none is set), then the new 4-digit passcode twice. It is verified with the daemon before anything changes, and is never stored or logged."
-            : @"Enter the current passcode. It is verified with the daemon before anything changes, and is never stored or logged."
+            : @"Enter the current passcode. It is verified with the daemon before anything changes, and is never stored or logged.")
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.placeholder = @"Current passcode";
@@ -18854,8 +19007,9 @@ static const NSInteger kPasscodePreviewRow = 1;
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
         style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction
-        actionWithTitle:changing ? @"Change" : @"Clear"
-        style:changing ? UIAlertActionStyleDefault
+        actionWithTitle:verifying ? @"Verify"
+            : (changing ? @"Change" : @"Clear")
+        style:(changing || verifying) ? UIAlertActionStyleDefault
                        : UIAlertActionStyleDestructive
         handler:^(UIAlertAction *_) {
             NSString *current = alert.textFields[0].text ?: @"";
@@ -18875,6 +19029,71 @@ static const NSInteger kPasscodePreviewRow = 1;
                                      currentPin:current.length ? current : nil
                                          newPin:newPin];
         }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)confirmScreenTimeStoredPasscode
+{
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"Show Stored Passcode / Hash?"
+        message:@"Reads this device's own stored Screen Time passcode (Keychain) and legacy hash/salt from inside SpringBoard, cross-checks the stored value once with the daemon, and shows the result in the Screen Time section only. It is held in memory and never logged or saved; writing it to pas.txt or the log is the separate Export button. Clear Shown Passcode Result removes it from the screen."
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak __typeof__(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Show"
+        style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *_) {
+            // A plain Show is never an export: drop any stale choice.
+            g_st_pending_export = nil;
+            g_st_pending_export_at = nil;
+            [weakSelf runScreenTimeSettingsAction:@"stored-passcode"
+                                     currentPin:nil newPin:nil];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)presentScreenTimeStoredExportChoice
+{
+    NSString *pasPath = settings_st_documents_path(@"pas.txt");
+    NSString *liveLog = settings_st_documents_path(@"live.log");
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"Export Stored Passcode Result?"
+        message:[NSString stringWithFormat:
+            @"Writes this device's stored Screen Time passcode result "
+            @"(with its verify label and acquisition time) only where "
+            @"you choose, only now. Nothing is written automatically.\n\n"
+            @"pas.txt: %@ (Files > On My iPhone > Cyanide > pas.txt; "
+            @"overwritten each export).\n"
+            @"Cyanide log: %@ and the in-app log.%@",
+            pasPath ?: @"Documents/pas.txt",
+            liveLog ?: @"Documents/live.log",
+            g_st_stored_result.length ? @""
+                : @"\n\nNo result is shown yet, so exporting reads it "
+                  @"first (one daemon cross-check), then writes it."]
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak __typeof__(self) weakSelf = self;
+    void (^choose)(NSString *) = ^(NSString *destination) {
+        if (g_st_stored_result.length) {
+            settings_st_export_stored(destination);
+            [weakSelf reloadSectionOrAll:SectionScreenTime];
+            return;
+        }
+        g_st_pending_export = destination;
+        g_st_pending_export_at = [NSDate date];
+        [weakSelf runScreenTimeSettingsAction:@"stored-passcode"
+                                 currentPin:nil newPin:nil];
+    };
+    [alert addAction:[UIAlertAction
+        actionWithTitle:@"Write to Documents/pas.txt"
+        style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *_) { choose(@"pas"); }]];
+    [alert addAction:[UIAlertAction
+        actionWithTitle:@"Write to Cyanide Log"
+        style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *_) { choose(@"log"); }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+        style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -25170,8 +25389,21 @@ void cyanide_present_contact(UIViewController *host)
         } else if ([row[@"action"] hasPrefix:@"stset-"]) {
             NSString *action = [row[@"action"] substringFromIndex:6];
             if ([action isEqualToString:@"change-passcode"] ||
-                [action isEqualToString:@"clear-passcode"]) {
+                [action isEqualToString:@"clear-passcode"] ||
+                [action isEqualToString:@"verify-passcode"]) {
                 [self presentScreenTimePasscodePromptForAction:action];
+            } else if ([action isEqualToString:@"stored-passcode"]) {
+                [self confirmScreenTimeStoredPasscode];
+            } else if ([action isEqualToString:@"export-stored"]) {
+                [self presentScreenTimeStoredExportChoice];
+            } else if ([action isEqualToString:@"clear-stored"]) {
+                g_st_stored_result = nil;
+                g_st_verify_result = nil;
+                g_st_stored_read_at = nil;
+                g_st_export_result = nil;
+                g_st_pending_export = nil;
+                g_st_pending_export_at = nil;
+                [self reloadSectionOrAll:SectionScreenTime];
             } else if ([action isEqualToString:@"read"]) {
                 [self runScreenTimeSettingsAction:action
                                      currentPin:nil newPin:nil];

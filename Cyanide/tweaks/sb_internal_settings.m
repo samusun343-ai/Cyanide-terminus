@@ -2389,7 +2389,8 @@ bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
     snprintf(resultOut, resultOutLen,
              "Stored passcode (Keychain, this device only): %s%s. "
              "Legacy hash: %s. Legacy salt: %s. "
-             "Shown in memory only; not logged or saved.",
+             "Shown in memory only; not logged or saved unless you "
+             "explicitly export it.",
              haveStored ? stored : "(none found)",
              haveStored ? (verified == 1
                                ? " (verified: matches current passcode)"
@@ -2403,7 +2404,8 @@ bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
     memset(stored, 0, sizeof(stored));
     log_user("[SCREENTIME] Stored passcode read: present=%s, "
              "legacyHash=%s, legacySalt=%s, verified=%s. "
-             "Value shown on screen only, not logged.\n",
+             "Value shown on screen only; not logged or saved at read "
+             "time (explicit export button only).\n",
              haveStored ? "yes" : "no", haveHash ? "yes" : "no",
              haveSalt ? "yes" : "no", st_yn(verified));
     return haveStored || haveHash || haveSalt;
