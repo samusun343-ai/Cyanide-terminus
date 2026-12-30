@@ -132,9 +132,17 @@ static const MGTweak kMGTweaks[] = {
     { "Apple Pencil", "The Apple Pencil settings.",
       "pencil", "iPadOS", MGTweakKindKeys,
       { "yhHcB0iH0d1XzPO/CFd3ow", NULL }, 0, MGTweakFlagNone, NULL },
-    { "Stage Manager", "Stage Manager multitasking.",
+    // Capability only: DeviceSupportsEnhancedMultitasking. The
+    // 24A446 MultitaskingAndGesturesSettings gate is Enhanced OR
+    // SingleDisplay, and idiom comes only from DeviceClassNumber,
+    // so this keeps Phone idiom / iPhone size (unlike iPadOS
+    // Interface below, which rewrites device class 1->3).
+    // TrollPad (khanhduytran0, no license: idea only) hooks the
+    // same capability. Preferences relaunch/respring may be needed
+    // for the stock page to re-read the MG cache.
+    { "Stage Manager Capability (Phone Idiom)", "Raises only the DeviceSupportsEnhancedMultitasking capability so the stock Multitasking & Gestures Settings page can render, keeping Phone idiom and iPhone size. Does not rewrite device class (that is iPadOS Interface, which breaks the ratio). Relaunch Settings or respring after applying.",
       "squares.leading.rectangle", "iPadOS", MGTweakKindKeys,
-      { "qeaj75wk3HF4DwQ8qbIi7g", NULL }, 0, MGTweakFlagIPadOnly, NULL },
+      { "qeaj75wk3HF4DwQ8qbIi7g", NULL }, 0, MGTweakFlagNone, NULL },
     { "iPadOS Interface", "The iPad interface and multitasking on an iPhone. Unstable.",
       "ipad", "iPadOS", MGTweakKindIPadUI,
       { NULL }, 0, MGTweakFlagIPhoneOnly | MGTweakFlagConfirm,

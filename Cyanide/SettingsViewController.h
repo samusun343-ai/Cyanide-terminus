@@ -63,6 +63,7 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     SectionDeveloperMode,
     SectionCameraHidden,
     SectionHiddenProbe,
+    SectionNetwork,
     SectionCount,
 };
 

@@ -68,6 +68,7 @@
 #import "tweaks/control_center.h"
 #import "tweaks/camera_hidden.h"
 #import "tweaks/hidden_probe.h"
+#import "tweaks/network_tweak.h"
 #import "tweaks/mascot.h"
 #import "tweak_webapp.h"
 #import "tweaks/appswitchergrid.h"
@@ -911,6 +912,8 @@ static NSString * const kSettingsCCPresentAction = @"CCPresentAction";
 static NSString * const kSettingsCCDismissAction = @"CCDismissAction";
 static NSString * const kSettingsDevModeProbeAction = @"DevModeProbeAction";
 static NSString * const kSettingsHiddenProbeAction = @"HiddenProbeAction";
+static NSString * const kSettingsNetworkAction = @"NetworkAction";
+static NSString * const kSettingsNetworkPendingAction = @"NetworkPendingAction";
 static NSString * const kSettingsTestRecipePendingClass = @"TestRecipePendingClass";
 static NSString * const kSettingsTestRecipePendingIncrease = @"TestRecipePendingIncrease";
 NSString * const kSettingsMascotEnabled = @"MascotEnabled";
@@ -11636,6 +11639,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runCCDismiss = [scopedActionKeys containsObject:kSettingsCCDismissAction];
             BOOL runDevModeProbe = [scopedActionKeys containsObject:kSettingsDevModeProbeAction];
             BOOL runHiddenProbe = [scopedActionKeys containsObject:kSettingsHiddenProbeAction];
+            BOOL runNetwork = [scopedActionKeys containsObject:kSettingsNetworkAction];
             BOOL runMascot = settings_enabled_tweak_should_run(d, kSettingsMascotEnabled, springBoardPendingOnly);
             BOOL runShyLabels = settings_enabled_tweak_should_run(d, kSettingsShyLabelsEnabled, springBoardPendingOnly);
             BOOL runCozyBadges = settings_enabled_tweak_should_run(d, kSettingsCozyBadgesEnabled, springBoardPendingOnly);
@@ -11669,7 +11673,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL cleanupDisabledSpringBoardTweaks = settings_disabled_applied_springboard_cleanup_needed(d);
             NSSet<NSString *> *scopedKeys = pendingOnly ? settings_run_only_keys() : nil;
             BOOL undoDarkTweaks = settings_dark_tweaks_undo_needed(d, scopedKeys);
-            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings || runSBInternalHide || runTestRecipe || runTrashGhostProbe || runHiddenProbe || runXPCProbe || runCCPresent || runCCDismiss || runDevModeProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
+            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings || runSBInternalHide || runTestRecipe || runTrashGhostProbe || runHiddenProbe || runNetwork || runXPCProbe || runCCPresent || runCCDismiss || runDevModeProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
             BOOL needsSpringBoard = needsSpringBoardWork || forceSpringBoardRefresh;
 
             BOOL hasRunWork = patchSandboxExt || runPowercuff || resetPowercuff || runCarPlaySiri || needsSpringBoard || terminusSelfTest;
@@ -11716,6 +11720,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runCCPresent || runCCDismiss) total++;
             if (runDevModeProbe) total++;
             if (runHiddenProbe) total++;
+            if (runNetwork) total++;
             if (runMascot) total++;
             if (runShyLabels) total++;
             if (runCozyBadges) total++;
@@ -11765,6 +11770,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runCCDismiss) [enabledTweaks addObject:@"control-center-dismiss"];
             if (runDevModeProbe) [enabledTweaks addObject:@"developer-mode-probe"];
             if (runHiddenProbe) [enabledTweaks addObject:@"hidden-probe"];
+            if (runNetwork) [enabledTweaks addObject:@"network"];
             if (runMascot) [enabledTweaks addObject:@"mascot"];
             if (runShyLabels) [enabledTweaks addObject:@"shylabels"];
             if (runCozyBadges) [enabledTweaks addObject:@"cozybadges"];
@@ -12754,6 +12760,16 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                         bool ok = hidden_probe_in_session();
                         printf("[HIDDENPROBE] scoped probe result=%d\n", ok);
                         if (!ok) [runWarnings addObject:@"Hidden Modes Probe"];
+                    }
+
+                    if (runNetwork) {
+                        settings_progress(&step, total, "Applying network settings");
+                        NetworkAction netAction =
+                            (NetworkAction)[d integerForKey:kSettingsNetworkPendingAction];
+                        bool ok = network_tweak_in_session(netAction);
+                        printf("[NETWORK] scoped action=%d result=%d\n",
+                               (int)netAction, ok);
+                        if (!ok) [runWarnings addObject:@"Network"];
                     }
 
                     if (runCCPresent || runCCDismiss) {
@@ -18990,7 +19006,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"button", @"title": @"Open Multitasking & Gestures in Settings (official page)",
            @"action": @"stagemgr-official-page" },
         @{ @"kind": @"info", @"title": @"Official Settings page",
-           @"subtitle": @"Opens prefs:root=com.apple.MultitaskingAndGesturesSettings, the stock page (bundle com.apple.MultitaskingAndGesturesSettings, registered in SettingsHost). Before opening, the stock mode keys (SBMedusaMultitaskingEnabled / SBChamoisWindowingEnabled) and the device-emulation bundle are written so the page's own gates see a multitasking-capable device; Disable restores originals and clears the bundle. If the page still does not render, the log line [STAGEMGR] official-page shows which write was refused." },
+           @"subtitle": @"Opens prefs:root=com.apple.MultitaskingAndGesturesSettings, the stock page (bundle com.apple.MultitaskingAndGesturesSettings, registered in SettingsHost). Before opening, the stock mode keys (SBMedusaMultitaskingEnabled / SBChamoisWindowingEnabled) and the device-emulation bundle are written so the page's own gates see a multitasking-capable device; Disable restores originals and clears the bundle. The page gate is the MobileGestalt DeviceSupportsEnhancedMultitasking capability (OR SingleDisplay): enable Stage Manager Capability (Phone Idiom) in MobileGestalt tweaks first -- capability only, device class and Phone idiom stay, unlike iPadOS Interface. Relaunch Settings or respring so Preferences re-reads the MG cache. If the page still does not render, the log line [STAGEMGR] official-page shows which write was refused." },
         @{ @"kind": @"button", @"title": @"Disable / Restore originals", @"action": @"stagemgr-disable" },
         @{ @"kind": @"button",
            @"title": persistent ? @"Persistent: ON (no re-apply needed after respring)"
@@ -19491,6 +19507,22 @@ static const NSInteger kPasscodePreviewRow = 1;
 }
 
 
+- (NSArray<NSDictionary *> *)networkRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Network speed / cellular",
+           @"subtitle": @"TTL and TCP sysctls are written in SpringBoard (net.inet.ip.ttl / net.inet6.ip6.hlim exist in the 24A446 kernelcache); errno and readback are logged per key, and originals are saved for Restore. TTL 63 is the requested value; TTL 65 makes forwarded tethering packets arrive as 64. Which value a carrier keys on is carrier-dependent and unverified here. Data modes and 5G Standalone go through SpringBoard's CoreTelephonyClient to CommCenter; carrier entitlement and actual speed are not claimed until measured. APN is read-only (a wrong APN breaks data)." },
+        @{ @"kind": @"button", @"title": @"Probe Network State (Read-Only)", @"action": @"network-probe" },
+        @{ @"kind": @"button", @"title": @"Set TTL / Hop Limit 63", @"action": @"network-ttl63" },
+        @{ @"kind": @"button", @"title": @"Set TTL / Hop Limit 65 (Tethering)", @"action": @"network-ttl65" },
+        @{ @"kind": @"button", @"title": @"Restore Original TTL", @"action": @"network-ttl-restore" },
+        @{ @"kind": @"button", @"title": @"Full 5G (Low/Save/Smart Data Off, 5G SA On)", @"action": @"network-full5g" },
+        @{ @"kind": @"button", @"title": @"Restore Data Modes", @"action": @"network-datamode-restore" },
+        @{ @"kind": @"button", @"title": @"TCP Tuning (Buffers / Delayed ACK / Fast Open / PMTU)", @"action": @"network-tcp" },
+        @{ @"kind": @"button", @"title": @"Restore TCP Sysctls", @"action": @"network-tcp-restore" },
+    ];
+}
+
 - (void)openAppWithBundleID:(NSString *)bundleID label:(NSString *)label
 {
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
@@ -19914,6 +19946,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionDeveloperMode: return self.developerModeRows;
         case SectionCameraHidden: return self.cameraHiddenRows;
         case SectionHiddenProbe: return self.hiddenProbeRows;
+        case SectionNetwork: return self.networkRows;
         case SectionQuickLoader: return self.quickLoaderRows;
         case SectionRepoTweaks: return self.repoTweaksRows;
         default: return @[];
@@ -19958,6 +19991,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"Developer Mode",     @"icon": @"hammer.fill",                         @"color": [UIColor systemIndigoColor], @"section": @(SectionDeveloperMode) },
         @{ @"title": @"Camera Hidden Settings", @"icon": @"camera.fill",                    @"color": [UIColor systemOrangeColor], @"section": @(SectionCameraHidden) },
         @{ @"title": @"Hidden Modes Probe", @"icon": @"eye.slash.fill",                      @"color": [UIColor systemPurpleColor], @"section": @(SectionHiddenProbe) },
+        @{ @"title": @"Network Speed / Cellular", @"icon": @"antenna.radiowaves.left.and.right", @"color": [UIColor systemGreenColor], @"section": @(SectionNetwork) },
         @{ @"title": @"ShyLabels",            @"icon": @"eye.slash.fill",                      @"color": [UIColor systemIndigoColor], @"section": @(SectionShyLabels) },
         @{ @"title": @"CozyBadges",           @"icon": @"app.badge.fill",                      @"color": [UIColor systemPinkColor],   @"section": @(SectionCozyBadges) },
         @{ @"title": @"Mascot",             @"icon": @"pawprint.fill",                       @"color": [UIColor systemTealColor],   @"section": @(SectionMascot) },
@@ -25423,7 +25457,8 @@ void cyanide_present_contact(UIViewController *host)
         indexPath.section == SectionControlCenter ||
         indexPath.section == SectionDeveloperMode ||
         indexPath.section == SectionCameraHidden ||
-        indexPath.section == SectionHiddenProbe) {
+        indexPath.section == SectionHiddenProbe ||
+        indexPath.section == SectionNetwork) {
         NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
         if (![row[@"kind"] isEqualToString:@"button"]) return;
         printf("[DISPATCH] section=%ld action=%s rcReady=%d\n",
@@ -25473,6 +25508,23 @@ void cyanide_present_contact(UIViewController *host)
                     [weakSelf reloadSectionOrAll:SectionCameraHidden];
                 });
             });
+        } else if ([row[@"action"] hasPrefix:@"network-"]) {
+            NSString *action = row[@"action"];
+            NSInteger netAction = NetworkActionProbe;
+            if ([action isEqualToString:@"network-ttl63"]) netAction = NetworkActionTTL63;
+            else if ([action isEqualToString:@"network-ttl65"]) netAction = NetworkActionTTL65;
+            else if ([action isEqualToString:@"network-ttl-restore"]) netAction = NetworkActionTTLRestore;
+            else if ([action isEqualToString:@"network-full5g"]) netAction = NetworkActionFull5G;
+            else if ([action isEqualToString:@"network-datamode-restore"]) netAction = NetworkActionDataModeRestore;
+            else if ([action isEqualToString:@"network-tcp"]) netAction = NetworkActionTCPTuning;
+            else if ([action isEqualToString:@"network-tcp-restore"]) netAction = NetworkActionTCPRestore;
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            [d setInteger:netAction forKey:kSettingsNetworkPendingAction];
+            [d synchronize];
+            printf("[NETWORK] %s requested (rcReady=%d)\n",
+                   action.UTF8String, g_springboard_rc_ready);
+            settings_run_pending_actions_for_keys(
+                [NSSet setWithObject:kSettingsNetworkAction]);
         } else if ([row[@"action"] isEqualToString:@"trashghost-probe"]) {
             printf("[TRASHGHOST] probe requested (rcReady=%d)\n",
                    g_springboard_rc_ready);
