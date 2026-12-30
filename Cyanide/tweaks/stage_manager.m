@@ -131,15 +131,23 @@ static uint64_t sm_cache_slide(void)
     if (!r_is_objc_ptr(cls) || !sel ||
         !r_responds(cls, "methodForSelector:"))
         return 0;
-    uint64_t imp = r_msg2_main(cls, "methodForSelector:", sel, 0, 0, 0);
-    // Strip PAC/tag bits; cache addresses are below 2^48.
-    imp &= 0x0000FFFFFFFFFFFFULL;
+    uint64_t rawImp = r_msg2_main(cls, "methodForSelector:", sel, 0, 0, 0);
+    // The returned IMP is tagged in the high bits (user measurement
+    // 2026-12-30 16:30 JST: raw 0x4801d791dbec, whose low bits are
+    // the real cache address 0x1d791dbec). Cache addresses live
+    // below 2^36, so untag to 36 bits before deriving the slide;
+    // a 48-bit mask left the tag in and produced slide
+    // 0x48001c2dc000, an unreadable storage address.
+    uint64_t imp = rawImp & 0x0000000FFFFFFFFFULL;
     const uint64_t anchorUnslid = 0x1bb641becULL; // +[SBFTestUtilities isRunningXCTest]
     if (imp <= anchorUnslid) return 0;
     uint64_t candidate = imp - anchorUnslid;
-    printf("[STAGEMGR] diag: anchor IMP=0x%llx slide=0x%llx\n",
-           (unsigned long long)imp, (unsigned long long)candidate);
+    printf("[STAGEMGR] diag: anchor IMP raw=0x%llx untagged=0x%llx "
+           "slide=0x%llx\n",
+           (unsigned long long)rawImp, (unsigned long long)imp,
+           (unsigned long long)candidate);
     if (candidate & 0x3FFF) return 0; // cache slide is page-aligned
+    if (candidate >= 0x80000000ULL) return 0; // implausible slide
     slide = candidate;
     return slide;
 }
