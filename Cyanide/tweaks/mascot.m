@@ -494,7 +494,8 @@ static void m_scn_call_id(id target, SEL sel, id arg)
 static NSString *m_scn_semantic(void *handle, const char *symbol, NSString *fallback)
 {
     if (handle) {
-        NSString **p = (NSString **)dlsym(handle, symbol);
+        NSString *__unsafe_unretained *p =
+            (NSString *__unsafe_unretained *)dlsym(handle, symbol);
         if (p && *p) return *p;
     }
     return fallback;
