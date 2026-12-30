@@ -339,6 +339,17 @@ static void sm_set_double(uint64_t obj, const char *name, double v)
                            &v, sizeof(v), NULL, 0, NULL, 0, NULL, 0);
 }
 
+static void sm_set_float(uint64_t obj, const char *name, float v)
+{
+    char setter[128];
+    snprintf(setter, sizeof(setter), "set%c%s:",
+             name[0] - 'a' + 'A', name + 1);
+    if (!r_is_objc_ptr(obj) || !r_responds(obj, setter)) return;
+    uint64_t ret = 0;
+    r_msg2_main_struct_ret(obj, setter, &ret, sizeof(ret),
+                           &v, sizeof(v), NULL, 0, NULL, 0, NULL, 0);
+}
+
 // Phone-appropriate Flexible geometry (user measurement 2026-12-30
 // 16:40-16:43 JST: stable but windows near-fullscreen, overlapping,
 // square outline, no top controls; "not appropriate"). Stock
@@ -695,6 +706,16 @@ static void sm_apply_controls(uint64_t state)
             remote_write(topVC + 0x448, &style, sizeof(style));
             double margin[2] = {14, 10};
             remote_write(topVC + 0x458, margin, sizeof(margin));
+            if (r_responds(topVC, "setAutoHides:"))
+                r_msg2_main(topVC, "setAutoHides:", 0, 0, 0, 0);
+            uint64_t presence = sm_ivar_ptr(topVC, 0x3f0);
+            char presenceName[64] = {0};
+            if (r_is_objc_ptr(presence))
+                sm_class_name(presence, presenceName, sizeof(presenceName));
+            if (r_is_objc_ptr(presence) &&
+                strstr(presenceName, "Presence") &&
+                r_responds(presence, "setAutoHideAffordance:"))
+                r_msg2_main(presence, "setAutoHideAffordance:", 0, 0, 0, 0);
             if (r_responds(topVC, "setHidden:"))
                 r_msg2_main(topVC, "setHidden:", 0, 0, 0, 0);
             uint64_t cv = sm_call(topVC, "windowControlsView");
@@ -704,15 +725,43 @@ static void sm_apply_controls(uint64_t state)
                 sm_set_double(cv, "alpha", 1);
             }
         }
+        // Square outline (2026-12-30 19:02 photos): kill layer
+        // shadow/border on the overlay and decorated views; the
+        // rim/diffuse settings alone left a rectangular frame.
+        uint64_t views[2] = { sm_call(overlay, "view"),
+                              sm_call(decorated, "view") };
+        for (int vi = 0; vi < 2; vi++) {
+            uint64_t layer = sm_call(views[vi], "layer");
+            if (!r_is_objc_ptr(layer)) continue;
+            sm_set_float(layer, "shadowOpacity", 0);
+            sm_set_double(layer, "shadowRadius", 0);
+            sm_set_double(layer, "borderWidth", 0);
+        }
         double f[4];
         if (sm_rect(sm_call(overlay, "windowControlsView"), "frame", f) &&
             f[2] > 0 && f[3] > 0) frameOk++;
     }
+    // Presence/auto-hide kept re-hiding the controls after the
+    // one-shot unhide above (19:02 photos: no traffic lights).
+    // Block the hide entry points while enabled; the return-2
+    // donor ignores self/args, originals restored on disable.
+    uint64_t noopDonor = sm_imp(sm_method("SBDeckSwitcherModifier",
+                                          "dockUpdateMode"));
+    bool hideBlocked = sm_swap_imp(state, "controlsSetHiddenImp",
+        sm_method("SBTopAffordanceViewController", "setHidden:"),
+        noopDonor);
+    hideBlocked = sm_swap_imp(state, "controlsSetHiddenReasonImp",
+        sm_method("SBTopAffordanceViewController",
+                  "setHidden:forReason:animated:"), noopDonor) &&
+        hideBlocked;
+    hideBlocked = sm_swap_imp(state, "controlsSetAutoHidesImp",
+        sm_method("SBTopAffordanceViewController", "setAutoHides:"),
+        noopDonor) && hideBlocked;
     printf("[STAGEMGR] controls verdict: placement2=%d maskFloor=%d "
            "overlays=%llu nubCleared=%d topVC=%d maskNonzero=%d "
-           "frameNonzero=%d (tap close/min/max to verify operation)\n",
+           "frameNonzero=%d hideBlocked=%d (tap close/min/max)\n",
            placement, mask, (unsigned long long)n, nubCleared,
-           topPresent, maskNonzero, frameOk);
+           topPresent, maskNonzero, frameOk, hideBlocked);
 }
 static void sm_restore_controls(uint64_t state)
 {
@@ -722,6 +771,13 @@ static void sm_restore_controls(uint64_t state)
     sm_unswap_imp(state, "controlsMaskImp",
         sm_method("SBDefaultImplementationsSwitcherModifier",
                   "topAffordanceOptionsMaskForLeafAppLayout:"));
+    sm_unswap_imp(state, "controlsSetHiddenImp",
+        sm_method("SBTopAffordanceViewController", "setHidden:"));
+    sm_unswap_imp(state, "controlsSetHiddenReasonImp",
+        sm_method("SBTopAffordanceViewController",
+                  "setHidden:forReason:animated:"));
+    sm_unswap_imp(state, "controlsSetAutoHidesImp",
+        sm_method("SBTopAffordanceViewController", "setAutoHides:"));
 }
 
 
@@ -777,6 +833,10 @@ static void sm_apply_phone_configuration(void)
     sm_set_size(config, "defaultWindowSize", defW, defH);
     sm_set_size(config, "minimumDefaultWindowSize",
                 usableW * 0.46, usableH * 0.38);
+    sm_set_size(config, "minimumResizablePhoneAppOnPadSize",
+                usableW * 0.46, usableH * 0.38);
+    sm_set_size(config, "maximumResizablePhoneAppOnPadSize", defW, defH);
+    sm_set_double(config, "maximumWindowHeightWithDock", usableH);
     double gw[3] = {(usableW - 8) / 2, defW, usableW - 16};
     double gh[3] = {(usableH - 8) / 2, usableH * 0.62, usableH - 16};
     uint64_t widths = sm_number_array(gw, 3);
