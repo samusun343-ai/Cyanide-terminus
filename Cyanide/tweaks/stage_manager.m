@@ -17,6 +17,13 @@
 //  FloatingDock's factory re-checks idiom/device class separately
 //  and is NOT bypassed here; that missing piece is logged, not
 //  silently substituted.
+//  Stock form (2026-12-30 symptoms audit): a real iPad defaults
+//  chamoisWindowingEnabled=NO; lighting Chamois AND Flexible took
+//  a non-stock _generateWindowManagementContext branch and is the
+//  prime suspect for heaviness, hard app opening and missing
+//  window controls. Enable now lights Flexible only and forces
+//  the Chamois storage/default to their stock off values
+//  (originals saved, restored on disable).
 //
 
 #import "stage_manager.h"
@@ -166,6 +173,58 @@ static unsigned sm_byte(const char *name)
 //  G3 feature storage bytes G4 appSwitcher defaults
 //  G5 context baseStyle     G6 FloatingDock supported (not bypassed)
 //  G7 per-app medusa (sampled via switcher isMedusaCapable)
+static double sm_double(uint64_t obj, const char *sel)
+{
+    double value = -1;
+    if (r_is_objc_ptr(obj) && r_responds(obj, sel))
+        r_msg2_main_struct_ret(obj, sel, &value, sizeof(value),
+                               NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+    return value;
+}
+
+static void sm_class_name(uint64_t obj, char *out, size_t outLen)
+{
+    if (outLen) out[0] = 0;
+    if (!r_is_objc_ptr(obj)) return;
+    uint64_t namePtr = r_dlsym_call(R_TIMEOUT, "object_getClassName",
+                                    obj, 0, 0, 0, 0, 0, 0, 0);
+    if (namePtr) remote_read(namePtr, out, outLen - 1);
+}
+
+static void sm_diag_decoration(const char *when)
+{
+    uint64_t app = sm_app();
+    uint64_t switcher = sm_call(app, "_switcherController");
+    uint64_t context = sm_call(switcher, "windowManagementContext");
+    uint64_t personality = sm_call(switcher, "personality");
+    char personalityName[96];
+    sm_class_name(personality, personalityName, sizeof(personalityName));
+    uint64_t asd = sm_app_switcher_defaults();
+    uint64_t settings = sm_call(switcher, "switcherSettings");
+    uint64_t windowing = 0;
+    if (!r_is_objc_ptr(settings)) {
+        uint64_t defaultsCls = r_class("SBDefaults");
+        uint64_t defaults = r_is_objc_ptr(defaultsCls)
+            ? sm_call(defaultsCls, "localDefaults") : 0;
+        if (r_is_objc_ptr(defaults))
+            settings = sm_call(defaults, "appSwitcherSettings");
+    }
+    if (r_is_objc_ptr(settings))
+        windowing = sm_call(settings, "windowingSettings");
+    printf("[STAGEMGR] decoration %s: automaticStage=%llu restores=%llu "
+           "personality=%s switcherCornerRadius=%.1f "
+           "threeDotsOffset=%.1f,%.1f hideStrips=%llu hideDock=%llu\n",
+           when,
+           (unsigned long long)sm_call(context, "isAutomaticStageCreationEnabled"),
+           (unsigned long long)sm_call(context, "restoresPreviouslyOpenWindows"),
+           personalityName[0] ? personalityName : "?",
+           sm_double(windowing, "switcherCornerRadius"),
+           sm_double(windowing, "threeDotsTopAffordanceLeadingEdgeOffset"),
+           sm_double(windowing, "threeDotsTopAffordanceTopEdgeOffset"),
+           (unsigned long long)sm_call(asd, "chamoisHideStrips"),
+           (unsigned long long)sm_call(asd, "chamoisHideDock"));
+}
+
 static void sm_diag_gates(const char *when)
 {
     uint64_t pc = sm_platform_controller();
@@ -195,6 +254,7 @@ static void sm_diag_gates(const char *when)
            (unsigned long long)(r_is_objc_ptr(dockCls)
                ? sm_call(dockCls, "isFloatingDockSupported") : 0),
            (unsigned long long)sm_call(switcher, "isMedusaCapable"));
+    sm_diag_decoration(when);
 }
 
 bool stage_manager_enable_in_session(void)
@@ -241,13 +301,14 @@ bool stage_manager_enable_in_session(void)
         return false;
     }
 
-    // 2. Feature storage bytes (Flexible + Chamois).
+    // 2. Feature storage bytes: Flexible on, Chamois off (stock).
     const char *storages[] = {"___FlexibleWindowingUIStorage",
                               "___ChamoisWindowingUIStorage", NULL};
     const char *storageKeys[] = {"flexStorage", "chamoisStorage", NULL};
+    const unsigned char storageValues[] = {1, 2};
     for (int i = 0; storages[i]; i++) {
         uint64_t addr = sm_symbol(storages[i]);
-        unsigned char before = 0xFF, one = 1, after = 0xFF;
+        unsigned char before = 0xFF, one = storageValues[i], after = 0xFF;
         if (addr) remote_read(addr, &before, 1);
         if (!already) sm_dict_set_num(state, storageKeys[i], before);
         bool wrote = addr && remote_write(addr, &one, 1);
@@ -260,6 +321,7 @@ bool stage_manager_enable_in_session(void)
     uint64_t asd = sm_app_switcher_defaults();
     const char *boolKeys[] = {"medusaMultitaskingEnabled",
                               "chamoisWindowingEnabled", NULL};
+    const uint64_t boolValues[] = {1, 0}; // stock: medusa on, chamois off
     for (int i = 0; boolKeys[i]; i++) {
         char getter[96], setter[112], saveKey[112];
         snprintf(getter, sizeof(getter), "%s", boolKeys[i]);
@@ -270,7 +332,7 @@ bool stage_manager_enable_in_session(void)
             ? r_msg2_main(asd, getter, 0, 0, 0, 0) : 0;
         if (!already) sm_dict_set_num(state, saveKey, before);
         if (r_is_objc_ptr(asd) && r_responds(asd, setter))
-            r_msg2_main(asd, setter, 1, 0, 0, 0);
+            r_msg2_main(asd, setter, boolValues[i], 0, 0, 0);
         uint64_t after = r_is_objc_ptr(asd) && r_responds(asd, getter)
             ? r_msg2_main(asd, getter, 0, 0, 0, 0) : 0;
         printf("[STAGEMGR] diag: defaults %s %llu -> %llu\n",
