@@ -12,8 +12,10 @@
 //  Cyanide session can reach it and none of that code is copied
 //  here (Laetus/NudeKeys are closed, Bloard is modified-zlib with a
 //  commercial exclusion, Keyboard Accio is MIT but hook-based).
-//  Theming, extra keys and keyboard gestures are therefore stated
-//  as not possible in the UI, not silently substituted.
+//  Theming, extra keys and keyboard gestures on the stock keyboard
+//  are therefore not possible from here; they are provided instead
+//  by the bundled Cyanide Keyboard extension (CyanideKeyboard/),
+//  which is our own keyboard and needs no injection.
 //
 //  What is reachable is the backing store TIPreferencesController
 //  reads. _configureDomains/_configurePreferences in 24A446 TextInput

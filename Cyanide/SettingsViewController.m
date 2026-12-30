@@ -19434,7 +19434,7 @@ static const NSInteger kPasscodePreviewRow = 1;
 {
     NSMutableArray *rows = [NSMutableArray array];
     [rows addObject:@{ @"kind": @"info", @"title": @"Keyboard custom",
-        @"subtitle": @"Classic keyboard tweaks (Laetus/NudeKeys themes, Barmoji emoji bar, extra keys, SwipeSelection gestures) hook the keyboard UI itself. On iOS 27 that UI is a remote keyboard hosted outside the app and SpringBoard (InputUI / KeyboardArbiter), which no Cyanide session reaches, so themes, extra keys and keyboard gestures cannot be done here and are not substituted. What can be written is the real backing store TIPreferencesController reads (165 configured keys in 24A446 TextInput): these 50 bool keys across 5 preference domains, with originals saved, the domain's real Darwin change notification posted, and readback in the log. Internal-domain keys may still be gated by internal install in the keyboard process. Haptic/audio shaping lives in SB Internal Settings (_UIKBFeedbackGeneratorDomain). Enabled keyboards (AppleKeyboards) are only reported by the probe, never rewritten." }];
+        @"subtitle": @"Classic keyboard tweaks (Laetus/NudeKeys themes, Barmoji emoji bar, extra keys, SwipeSelection gestures) hook the keyboard UI itself. On iOS 27 that UI is a remote keyboard hosted outside the app and SpringBoard (InputUI / KeyboardArbiter), which no Cyanide session reaches, so the stock keyboard itself cannot be themed or given extra keys/gestures from here. Instead Cyanide ships its own keyboard extension (Cyanide Keyboard): enable it in Settings > General > Keyboard > Keyboards > Add New Keyboard, then switch to it with the globe key. It has 6 themes (palette key), an emoji bar, cursor/tab/paste/dismiss extra keys, space-bar swipe cursor movement and swipe-left-on-delete word deletion. Full Access is only used for the paste key. What can be written is the real backing store TIPreferencesController reads (165 configured keys in 24A446 TextInput): these 50 bool keys across 5 preference domains, with originals saved, the domain's real Darwin change notification posted, and readback in the log. Internal-domain keys may still be gated by internal install in the keyboard process. Haptic/audio shaping lives in SB Internal Settings (_UIKBFeedbackGeneratorDomain). Enabled keyboards (AppleKeyboards) are only reported by the probe, never rewritten." }];
     [rows addObject:@{ @"kind": @"button", @"title": @"Probe Keyboard Values (Read-Only)",
         @"action": @"kb-probe" }];
     [rows addObject:@{ @"kind": @"button", @"title": @"Open Keyboard Settings",
@@ -19451,52 +19451,6 @@ static const NSInteger kPasscodePreviewRow = 1;
     return rows;
 }
 
-- (NSArray<NSDictionary *> *)controlCenterRows
-{
-    return @[
-        @{ @"kind": @"info", @"title": @"Control Center",
-           @"subtitle": @"The Control Center UI lives inside SpringBoard (SBControlCenterController per window scene), so it can be presented and dismissed directly. Adding modules is not claimed: no module registry exists in 24A446 ControlCenterUIKit, and the data side is chronod, whose reachability the Daemon XPC Probe decides. Notification Center internal settings are in SB Internal Settings (NCUNUIKitPrototypeDomain)." },
-        @{ @"kind": @"button", @"title": @"Present Control Center", @"action": @"cc-present" },
-        @{ @"kind": @"button", @"title": @"Dismiss Control Center", @"action": @"cc-dismiss" },
-    ];
-}
-
-- (NSArray<NSDictionary *> *)developerModeRows
-{
-    return @[
-        @{ @"kind": @"info", @"title": @"Developer Mode & diagnostics",
-           @"subtitle": @"Five daemons only load in Developer Mode (axAudit, gputools, instruments, sysmond, swiftuitraced). This probe connects to their real mach services from SpringBoard: if they answer, Developer Mode is already on here; if none appear, it is off. Enabling Developer Mode itself is not claimed -- no enablement route exists in the extracted 24A446 material and the stock route needs a restart. Diagnostics daemons (sysdiagnose, diagnosticservicesd, enhancedloggingd) are covered by the Daemon XPC Probe." },
-        @{ @"kind": @"button", @"title": @"Probe Developer Mode Daemons (Read-Only)", @"action": @"devmode-probe" },
-    ];
-}
-
-- (void)openSettingsPageWithURLString:(NSString *)urlString label:(NSString *)label
-{
-    NSURL *url = [NSURL URLWithString:urlString];
-    printf("[SETTINGSPAGE] open %s url=%s\n",
-           label.UTF8String ?: "?", urlString.UTF8String ?: "?");
-    if (!url) {
-        printf("[SETTINGSPAGE] invalid URL for %s\n", label.UTF8String ?: "?");
-        return;
-    }
-    __weak typeof(self) weakSelf = self;
-    [[UIApplication sharedApplication] openURL:url options:@{}
-                             completionHandler:^(BOOL success) {
-        printf("[SETTINGSPAGE] %s openURL success=%d\n",
-               label.UTF8String ?: "?", success);
-        if (success) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UIAlertController *ac = [UIAlertController
-                alertControllerWithTitle:label
-                                 message:@"Settings did not accept this page. It may be gated off in this environment; nothing was changed."
-                          preferredStyle:UIAlertControllerStyleAlert];
-            [ac addAction:[UIAlertAction actionWithTitle:@"OK"
-                                                    style:UIAlertActionStyleDefault
-                                                  handler:nil]];
-            [weakSelf presentViewController:ac animated:YES completion:nil];
-        });
-    }];
-}
 
 - (void)openAppWithBundleID:(NSString *)bundleID label:(NSString *)label
 {

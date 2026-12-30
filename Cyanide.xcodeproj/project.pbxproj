@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		CC0C0A01000000000000000C /* CyanideControls.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CC0C0A010000000000000001 /* CyanideControls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		CC0C0B01000000000000000C /* CyanideKeyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CC0C0B010000000000000001 /* CyanideKeyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -17,6 +18,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = CC0C0A010000000000000007;
 			remoteInfo = CyanideControls;
+		};
+		CC0C0B01000000000000000E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AAA2976F2F72D439000B5902 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CC0C0B010000000000000007;
+			remoteInfo = CyanideKeyboard;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -37,6 +45,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				CC0C0A01000000000000000C /* CyanideControls.appex in Embed Foundation Extensions */,
+				CC0C0B01000000000000000C /* CyanideKeyboard.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -46,6 +55,7 @@
 /* Begin PBXFileReference section */
 		AAA297772F72D439000B5902 /* Cyanide.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Cyanide.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CC0C0A010000000000000001 /* CyanideControls.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CyanideControls.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CC0C0B010000000000000001 /* CyanideKeyboard.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CyanideKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -62,6 +72,13 @@
 				Info.plist,
 			);
 			target = CC0C0A010000000000000007 /* CyanideControls */;
+		};
+		CC0C0B010000000000000003 /* Exceptions for "CyanideKeyboard" folder in "CyanideKeyboard" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = CC0C0B010000000000000007 /* CyanideKeyboard */;
 		};
 		CC0C0A010000000000000010 /* Exceptions for "CyanideControls" folder in "Cyanide" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
@@ -92,6 +109,14 @@
 			path = CyanideControls;
 			sourceTree = "<group>";
 		};
+		CC0C0B010000000000000002 /* CyanideKeyboard */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				CC0C0B010000000000000003 /* Exceptions for "CyanideKeyboard" folder in "CyanideKeyboard" target */,
+			);
+			path = CyanideKeyboard;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -109,6 +134,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC0C0B010000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -117,6 +149,7 @@
 			children = (
 				AAA297792F72D439000B5902 /* Cyanide */,
 				CC0C0A010000000000000002 /* CyanideControls */,
+				CC0C0B010000000000000002 /* CyanideKeyboard */,
 				AAA298702F74153F000B5902 /* Frameworks */,
 				AAA297782F72D439000B5902 /* Products */,
 			);
@@ -127,6 +160,7 @@
 			children = (
 				AAA297772F72D439000B5902 /* Cyanide.app */,
 				CC0C0A010000000000000001 /* CyanideControls.appex */,
+				CC0C0B010000000000000001 /* CyanideKeyboard.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -155,6 +189,7 @@
 			);
 			dependencies = (
 				CC0C0A01000000000000000F /* PBXTargetDependency */,
+				CC0C0B01000000000000000F /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AAA297792F72D439000B5902 /* Cyanide */,
@@ -189,6 +224,28 @@
 			productReference = CC0C0A010000000000000001 /* CyanideControls.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		CC0C0B010000000000000007 /* CyanideKeyboard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CC0C0B010000000000000008 /* Build configuration list for PBXNativeTarget "CyanideKeyboard" */;
+			buildPhases = (
+				CC0C0B010000000000000004 /* Sources */,
+				CC0C0B010000000000000005 /* Frameworks */,
+				CC0C0B010000000000000006 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				CC0C0B010000000000000002 /* CyanideKeyboard */,
+			);
+			name = CyanideKeyboard;
+			packageProductDependencies = (
+			);
+			productName = CyanideKeyboard;
+			productReference = CC0C0B010000000000000001 /* CyanideKeyboard.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -202,6 +259,9 @@
 						CreatedOnToolsVersion = 26.2;
 					};
 					CC0C0A010000000000000007 = {
+						CreatedOnToolsVersion = 26.2;
+					};
+					CC0C0B010000000000000007 = {
 						CreatedOnToolsVersion = 26.2;
 					};
 				};
@@ -236,6 +296,7 @@
 			targets = (
 				AAA297762F72D439000B5902 /* Cyanide */,
 				CC0C0A010000000000000007 /* CyanideControls */,
+				CC0C0B010000000000000007 /* CyanideKeyboard */,
 			);
 		};
 /* End PBXProject section */
@@ -249,6 +310,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		CC0C0A010000000000000006 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0C0B010000000000000006 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -272,6 +340,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC0C0B010000000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -279,6 +354,11 @@
 			isa = PBXTargetDependency;
 			target = CC0C0A010000000000000007 /* CyanideControls */;
 			targetProxy = CC0C0A01000000000000000E /* PBXContainerItemProxy */;
+		};
+		CC0C0B01000000000000000F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CC0C0B010000000000000007 /* CyanideKeyboard */;
+			targetProxy = CC0C0B01000000000000000E /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -762,6 +842,87 @@
 			};
 			name = Release;
 		};
+		CC0C0B010000000000000009 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2000007;
+				DEVELOPMENT_TEAM = LPYXN7JAC8;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CyanideKeyboard/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Cyanide Keyboard";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.0.7;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.zeroxjf.ios-cyanide1.keyboard";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		CC0C0B01000000000000000A /* VPhone Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2000007;
+				DEVELOPMENT_TEAM = LPYXN7JAC8;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CyanideKeyboard/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Cyanide Keyboard";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.0.7;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.zeroxjf.ios-cyanide1.keyboard";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = "VPhone Debug";
+		};
+		CC0C0B01000000000000000B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2000007;
+				DEVELOPMENT_TEAM = LPYXN7JAC8;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CyanideKeyboard/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Cyanide Keyboard";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.0.7;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.zeroxjf.ios-cyanide1.keyboard";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -791,6 +952,16 @@
 				CC0C0A010000000000000009 /* Debug */,
 				CC0C0A01000000000000000A /* VPhone Debug */,
 				CC0C0A01000000000000000B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CC0C0B010000000000000008 /* Build configuration list for PBXNativeTarget "CyanideKeyboard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CC0C0B010000000000000009 /* Debug */,
+				CC0C0B01000000000000000A /* VPhone Debug */,
+				CC0C0B01000000000000000B /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
