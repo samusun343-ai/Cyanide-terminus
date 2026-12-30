@@ -108,14 +108,63 @@ static void sm_dict_set_num(uint64_t dict, const char *keyName, uint64_t num)
     if (r_is_objc_ptr(key)) r_msg2(key, "release", 0, 0, 0, 0);
 }
 
+// Storage byte addresses. The previous route called dlsym itself
+// through r_dlsym_call, which resolves the function name in the
+// local shared cache; "dlsym" is not in that cache, so every call
+// failed with "general-session:call-name was not in the expected
+// local shared cache" and the address came back 0 (user measurement
+// 2026-12-30 16:11 JST: addr=0x0, write=0, enable FAILED, rollback
+// worked). Instead: anchor on a SpringBoardFoundation class method
+// IMP whose unslid cache address is known from the 24A446 binary,
+// derive the shared-cache slide, and add it to the storage byte's
+// unslid address (same image, same cache). The byte value is
+// validated ({0,2,3} are the only stock states) before any write
+// trusts the address.
+static uint64_t sm_cache_slide(void)
+{
+    static uint64_t slide = 0;
+    static bool tried = false;
+    if (tried) return slide;
+    tried = true;
+    uint64_t cls = r_class("SBFTestUtilities");
+    uint64_t sel = r_sel("isRunningXCTest");
+    if (!r_is_objc_ptr(cls) || !sel ||
+        !r_responds(cls, "methodForSelector:"))
+        return 0;
+    uint64_t imp = r_msg2_main(cls, "methodForSelector:", sel, 0, 0, 0);
+    // Strip PAC/tag bits; cache addresses are below 2^48.
+    imp &= 0x0000FFFFFFFFFFFFULL;
+    const uint64_t anchorUnslid = 0x1bb641becULL; // +[SBFTestUtilities isRunningXCTest]
+    if (imp <= anchorUnslid) return 0;
+    uint64_t candidate = imp - anchorUnslid;
+    printf("[STAGEMGR] diag: anchor IMP=0x%llx slide=0x%llx\n",
+           (unsigned long long)imp, (unsigned long long)candidate);
+    if (candidate & 0x3FFF) return 0; // cache slide is page-aligned
+    slide = candidate;
+    return slide;
+}
+
 static uint64_t sm_symbol(const char *name)
 {
-    uint64_t namePtr = r_alloc_str(name);
-    if (!namePtr) return 0;
-    uint64_t sym = r_dlsym_call(R_TIMEOUT, "dlsym", (uint64_t)-2,
-                                namePtr, 0, 0, 0, 0, 0, 0);
-    r_free(namePtr);
-    return sym;
+    uint64_t unslid = 0;
+    if (!strcmp(name, "___FlexibleWindowingUIStorage"))
+        unslid = 0x1e5802f5dULL;
+    else if (!strcmp(name, "___ChamoisWindowingUIStorage"))
+        unslid = 0x1e5802f61ULL;
+    else
+        return 0;
+    uint64_t slide = sm_cache_slide();
+    if (!slide) return 0;
+    uint64_t addr = unslid + slide;
+    unsigned char byte = 0xFF;
+    if (!remote_read(addr, &byte, 1) ||
+        (byte != 0 && byte != 2 && byte != 3)) {
+        printf("[STAGEMGR] diag: %s addr=0x%llx byte=%u not a stock "
+               "state; refusing address\n", name,
+               (unsigned long long)addr, byte);
+        return 0;
+    }
+    return addr;
 }
 
 static uint64_t sm_platform_controller(void)
@@ -553,8 +602,12 @@ static bool sm_restore(uint64_t app, uint64_t pc, uint64_t state)
     for (int i = 0; storages[i]; i++) {
         uint64_t saved = r_is_objc_ptr(state)
             ? sm_dict_get_num(state, storageKeys[i], &found) : 0;
+        // A saved 255 is the old unreadable-address sentinel, not a
+        // stock state; restoring it would write garbage. 0 means
+        // recompute the stock default.
         sm_write_byte(storages[i],
-                      (unsigned char)(found ? saved : 0), NULL);
+                      (unsigned char)(found && saved <= 3 ? saved : 0),
+                      NULL);
     }
     // 4. one regeneration if still Flexible.
     sm_regenerate_if_needed(false, "restore");
