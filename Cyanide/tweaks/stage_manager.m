@@ -824,51 +824,46 @@ static uint64_t sm_number_array(const double *vals, int n)
     }
     return arr;
 }
-static void sm_apply_phone_configuration(void)
+// Square outline + stock relayout. Fundamental oversight found
+// 2026-12-31 (user: latest build still broken): this block used to
+// sit inside `if (!config)`, so in the normal case (configuration
+// exists) the border clearing and the stock corner/relayout
+// entries NEVER ran. It is now unconditional and runs after the
+// configuration mutation below, on every enable.
+static void sm_apply_outline_and_relayout(uint64_t fluid)
 {
-    uint64_t fluid = sm_call(sm_switcher(), "switcherViewController");
-    uint64_t config = sm_call(fluid, "windowingConfiguration");
-    if (!r_is_objc_ptr(config)) {
-        // Square outline (full-IPSW audit): the line is the item
-    // container border (containerBorderForLayoutRole: white
-    // alpha 1 width 0.15), not rim/diffuse shadow. Zero the border
-    // on visible containers, round + clip their layers, then run
-    // the stock style/corner/relayout entries so existing windows
-    // adopt the rebuilt configuration.
-    {
-        uint64_t containers = sm_call(fluid, "visibleItemContainers");
-        uint64_t cvals = r_is_objc_ptr(containers) &&
-            r_responds(containers, "allValues")
-            ? r_msg2_main(containers, "allValues", 0, 0, 0, 0) : 0;
-        uint64_t cn = r_is_objc_ptr(cvals) ? sm_call(cvals, "count") : 0;
-        if (cn > 8) cn = 8;
-        int borderCleared = 0, rounded = 0;
-        for (uint64_t i = 0; i < cn; i++) {
-            uint64_t container = r_msg2_main(cvals, "objectAtIndex:",
-                                             i, 0, 0, 0);
-            if (!r_is_objc_ptr(container)) continue;
-            double zeroBorder[5] = {0, 0, 0, 0, 0};
-            if (r_responds(container, "setBorder:")) {
-                r_msg2_main_raw(container, "setBorder:",
-                                zeroBorder, sizeof(zeroBorder),
-                                NULL, 0, NULL, 0, NULL, 0);
-                borderCleared++;
-            }
-            sm_set_double(container, "shadowAlpha", 0);
-            uint64_t layer = sm_call(container, "layer");
-            if (r_is_objc_ptr(layer)) {
-                sm_set_double(layer, "cornerRadius", 28);
-                sm_set_double(layer, "borderWidth", 0);
-                sm_set_float(layer, "shadowOpacity", 0);
-                if (sm_double(layer, "cornerRadius") == 28) rounded++;
-            }
-            if (r_responds(container, "setClipsToBounds:"))
-                r_msg2_main(container, "setClipsToBounds:", 1, 0, 0, 0);
+    uint64_t containers = sm_call(fluid, "visibleItemContainers");
+    uint64_t cvals = r_is_objc_ptr(containers) &&
+        r_responds(containers, "allValues")
+        ? r_msg2_main(containers, "allValues", 0, 0, 0, 0) : 0;
+    uint64_t cn = r_is_objc_ptr(cvals) ? sm_call(cvals, "count") : 0;
+    if (cn > 8) cn = 8;
+    int borderCleared = 0, rounded = 0;
+    for (uint64_t i = 0; i < cn; i++) {
+        uint64_t container = r_msg2_main(cvals, "objectAtIndex:",
+                                         i, 0, 0, 0);
+        if (!r_is_objc_ptr(container)) continue;
+        double zeroBorder[5] = {0, 0, 0, 0, 0};
+        if (r_responds(container, "setBorder:")) {
+            r_msg2_main_raw(container, "setBorder:",
+                            zeroBorder, sizeof(zeroBorder),
+                            NULL, 0, NULL, 0, NULL, 0);
+            borderCleared++;
         }
-        printf("[STAGEMGR] outline verdict: containers=%llu "
-               "borderCleared=%d rounded=%d (vphone-unverified)\n",
-               (unsigned long long)cn, borderCleared, rounded);
+        sm_set_double(container, "shadowAlpha", 0);
+        uint64_t layer = sm_call(container, "layer");
+        if (r_is_objc_ptr(layer)) {
+            sm_set_double(layer, "cornerRadius", 28);
+            sm_set_double(layer, "borderWidth", 0);
+            sm_set_float(layer, "shadowOpacity", 0);
+            if (sm_double(layer, "cornerRadius") == 28) rounded++;
+        }
+        if (r_responds(container, "setClipsToBounds:"))
+            r_msg2_main(container, "setClipsToBounds:", 1, 0, 0, 0);
     }
+    printf("[STAGEMGR] outline verdict: containers=%llu "
+           "borderCleared=%d rounded=%d (vphone-unverified)\n",
+           (unsigned long long)cn, borderCleared, rounded);
     if (r_responds(fluid, "_updateCornerRadiiiAndMaximizedState"))
         r_msg2_main(fluid, "_updateCornerRadiiiAndMaximizedState",
                     0, 0, 0, 0);
@@ -878,7 +873,15 @@ static void sm_apply_phone_configuration(void)
     if (r_responds(fluid, "_updateLayoutWithCompletion:"))
         r_msg2_main(fluid, "_updateLayoutWithCompletion:",
                     0, 0, 0, 0);
-    printf("[STAGEMGR] phone verdict: configuration missing\n");
+}
+
+static void sm_apply_phone_configuration(void)
+{
+    uint64_t fluid = sm_call(sm_switcher(), "switcherViewController");
+    uint64_t config = sm_call(fluid, "windowingConfiguration");
+    if (!r_is_objc_ptr(config)) {
+        sm_apply_outline_and_relayout(fluid);
+        printf("[STAGEMGR] phone verdict: configuration missing\n");
         return;
     }
     double bounds[4] = {0,0,390,844};
@@ -925,6 +928,7 @@ static void sm_apply_phone_configuration(void)
            gh[0], gh[1], gh[2], sm_double(config, "stripWidth"),
            sm_double(config, "solariumStageCornerRadii"),
            sm_double(config, "slideOverBorderWidth"));
+    sm_apply_outline_and_relayout(fluid);
 }
 
 static void sm_diag_decoration(const char *when)
@@ -1001,6 +1005,187 @@ static void sm_diag_gates(const char *when)
            (unsigned long long)sm_call(switcher, "isMedusaCapable"),
            sm_byte("___SlideOverStorage"));
     sm_diag_decoration(when);
+}
+
+
+static void sm_context_values(uint64_t *, uint64_t *);
+// --- resident foundation ----------------------------------------
+// Fundamental oversight (2026-12-31, user: latest build still
+// broken): controls/outline/configuration were mutated only on
+// the instances that existed at enable time, while Cyanide itself
+// was frontmost. Windows/containers created after the session
+// detaches are stock objects and never saw those writes. The
+// resident form is the same SpringBoard-autonomous frozen program
+// themer/LiveWP use: NSInvocations on the fluid switcher, fired by
+// an NSTimer (10 s, tolerance 5) and the undim notification, so
+// stock corner/layout derivation re-runs for new windows without
+// a pinned session or an app-side loop. Removed on restore.
+static uint64_t sm_invocation(uint64_t target, const char *selName)
+{
+    if (!r_is_objc_ptr(target) || !r_responds(target, selName)) return 0;
+    uint64_t sel = r_sel(selName);
+    if (!sel) return 0;
+    uint64_t sig = r_msg2_main(target, "methodSignatureForSelector:",
+                               sel, 0, 0, 0);
+    if (!r_is_objc_ptr(sig)) return 0;
+    uint64_t cls = r_class("NSInvocation");
+    uint64_t inv = r_is_objc_ptr(cls)
+        ? r_msg2_main(cls, "invocationWithMethodSignature:", sig, 0, 0, 0)
+        : 0;
+    if (!r_is_objc_ptr(inv)) return 0;
+    uint64_t retained = r_msg2_main(inv, "retain", 0, 0, 0, 0);
+    if (r_is_objc_ptr(retained)) inv = retained;
+    r_msg2_main(inv, "setTarget:", target, 0, 0, 0);
+    r_msg2_main(inv, "setSelector:", sel, 0, 0, 0);
+    r_msg2_main(inv, "retainArguments", 0, 0, 0, 0);
+    return inv;
+}
+
+static void sm_remove_resident(uint64_t state)
+{
+    if (!r_is_objc_ptr(state)) return;
+    bool found = false;
+    uint64_t timer = sm_dict_get_num(state, "residentTimer", &found);
+    if (found && timer && r_responds(timer, "invalidate"))
+        r_msg2_main(timer, "invalidate", 0, 0, 0, 0);
+    found = false;
+    uint64_t programInv = sm_dict_get_num(state, "residentProgramInv",
+                                          &found);
+    if (found && programInv) {
+        uint64_t centerCls = r_class("NSNotificationCenter");
+        uint64_t center = r_is_objc_ptr(centerCls)
+            ? sm_call(centerCls, "defaultCenter") : 0;
+        if (r_is_objc_ptr(center) && r_responds(center, "removeObserver:"))
+            r_msg2_main(center, "removeObserver:", programInv, 0, 0, 0);
+    }
+    sm_dict_set_num(state, "residentTimer", 0);
+    sm_dict_set_num(state, "residentProgramInv", 0);
+}
+
+static void sm_install_resident(uint64_t state)
+{
+    sm_remove_resident(state);
+    uint64_t fluid = sm_call(sm_switcher(), "switcherViewController");
+    if (!r_is_objc_ptr(fluid)) {
+        printf("[STAGEMGR] foundation verdict: resident=0 "
+               "(fluid switcher missing)\n");
+        return;
+    }
+    uint64_t arrCls = r_class("NSMutableArray");
+    uint64_t program = r_is_objc_ptr(arrCls) ? sm_call(arrCls, "array") : 0;
+    if (r_is_objc_ptr(program)) {
+        uint64_t retained = r_msg2_main(program, "retain", 0, 0, 0, 0);
+        if (r_is_objc_ptr(retained)) program = retained;
+    }
+    const char *sels[] = {"_updateCornerRadiiiAndMaximizedState",
+                          "_layoutVisibleItemsWithCompletion:",
+                          "_updateLayoutWithCompletion:", NULL};
+    int targets = 0;
+    for (int i = 0; sels[i] && r_is_objc_ptr(program); i++) {
+        uint64_t inv = sm_invocation(fluid, sels[i]);
+        if (!r_is_objc_ptr(inv)) continue;
+        r_msg2_main(program, "addObject:", inv, 0, 0, 0);
+        r_msg2(inv, "release", 0, 0, 0, 0);
+        targets++;
+    }
+    uint64_t invokeSel = r_sel("invoke");
+    uint64_t programInv = 0;
+    if (r_is_objc_ptr(program) && targets > 0 && invokeSel &&
+        r_responds(program, "makeObjectsPerformSelector:")) {
+        uint64_t sig = r_msg2_main(program, "methodSignatureForSelector:",
+            r_sel("makeObjectsPerformSelector:"), 0, 0, 0);
+        uint64_t invCls = r_class("NSInvocation");
+        programInv = r_is_objc_ptr(sig) && r_is_objc_ptr(invCls)
+            ? r_msg2_main(invCls, "invocationWithMethodSignature:",
+                          sig, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(programInv)) {
+            uint64_t retained = r_msg2_main(programInv, "retain", 0, 0, 0, 0);
+            if (r_is_objc_ptr(retained)) programInv = retained;
+            r_msg2_main(programInv, "setTarget:", program, 0, 0, 0);
+            r_msg2_main(programInv, "setSelector:",
+                        r_sel("makeObjectsPerformSelector:"), 0, 0, 0);
+            uint64_t argBuf = r_dlsym_call(R_TIMEOUT, "malloc", 8,
+                                           0, 0, 0, 0, 0, 0, 0);
+            if (argBuf) {
+                remote_write64(argBuf, invokeSel);
+                r_msg2_main(programInv, "setArgument:atIndex:",
+                            argBuf, 2, 0, 0);
+                r_free(argBuf);
+            }
+            r_msg2_main(programInv, "retainArguments", 0, 0, 0, 0);
+        }
+    }
+    bool timerOK = false, observerOK = false;
+    uint64_t timer = 0;
+    if (r_is_objc_ptr(programInv)) {
+        uint64_t timerCls = r_class("NSTimer");
+        if (r_is_objc_ptr(timerCls) && r_responds(timerCls,
+                "scheduledTimerWithTimeInterval:invocation:repeats:")) {
+            double interval = 10.0;
+            uint8_t repeats = 1;
+            timer = r_msg2_main_raw(timerCls,
+                "scheduledTimerWithTimeInterval:invocation:repeats:",
+                &interval, sizeof(interval),
+                &programInv, sizeof(programInv),
+                &repeats, sizeof(repeats), NULL, 0);
+            if (r_is_objc_ptr(timer)) {
+                timerOK = true;
+                if (r_responds(timer, "setTolerance:")) {
+                    double tolerance = 5.0;
+                    r_msg2_main_raw(timer, "setTolerance:",
+                                    &tolerance, sizeof(tolerance),
+                                    NULL, 0, NULL, 0, NULL, 0);
+                }
+                uint64_t loopCls = r_class("NSRunLoop");
+                uint64_t loop = r_is_objc_ptr(loopCls)
+                    ? sm_call(loopCls, "mainRunLoop") : 0;
+                uint64_t mode = r_nsstr_retained("kCFRunLoopCommonModes");
+                if (r_is_objc_ptr(loop) && r_is_objc_ptr(mode) &&
+                    r_responds(loop, "addTimer:forMode:"))
+                    r_msg2_main(loop, "addTimer:forMode:", timer, mode, 0, 0);
+                if (r_is_objc_ptr(mode)) r_msg2(mode, "release", 0, 0, 0, 0);
+            }
+        }
+        uint64_t centerCls = r_class("NSNotificationCenter");
+        uint64_t center = r_is_objc_ptr(centerCls)
+            ? sm_call(centerCls, "defaultCenter") : 0;
+        uint64_t name = r_nsstr_retained("SBLockScreenUndimmedNotification");
+        if (r_is_objc_ptr(center) && invokeSel && r_is_objc_ptr(name) &&
+            r_responds(center, "addObserver:selector:name:object:")) {
+            r_msg2_main(center, "addObserver:selector:name:object:",
+                        programInv, invokeSel, name, 0);
+            observerOK = true;
+        }
+        if (r_is_objc_ptr(name)) r_msg2(name, "release", 0, 0, 0, 0);
+    }
+    sm_dict_set_num(state, "residentTimer", timer);
+    sm_dict_set_num(state, "residentProgramInv", programInv);
+    // Foundation verdict: one line that discriminates the whole
+    // stack in a single measurement -- personality (must be the
+    // windowing personality, not fluid), context, how many
+    // overlays/containers existed at enable time (one-shot writes
+    // only ever touched those), and resident installation.
+    uint64_t personality = sm_call(sm_switcher(), "personality");
+    char personalityName[96];
+    sm_class_name(personality, personalityName, sizeof(personalityName));
+    uint64_t baseStyle = 0, flexible = 0;
+    sm_context_values(&baseStyle, &flexible);
+    uint64_t overlays = sm_call(fluid, "liveContentOverlays");
+    uint64_t containers = sm_call(fluid, "visibleItemContainers");
+    printf("[STAGEMGR] foundation verdict: personality=%s "
+           "baseStyle=%llu flexible=%llu overlaysAtEnable=%llu "
+           "containersAtEnable=%llu residentTargets=%d timer=%d "
+           "observer=%d (vphone-unverified)\n",
+           personalityName[0] ? personalityName : "?",
+           (unsigned long long)baseStyle,
+           (unsigned long long)flexible,
+           (unsigned long long)(r_is_objc_ptr(overlays)
+               ? sm_call(overlays, "count") : 0),
+           (unsigned long long)(r_is_objc_ptr(containers)
+               ? sm_call(containers, "count") : 0),
+           targets, timerOK, observerOK);
+    if (r_is_objc_ptr(program)) r_msg2(program, "release", 0, 0, 0, 0);
+    if (r_is_objc_ptr(programInv)) r_msg2(programInv, "release", 0, 0, 0, 0);
 }
 
 // --- staged enable / restore -------------------------------------
@@ -1377,6 +1562,7 @@ static bool sm_restore(uint64_t app, uint64_t pc, uint64_t state)
                "Manager (savedState=%d hasState=%d), left as-is\n",
                r_is_objc_ptr(state) != 0, floatingdock_has_state());
     }
+    sm_remove_resident(state);
     sm_bundle_clear();
     sm_restore_phone_geometry(state);
     sm_restore_orientation(state);
@@ -1550,16 +1736,23 @@ bool stage_manager_enable_in_session(void)
         sm_apply_controls(state);
     }
     // Stage 4: at most one regeneration.
-    if (ok && modeChanged) {
-        printf("[STAGEMGR] stage: mode changed, regenerating context\n");
+    // Always regenerate on enable: skipping when the context is
+    // already Flexible (persistence bundle after respring, or a
+    // previous session) can leave the fluid personality in place,
+    // and every downstream query (mask/border/corner) then answers
+    // from the wrong modifier chain.
+    if (ok) {
+        printf("[STAGEMGR] stage: regenerating context "
+               "(modeChanged=%d, unconditional on enable)\n", modeChanged);
         sm_regenerate_context();
-    } else if (ok) sm_regenerate_if_needed(true, "enable");
+    }
     if (ok) {
         // Regeneration rebuilds configuration/affordances from iPad
         // defaults; reapply iPhone form on the live objects.
         sm_apply_phone_geometry(state, false);
         sm_apply_controls(state);
         sm_apply_phone_configuration();
+        sm_install_resident(state);
     }
 
     uint64_t baseStyle = 0, flexible = 0;
