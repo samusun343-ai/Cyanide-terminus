@@ -2178,18 +2178,52 @@ bool sb_screentime_set_share_across_devices_in_session(bool enabled,
                                                        char *errorOut,
                                                        size_t errorOutLen)
 {
-    return st_set_bool_setting("setShareAcrossDevicesState:error:", enabled,
-                               "Share across devices",
-                               errorOut, errorOutLen);
+    // State enum, not BOOL: measured readback share=2 for on
+    // (2026-12-30), so on=2 / off=0, verified by readback.
+    uint64_t settings = st_settings_client_started();
+    if (!settings) {
+        st_set_error(errorOut, errorOutLen,
+                     "ScreenTimeSettingsServiceClient unavailable");
+        return false;
+    }
+    int ret = st_call_bool_error(settings,
+        "setShareAcrossDevicesState:error:", enabled ? 2 : 0, true,
+        errorOut, errorOutLen);
+    if (ret != 1) {
+        log_user("[SCREENTIME] Share across devices %s failed: %s\n",
+                 enabled ? "on" : "off",
+                 (errorOut && errorOut[0]) ? errorOut : "?");
+        return false;
+    }
+    ScreenTimeSettingsState after;
+    sb_screentime_read_state_in_session(&after);
+    bool ok = after.shareAcrossDevices == (enabled ? 2 : 0);
+    printf("[SCREENTIME] diag: share write=%d readback=%ld verdict=%s\n",
+           enabled ? 2 : 0, after.shareAcrossDevices,
+           ok ? "ok" : "MISMATCH");
+    if (!ok)
+        st_set_error(errorOut, errorOutLen,
+                     "share write returned success but readback disagrees");
+    return ok;
 }
 
 bool sb_screentime_set_communication_safety_in_session(bool enabled,
                                                        char *errorOut,
                                                        size_t errorOutLen)
 {
-    return st_set_bool_setting("setCommunicationSafetyEnabled:error:",
+    bool ok = st_set_bool_setting("setCommunicationSafetyEnabled:error:",
                                enabled, "Communication safety",
                                errorOut, errorOutLen);
+    if (ok) {
+        ScreenTimeSettingsState after;
+        sb_screentime_read_state_in_session(&after);
+        if (after.communicationSafety != (enabled ? 1 : 0)) {
+            st_set_error(errorOut, errorOutLen,
+                         "write returned success but readback disagrees");
+            return false;
+        }
+    }
+    return ok;
 }
 
 bool sb_screentime_set_web_filter_state_in_session(unsigned long long state,
@@ -2356,9 +2390,17 @@ static int st_keychain_probe(const char *accessGroup, char *stored,
     uint64_t slot = r_dlsym_call(R_TIMEOUT, "calloc", 1, 8,
                                  0, 0, 0, 0, 0, 0);
     if (!slot) return -1;
+    // Sentinel: r_dlsym_call returns 0 when the name is not in the
+    // local shared cache (measured 2026-12-30: SecItemCopyMatching),
+    // which is indistinguishable from OSStatus 0. Pre-fill the out
+    // slot; a real call overwrites it (data or NULL), a failed call
+    // leaves the sentinel and is reported as -999, never as success.
+    uint64_t sentinel = 0x5ec17e57c0ffee11ULL;
+    remote_write(slot, &sentinel, sizeof(sentinel));
     int status = (int)(int32_t)r_dlsym_call(R_TIMEOUT,
         "SecItemCopyMatching", query, slot, 0, 0, 0, 0, 0, 0);
     uint64_t data = remote_read64(slot);
+    if (data == sentinel) { data = 0; status = -999; }
     r_dlsym_call(R_TIMEOUT, "free", slot, 0, 0, 0, 0, 0, 0, 0);
     if (status == 0 && r_is_objc_ptr(data) && stored && storedLen > 1 &&
         r_responds(data, "length") && r_responds(data, "bytes")) {
@@ -2511,7 +2553,9 @@ bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
              "time (explicit export button only).\n",
              haveStored ? "yes" : "no", haveHash ? "yes" : "no",
              haveSalt ? "yes" : "no", st_yn(verified));
-    return haveStored || haveHash || haveSalt;
+    // A completed read is success even when nothing is stored;
+    // returning false made the run report 'did not apply' and retry.
+    return true;
 }
 
 // Screen Time activity log (user request 2026-12-30 15:24 JST; audit
