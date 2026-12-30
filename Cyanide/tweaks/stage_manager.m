@@ -587,6 +587,114 @@ static void sm_restore_orientation(uint64_t state)
     printf("[STAGEMGR] orientation: original IMP restored\n");
 }
 
+static uint64_t sm_switcher(void);
+static bool sm_rect(uint64_t, const char *, double[4]);
+static uint64_t sm_ivar_ptr(uint64_t, uint64_t);
+
+// --- window controls (traffic lights) ---------------------------
+// User 2026-12-30 17:23 JST: the three buttons at a window's
+// top-left. 24A446 facts: preferredWindowControlsPlacement absent
+// defaults to 1=Hidden (getter 0x22509482c); placement 2 is the
+// inline form (windowControlsInline* offsets); the default
+// modifier's topAffordanceOptionsMaskForLeafAppLayout: is literally
+// mov x0,#0;ret (0x224a8acc4) while the floor modifier builds the
+// stock nonzero mask (0x224acb2c4, base 0x63ff0). So: placement
+// getter <- return-2 donor (SBDeckSwitcherModifier dockUpdateMode,
+// same donor appswitchergrid uses), default mask <- floor IMP,
+// existing decorated VCs get setNubViewHidden:NO. Originals saved
+// in state, restored on disable. Diag verdict discriminates
+// placement/mask/nub/frame in one measurement.
+static uint64_t sm_method(const char *cls, const char *sel)
+{
+    uint64_t c = r_class(cls), sl = r_sel(sel);
+    if (!r_is_objc_ptr(c) || !sl) return 0;
+    return r_dlsym_call(R_TIMEOUT, "class_getInstanceMethod",
+                        c, sl, 0, 0, 0, 0, 0, 0);
+}
+static uint64_t sm_imp(uint64_t method)
+{
+    return method ? r_dlsym_call(R_TIMEOUT, "method_getImplementation",
+                                 method, 0, 0, 0, 0, 0, 0, 0) : 0;
+}
+static bool sm_swap_imp(uint64_t state, const char *saveKey,
+                        uint64_t method, uint64_t donorImp)
+{
+    uint64_t cur = sm_imp(method);
+    if (!method || !donorImp || !cur) return false;
+    if (cur == donorImp) return true;
+    bool found = false;
+    sm_dict_get_num(state, saveKey, &found);
+    if (!found) sm_dict_set_num(state, saveKey, cur);
+    r_dlsym_call(R_TIMEOUT, "method_setImplementation",
+                 method, donorImp, 0, 0, 0, 0, 0, 0);
+    return sm_imp(method) == donorImp;
+}
+static void sm_unswap_imp(uint64_t state, const char *saveKey,
+                          uint64_t method)
+{
+    if (!r_is_objc_ptr(state) || !method) return;
+    bool found = false;
+    uint64_t imp = sm_dict_get_num(state, saveKey, &found);
+    if (found && imp)
+        r_dlsym_call(R_TIMEOUT, "method_setImplementation",
+                     method, imp, 0, 0, 0, 0, 0, 0);
+}
+static void sm_apply_controls(uint64_t state)
+{
+    bool placement = sm_swap_imp(state, "controlsPlacementImp",
+        sm_method("SBDeviceApplicationSceneHandle",
+                  "preferredWindowControlsPlacement"),
+        sm_imp(sm_method("SBDeckSwitcherModifier", "dockUpdateMode")));
+    bool mask = sm_swap_imp(state, "controlsMaskImp",
+        sm_method("SBDefaultImplementationsSwitcherModifier",
+                  "topAffordanceOptionsMaskForLeafAppLayout:"),
+        sm_imp(sm_method("_SBFullScreenAppFloorSwitcherModifier",
+                         "topAffordanceOptionsMaskForLeafAppLayout:")));
+    // Refresh existing windows: nub visible again.
+    uint64_t fluid = sm_call(sm_switcher(), "switcherViewController");
+    uint64_t overlays = sm_call(fluid, "liveContentOverlays");
+    uint64_t values = r_is_objc_ptr(overlays) &&
+        r_responds(overlays, "allValues")
+        ? r_msg2_main(overlays, "allValues", 0, 0, 0, 0) : 0;
+    uint64_t n = r_is_objc_ptr(values) ? sm_call(values, "count") : 0;
+    if (n > 6) n = 6;
+    int nubCleared = 0, topPresent = 0, maskNonzero = 0, frameOk = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        uint64_t overlay = r_msg2_main(values, "objectAtIndex:", i, 0, 0, 0);
+        uint64_t decorated = sm_call(overlay,
+            "_medusaDecoratedDeviceApplicationSceneViewController");
+        if (r_is_objc_ptr(decorated) &&
+            r_responds(decorated, "setNubViewHidden:")) {
+            r_msg2_main(decorated, "setNubViewHidden:", 0, 0, 0, 0);
+            if (!sm_call(decorated, "isNubViewHidden")) nubCleared++;
+        }
+        uint64_t topVC = sm_ivar_ptr(decorated, 0x430);
+        if (r_is_objc_ptr(topVC)) {
+            topPresent++;
+            uint64_t m = 0;
+            remote_read(topVC + 0x3f8, &m, sizeof(m));
+            if (m) maskNonzero++;
+        }
+        double f[4];
+        if (sm_rect(sm_call(overlay, "windowControlsView"), "frame", f) &&
+            f[2] > 0 && f[3] > 0) frameOk++;
+    }
+    printf("[STAGEMGR] controls verdict: placement2=%d maskFloor=%d "
+           "overlays=%llu nubCleared=%d topVC=%d maskNonzero=%d "
+           "frameNonzero=%d (tap close/min/max to verify operation)\n",
+           placement, mask, (unsigned long long)n, nubCleared,
+           topPresent, maskNonzero, frameOk);
+}
+static void sm_restore_controls(uint64_t state)
+{
+    sm_unswap_imp(state, "controlsPlacementImp",
+        sm_method("SBDeviceApplicationSceneHandle",
+                  "preferredWindowControlsPlacement"));
+    sm_unswap_imp(state, "controlsMaskImp",
+        sm_method("SBDefaultImplementationsSwitcherModifier",
+                  "topAffordanceOptionsMaskForLeafAppLayout:"));
+}
+
 static void sm_diag_decoration(const char *when)
 {
     uint64_t app = sm_app();
@@ -1040,6 +1148,7 @@ static bool sm_restore(uint64_t app, uint64_t pc, uint64_t state)
     sm_bundle_clear();
     sm_restore_phone_geometry(state);
     sm_restore_orientation(state);
+    sm_restore_controls(state);
     found = false;
     uint64_t caps = r_is_objc_ptr(state)
         ? sm_dict_get_num(state, "caps", &found) : 0;
@@ -1140,10 +1249,26 @@ bool stage_manager_enable_in_session(void)
         printf("[STAGEMGR] stage: re-enable, keeping first originals\n");
     }
 
-    // Stage 1: defaults while caps is still off. Stock iPad values:
-    // medusa YES, chamois NO.
+    // Modes are separate stock states (ActionKit MultitaskingMode /
+    // SBAppSwitcherDefaults keys, 24A446): Full Screen =
+    // medusa NO; Windowed Apps = medusa YES + chamois NO; Stage
+    // Manager = medusa YES + chamois YES (automatic stage creation,
+    // strip+dock). Split View / Slide Over are arrangements inside
+    // Windowed/Stage (Slide Over has its own storage byte below).
+    long long mode = [NSUserDefaults.standardUserDefaults
+        integerForKey:@"StageManagerMode"]; // 1=Windowed 2=Stage
+    if (mode != 2) mode = 1;
+    bool modeChanged = false;
+    {
+        bool f = false;
+        uint64_t prev = sm_dict_get_num(state, "mode", &f);
+        modeChanged = f && (long long)prev != mode;
+        sm_dict_set_num(state, "mode", (uint64_t)mode);
+    }
+    printf("[STAGEMGR] mode verdict: selected=%s changed=%d\n",
+           mode == 2 ? "StageManager" : "WindowedApps", modeChanged);
     sm_default_set(asd, "medusaMultitaskingEnabled", 1);
-    sm_default_set(asd, "chamoisWindowingEnabled", 0);
+    sm_default_set(asd, "chamoisWindowingEnabled", mode == 2 ? 1 : 0);
     // Strip and dock are the Split View / Slide Over entry points
     // inside Flexible; keep them visible.
     sm_default_set(asd, "chamoisHideStrips", 0);
@@ -1161,7 +1286,10 @@ bool stage_manager_enable_in_session(void)
     // EffectiveDeviceClass==2 only, so on iPhone it stays false
     // and Slide Over cannot enter even inside Flexible. Write the
     // canonical true; Split View needs no byte (Flexible grid).
-    if (ok) ok = sm_write_byte("___SlideOverStorage", 3, NULL);
+    bool slideOverOff = [NSUserDefaults.standardUserDefaults
+        boolForKey:@"StageManagerSlideOverOff"];
+    if (ok) ok = sm_write_byte("___SlideOverStorage",
+                               slideOverOff ? 2 : 3, NULL);
     // Stage 3: caps last.
     if (ok) ok = sm_write_caps(pc, 2);
     // Stage 3.5: FloatingDock (G6), the stock Stage Manager dock.
@@ -1187,9 +1315,13 @@ bool stage_manager_enable_in_session(void)
     if (ok) {
         sm_apply_phone_geometry(state, !already);
         sm_apply_orientation(state, !already);
+        sm_apply_controls(state);
     }
     // Stage 4: at most one regeneration.
-    if (ok) sm_regenerate_if_needed(true, "enable");
+    if (ok && modeChanged) {
+        printf("[STAGEMGR] stage: mode changed, regenerating context\n");
+        sm_regenerate_context();
+    } else if (ok) sm_regenerate_if_needed(true, "enable");
 
     uint64_t baseStyle = 0, flexible = 0;
     sm_context_values(&baseStyle, &flexible);
