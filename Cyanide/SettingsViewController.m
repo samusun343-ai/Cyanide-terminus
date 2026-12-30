@@ -651,6 +651,7 @@ NSString * const kSettingsSBInternalSettingsEnabled = @"SBInternalSettingsEnable
 // instead of telling the user to run tweaks first.
 static NSString * const kSettingsStageManagerEnableAction = @"StageManagerEnableAction";
 static NSString * const kSettingsStageManagerDisableAction = @"StageManagerDisableAction";
+static NSString * const kSettingsStageManagerPersistent = @"StageManagerPersistent";
 static NSString * const kSettingsScreenTimeProbeAction = @"ScreenTimeProbeAction";
 static NSString * const kSettingsScreenTimeBlockAction = @"ScreenTimeBlockAction";
 static NSString * const kSettingsScreenTimeUnblockAction = @"ScreenTimeUnblockAction";
@@ -11613,8 +11614,16 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runLockGlyph = settings_enabled_tweak_should_run(d, kSettingsLockGlyphEnabled, springBoardPendingOnly);
             BOOL runSBInternal = settings_enabled_tweak_should_run(d, kSettingsSBInternalSettingsEnabled, springBoardPendingOnly);
             NSSet<NSString *> *scopedActionKeys = pendingOnly ? settings_run_only_keys() : nil;
-            BOOL runStageManagerEnable = [scopedActionKeys containsObject:kSettingsStageManagerEnableAction];
             BOOL runStageManagerDisable = [scopedActionKeys containsObject:kSettingsStageManagerDisableAction];
+            // Persistence: caps/storage/geometry live in SpringBoard
+            // memory and die on respring/reboot; the defaults write
+            // persists but alone does not re-enable. With the
+            // persistent toggle on, every Cyanide run re-applies
+            // Stage Manager/multitasking (state recovery), unless
+            // this run is the scoped disable.
+            BOOL runStageManagerEnable = [scopedActionKeys containsObject:kSettingsStageManagerEnableAction] ||
+                (!runStageManagerDisable &&
+                 [d boolForKey:kSettingsStageManagerPersistent]);
             BOOL runScreenTimeProbe = [scopedActionKeys containsObject:kSettingsScreenTimeProbeAction];
             BOOL runScreenTimeBlock = [scopedActionKeys containsObject:kSettingsScreenTimeBlockAction];
             BOOL runScreenTimeUnblock = [scopedActionKeys containsObject:kSettingsScreenTimeUnblockAction];
@@ -18949,11 +18958,21 @@ static const NSInteger kPasscodePreviewRow = 1;
 
 - (NSArray<NSDictionary *> *)stageManagerRows
 {
+    BOOL persistent = [NSUserDefaults.standardUserDefaults
+        boolForKey:kSettingsStageManagerPersistent];
     return @[
-        @{ @"kind": @"info", @"title": @"Stage Manager (iPhone ratio)",
-           @"subtitle": @"Enables Flexible windowing gates inside SpringBoard only, without the MobileGestalt device-class rewrite that turns every app into Pad idiom and breaks app aspect ratios. Originals are saved and restored on disable. FloatingDock's own gate is not bypassed." },
-        @{ @"kind": @"button", @"title": @"Enable Stage Manager", @"action": @"stagemgr-enable" },
+        @{ @"kind": @"info", @"title": @"Stage Manager & Multitasking (iPhone ratio)",
+           @"subtitle": @"Enables Flexible windowing inside SpringBoard only, without the MobileGestalt device-class rewrite that turns every app into Pad idiom and breaks app aspect ratios. Window minimums are scaled to the iPhone screen so windows open at a usable size instead of near-fullscreen. Originals are saved and restored on disable." },
+        @{ @"kind": @"info", @"title": @"Split View / Slide Over / PiP / Center Window",
+           @"subtitle": @"In iOS 27 these are arrangements inside Flexible windowing, not separate modes: drag a window to an edge for Split View (half-width grid step), use the strip/dock for Slide Over, PiP is stock-supported and follows Flexible, Center Window uses the same windowing settings. Strip and dock are kept visible as their entry points." },
+        @{ @"kind": @"button", @"title": @"Enable Stage Manager & Multitasking", @"action": @"stagemgr-enable" },
         @{ @"kind": @"button", @"title": @"Disable Stage Manager (Restore)", @"action": @"stagemgr-disable" },
+        @{ @"kind": @"button",
+           @"title": persistent ? @"Persistent: ON (re-apply on every Cyanide run)"
+                                 : @"Persistent: OFF (tap to re-apply on every run)",
+           @"action": @"stagemgr-persist-toggle" },
+        @{ @"kind": @"info", @"title": @"Persistence",
+           @"subtitle": @"The multitasking defaults write persists across reboot, but caps/storage/geometry live in SpringBoard memory and are lost on respring/reboot. With Persistent ON, the next Cyanide run after a respring/reboot re-applies everything automatically (state recovery). Disable clears it." },
     ];
 }
 
@@ -25465,8 +25484,17 @@ void cyanide_present_contact(UIViewController *host)
                 [self openSettingsPageWithURLString:@"apple-axreader://" label:@"Accessibility Reader"];
         } else if ([row[@"action"] isEqualToString:@"settings-page-picker"]) {
             [self presentSettingsPagePicker];
+        } else if ([row[@"action"] isEqualToString:@"stagemgr-persist-toggle"]) {
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            BOOL on = ![d boolForKey:kSettingsStageManagerPersistent];
+            [d setBool:on forKey:kSettingsStageManagerPersistent];
+            printf("[STAGEMGR] persistent=%d\n", on);
+            [self reloadSectionOrAll:SectionStageManager];
         } else if ([row[@"action"] hasPrefix:@"stagemgr-"]) {
             NSString *action = row[@"action"];
+            if ([action isEqualToString:@"stagemgr-disable"])
+                [NSUserDefaults.standardUserDefaults
+                    setBool:NO forKey:kSettingsStageManagerPersistent];
             printf("[STAGEMGR] %s requested from section button (rcReady=%d)\n",
                    action.UTF8String, g_springboard_rc_ready);
             if (!g_springboard_rc_ready) {
