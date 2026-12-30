@@ -18958,21 +18958,36 @@ static const NSInteger kPasscodePreviewRow = 1;
 
 - (NSArray<NSDictionary *> *)stageManagerRows
 {
-    BOOL persistent = [NSUserDefaults.standardUserDefaults
-        boolForKey:kSettingsStageManagerPersistent];
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    BOOL persistent = [d boolForKey:kSettingsStageManagerPersistent];
+    NSInteger mode = [d integerForKey:@"StageManagerMode"];
+    BOOL slideOver = ![d boolForKey:@"StageManagerSlideOverOff"];
     return @[
-        @{ @"kind": @"info", @"title": @"Stage Manager & Multitasking (iPhone ratio)",
-           @"subtitle": @"Enables Flexible windowing inside SpringBoard only, without the MobileGestalt device-class rewrite that turns every app into Pad idiom and breaks app aspect ratios. Window minimums are scaled to the iPhone screen so windows open at a usable size instead of near-fullscreen. Originals are saved and restored on disable." },
-        @{ @"kind": @"info", @"title": @"Split View / Slide Over / PiP / Center Window",
-           @"subtitle": @"In iOS 27 these are arrangements inside Flexible windowing, not separate modes: drag a window to an edge for Split View (half-width grid step), use the strip/dock for Slide Over, PiP is stock-supported and follows Flexible, Center Window uses the same windowing settings. Strip and dock are kept visible as their entry points." },
-        @{ @"kind": @"button", @"title": @"Enable Stage Manager & Multitasking", @"action": @"stagemgr-enable" },
-        @{ @"kind": @"button", @"title": @"Disable Stage Manager (Restore)", @"action": @"stagemgr-disable" },
+        @{ @"kind": @"info", @"title": @"Multitasking mode (iPhone ratio)",
+           @"subtitle": @"Three separate stock modes, as in Settings > Multitasking & Gestures: Full Screen Apps (medusa off), Windowed Apps (medusa on, chamois off: free windows, traffic-light controls), Stage Manager (medusa + chamois on: automatic stages, strip + dock). Applied inside SpringBoard only; device class/idiom untouched so app aspect ratios stay iPhone. Split View and Slide Over are arrangements inside Windowed/Stage, not separate modes: drag a window to an edge for Split (half-width grid), Slide Over uses the strip/dock and its own stock gate below. PiP follows the mode." },
+        @{ @"kind": @"button",
+           @"title": mode == 0 ? @"\u25cf Full Screen Apps" : @"\u25cb Full Screen Apps",
+           @"action": @"stagemgr-mode-full" },
+        @{ @"kind": @"button",
+           @"title": mode == 2 ? @"\u25cb Windowed Apps" : (mode == 1 ? @"\u25cf Windowed Apps" : @"\u25cb Windowed Apps"),
+           @"action": @"stagemgr-mode-windowed" },
+        @{ @"kind": @"button",
+           @"title": mode == 2 ? @"\u25cf Stage Manager" : @"\u25cb Stage Manager",
+           @"action": @"stagemgr-mode-stage" },
+        @{ @"kind": @"button",
+           @"title": slideOver ? @"Slide Over: ON (tap to turn off)" : @"Slide Over: OFF (tap to turn on)",
+           @"action": @"stagemgr-slideover-toggle" },
+        @{ @"kind": @"button", @"title": @"Open Multitasking & Gestures in Settings (official page)",
+           @"action": @"stagemgr-official-page" },
+        @{ @"kind": @"info", @"title": @"Official Settings page",
+           @"subtitle": @"Opens prefs:root=com.apple.MultitaskingAndGesturesSettings, the stock page (bundle com.apple.MultitaskingAndGesturesSettings, registered in SettingsHost). Before opening, the stock mode keys (SBMedusaMultitaskingEnabled / SBChamoisWindowingEnabled) and the device-emulation bundle are written so the page's own gates see a multitasking-capable device; Disable restores originals and clears the bundle. If the page still does not render, the log line [STAGEMGR] official-page shows which write was refused." },
+        @{ @"kind": @"button", @"title": @"Disable / Restore originals", @"action": @"stagemgr-disable" },
         @{ @"kind": @"button",
            @"title": persistent ? @"Persistent: ON (no re-apply needed after respring)"
                                  : @"Persistent: OFF (tap for no-re-apply persistence)",
            @"action": @"stagemgr-persist-toggle" },
         @{ @"kind": @"info", @"title": @"Persistence",
-           @"subtitle": @"With Persistent ON, Enable also writes the stock persistent defaults bundle (device-emulation device class + medusa simulation) so SpringBoard recomputes Stage Manager/Split/Slide Over itself after a respring, with no re-apply and no WebClip autostart (a WebClip is only an icon+URL and runs nothing at startup). Window geometry/orientation are in-memory and are re-applied by Enable. Disable restores originals and clears the bundle, and works as recovery even after a respring." },
+           @"subtitle": @"With Persistent ON, Enable also writes the stock persistent defaults bundle (device-emulation device class + medusa simulation) so SpringBoard recomputes the mode itself after a respring, with no re-apply and no WebClip autostart (a WebClip is only an icon+URL and runs nothing at startup). Window geometry/orientation/controls are in-memory and are re-applied by selecting a mode. Disable restores originals and clears the bundle, and works as recovery even after a respring." },
     ];
 }
 
@@ -25490,8 +25505,50 @@ void cyanide_present_contact(UIViewController *host)
             [d setBool:on forKey:kSettingsStageManagerPersistent];
             printf("[STAGEMGR] persistent=%d\n", on);
             [self reloadSectionOrAll:SectionStageManager];
+        } else if ([row[@"action"] isEqualToString:@"stagemgr-slideover-toggle"]) {
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            [d setBool:![d boolForKey:@"StageManagerSlideOverOff"]
+                forKey:@"StageManagerSlideOverOff"];
+            printf("[STAGEMGR] slideOverOff=%d (applies on next mode select)\n",
+                   [d boolForKey:@"StageManagerSlideOverOff"]);
+            [self reloadSectionOrAll:SectionStageManager];
+        } else if ([row[@"action"] isEqualToString:@"stagemgr-official-page"]) {
+            // Stock keys the official page reads/writes, plus the
+            // emulation bundle its capability gate needs. Refusals
+            // are logged, never hidden.
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            NSInteger mode = [d integerForKey:@"StageManagerMode"];
+            struct { CFStringRef domain; CFStringRef key; int value; } writes[] = {
+                { CFSTR("com.apple.springboard"), CFSTR("SBMedusaMultitaskingEnabled"), mode != 0 },
+                { CFSTR("com.apple.springboard"), CFSTR("SBChamoisWindowingEnabled"), mode == 2 },
+                { CFSTR("com.apple.frontboardservices.device_emulation"), CFSTR("FBSEnableDeviceEmulation"), 1 },
+                { CFSTR("com.apple.frontboardservices.device_emulation"), CFSTR("FBSEmulatedDeviceClass"), 2 },
+                { CFSTR("com.apple.springboard"), CFSTR("SBMedusaDeviceSimulation"), 4 },
+            };
+            for (unsigned i = 0; i < sizeof(writes)/sizeof(writes[0]); i++) {
+                CFPreferencesSetAppValue(writes[i].key,
+                    (__bridge CFNumberRef)@(writes[i].value), writes[i].domain);
+                Boolean okSync = CFPreferencesAppSynchronize(writes[i].domain);
+                CFTypeRef rb = CFPreferencesCopyAppValue(writes[i].key, writes[i].domain);
+                printf("[STAGEMGR] official-page write %s=%d sync=%d readback=%s\n",
+                       [(__bridge NSString *)writes[i].key UTF8String],
+                       writes[i].value, okSync,
+                       rb ? [[(__bridge id)rb description] UTF8String] : "(none)");
+                if (rb) CFRelease(rb);
+            }
+            [self openSettingsPageWithURLString:@"prefs:root=com.apple.MultitaskingAndGesturesSettings"
+                                          label:@"Multitasking & Gestures"];
         } else if ([row[@"action"] hasPrefix:@"stagemgr-"]) {
             NSString *action = row[@"action"];
+            BOOL isMode = [action hasPrefix:@"stagemgr-mode-"];
+            if (isMode) {
+                NSInteger mode = [action isEqualToString:@"stagemgr-mode-full"] ? 0
+                    : [action isEqualToString:@"stagemgr-mode-stage"] ? 2 : 1;
+                [NSUserDefaults.standardUserDefaults setInteger:mode
+                                                         forKey:@"StageManagerMode"];
+                action = mode == 0 ? @"stagemgr-disable" : @"stagemgr-enable";
+                [self reloadSectionOrAll:SectionStageManager];
+            }
             if ([action isEqualToString:@"stagemgr-disable"])
                 [NSUserDefaults.standardUserDefaults
                     setBool:NO forKey:kSettingsStageManagerPersistent];
