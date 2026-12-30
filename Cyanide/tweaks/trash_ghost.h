@@ -21,9 +21,12 @@
 
 #import <stdbool.h>
 
-// Read-only probe inside a SpringBoard session: dlopen FileProvider,
-// list provider domains, and report whether the daemon-connection
-// repair entry points exist. Changes nothing.
+// Read-only scan inside a SpringBoard session: dlopen FileProvider,
+// list provider domains, check the daemon-connection repair entry
+// points on the shared instance (they are instance methods; checking
+// the class object always answers NO), and enumerate the provider
+// trash union vs the search trash union so search-only (Spotlight
+// index) ghost candidates are separated. Changes nothing.
 bool trash_ghost_probe_in_session(void);
 
 #endif /* trash_ghost_h */

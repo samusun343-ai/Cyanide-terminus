@@ -18728,8 +18728,8 @@ static const NSInteger kPasscodePreviewRow = 1;
 {
     return @[
         @{ @"kind": @"info", @"title": @"Trash ghost entries",
-           @"subtitle": @"Files Trash entries whose file no longer exists and only metadata remains: they show in Trash but can neither be deleted nor restored, and ghost folders may open iCloud Drive. Repair is staged and non-destructive: scan, verified backup, then the daemon's own reconciliation (FPCK) on chosen targets only. Empty-trash and all-clear resets are never used. First step is this read-only probe." },
-        @{ @"kind": @"button", @"title": @"Probe Trash Metadata (Read-Only)", @"action": @"trashghost-probe" },
+           @"subtitle": @"Files Trash entries whose file no longer exists and only metadata remains: they show in Trash but can neither be deleted nor restored, and ghost folders may open iCloud Drive. Repair is staged and non-destructive: scan, verified backup, then the daemon's own reconciliation (FPCK) on chosen targets only. Empty-trash and all-clear resets are never used. This scan is read-only and lists the trash entries with their provider domain." },
+        @{ @"kind": @"button", @"title": @"Scan Trash Entries (Read-Only)", @"action": @"trashghost-probe" },
     ];
 }
 
