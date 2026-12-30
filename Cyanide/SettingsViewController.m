@@ -18480,6 +18480,11 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"button", @"title": @"Open Developer Settings", @"action": @"settings-open-developer" },
         @{ @"kind": @"button", @"title": @"Open Screen Time Settings", @"action": @"settings-open-screentime" },
         @{ @"kind": @"button", @"title": @"Try Internal Settings Page", @"action": @"settings-open-internal" },
+        @{ @"kind": @"info", @"title": @"Screen Time functions",
+           @"subtitle": @"Real Screen Time settings live in the ScreenTimeAgent daemon, not in preferences. The probe checks whether SpringBoard may reach that daemon (read-only). The block buttons use SpringBoard's own test override: apps look blocked with the lockout UI, but real Screen Time state is unchanged and a respring clears it. Run tweaks first so the SpringBoard session exists." },
+        @{ @"kind": @"button", @"title": @"Probe Screen Time Agent Connection", @"action": @"screentime-probe" },
+        @{ @"kind": @"button", @"title": @"Block Test Apps (SB Override)", @"action": @"screentime-block" },
+        @{ @"kind": @"button", @"title": @"Unblock Test Apps", @"action": @"screentime-unblock" },
     ];
 }
 
@@ -24301,6 +24306,34 @@ void cyanide_present_contact(UIViewController *host)
             // is logged and shown, never silently substituted.
             [self openSettingsPageWithURLString:@"prefs:root=INTERNAL_SETTINGS&path=Prototyping"
                                           label:@"Internal Settings"];
+        } else if ([row[@"action"] hasPrefix:@"screentime-"]) {
+            NSString *action = row[@"action"];
+            printf("[SCREENTIME] %s requested from section button (rcReady=%d)\n",
+                   action.UTF8String, g_springboard_rc_ready);
+            if (!g_springboard_rc_ready) {
+                UIAlertController *ac = [UIAlertController
+                    alertControllerWithTitle:@"Screen Time"
+                                     message:@"No SpringBoard session yet. Run tweaks first, then try again. Nothing was changed."
+                              preferredStyle:UIAlertControllerStyleAlert];
+                [ac addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                        style:UIAlertActionStyleDefault
+                                                      handler:nil]];
+                [self presentViewController:ac animated:YES completion:nil];
+            } else {
+                dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                    @synchronized (settings_rc_lock()) {
+                        if (!g_springboard_rc_ready) return;
+                        bool ok = false;
+                        if ([action isEqualToString:@"screentime-probe"])
+                            ok = sb_screentime_probe_in_session();
+                        else
+                            ok = sb_screentime_block_test_apps_in_session(
+                                [action isEqualToString:@"screentime-block"]);
+                        printf("[SCREENTIME] %s result=%d\n",
+                               action.UTF8String, ok);
+                    }
+                });
+            }
         } else if ([row[@"action"] isEqualToString:@"sbinternal-show"] ||
                    [row[@"action"] isEqualToString:@"sbinternal-hide"]) {
             BOOL show = [row[@"action"] isEqualToString:@"sbinternal-show"];

@@ -731,3 +731,98 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
              "substitute overlay (%s).\n", source);
     return true;
 }
+
+// Screen Time probe + SB-internal block override. Facts from the
+// 24A446 binaries (sweep/audit-screentime-functions.md): settings
+// live in daemon-managed CoreData, not preferences; the synchronous
+// STManagementState API exists in ScreenTimeCore (not linked into
+// SpringBoard, so dlopen); SBScreenTimeTestRecipe's class method is
+// a SpringBoard DM-policy test override only.
+bool sb_screentime_probe_in_session(void)
+{
+    uint64_t path = r_alloc_str(
+        "/System/Library/PrivateFrameworks/ScreenTimeCore.framework/ScreenTimeCore");
+    uint64_t handle = path
+        ? r_dlsym_call(R_TIMEOUT, "dlopen", path, 2, 0, 0, 0, 0, 0, 0) : 0;
+    if (path) r_free(path);
+    printf("[SCREENTIME] diag: dlopen ScreenTimeCore handle=0x%llx\n",
+           (unsigned long long)handle);
+    uint64_t cls = r_class("STManagementState");
+    printf("[SCREENTIME] diag: STManagementState class=0x%llx\n",
+           (unsigned long long)cls);
+    if (!r_is_objc_ptr(cls)) {
+        log_user("[SCREENTIME] STManagementState missing; probe stopped.\n");
+        return false;
+    }
+    uint64_t state = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    state = r_is_objc_ptr(state) ? r_msg2_main(state, "init", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(state)) {
+        // Try a shared-instance style accessor before giving up.
+        const char *accessors[] = {"sharedInstance", "sharedState",
+                                   "defaultState", NULL};
+        for (int i = 0; accessors[i] && !r_is_objc_ptr(state); i++) {
+            if (r_responds(cls, accessors[i]))
+                state = r_msg2_main(cls, accessors[i], 0, 0, 0, 0);
+        }
+    }
+    printf("[SCREENTIME] diag: STManagementState instance=0x%llx\n",
+           (unsigned long long)state);
+    if (!r_is_objc_ptr(state) ||
+        !r_responds(state, "isScreenTimeEnabledForLocalUserWithError:")) {
+        log_user("[SCREENTIME] isScreenTimeEnabledForLocalUserWithError: "
+                 "unavailable; probe stopped.\n");
+        return false;
+    }
+    // NSError** out-param in remote memory so the verdict separates
+    // "disabled" from "XPC denied".
+    uint64_t errSlot = r_dlsym_call(R_TIMEOUT, "calloc", 1, 8, 0, 0, 0, 0, 0, 0);
+    uint64_t enabled = r_msg2_main(state,
+        "isScreenTimeEnabledForLocalUserWithError:", errSlot, 0, 0, 0);
+    uint64_t error = errSlot ? remote_read64(errSlot) : 0;
+    char errorText[256] = {0};
+    if (r_is_objc_ptr(error) && r_responds(error, "description")) {
+        uint64_t desc = r_msg2_main(error, "description", 0, 0, 0, 0);
+        if (r_is_objc_ptr(desc))
+            r_read_nsstring(desc, errorText, sizeof(errorText));
+    }
+    printf("[SCREENTIME] diag: isScreenTimeEnabled=%llu error=0x%llx %s\n",
+           (unsigned long long)enabled, (unsigned long long)error,
+           errorText);
+    if (errSlot) r_dlsym_call(R_TIMEOUT, "free", errSlot, 0, 0, 0, 0, 0, 0, 0);
+    log_user("[SCREENTIME] Probe done: enabled=%llu error=%s. "
+             "No settings were changed.\n",
+             (unsigned long long)enabled,
+             errorText[0] ? errorText : "(none)");
+    return true;
+}
+
+bool sb_screentime_block_test_apps_in_session(bool blocked)
+{
+    uint64_t cls = r_class("SBScreenTimeTestRecipe");
+    if (!r_is_objc_ptr(cls) ||
+        !r_responds(cls, "_setApplicationBundleIdentifiers:blockedForScreenTimeExpiration:")) {
+        log_user("[SCREENTIME] SBScreenTimeTestRecipe missing; nothing changed.\n");
+        return false;
+    }
+    // The recipe's default identifier set (Calendar/Safari/Calculator/
+    // Messages/Maps/FaceTime in 24A446), resolved in-process.
+    uint64_t recipe = r_msg2_main(cls, "alloc", 0, 0, 0, 0);
+    recipe = r_is_objc_ptr(recipe) ? r_msg2_main(recipe, "init", 0, 0, 0, 0) : 0;
+    uint64_t identifiers = r_is_objc_ptr(recipe) &&
+                           r_responds(recipe, "_defaultIdentifiers")
+        ? r_msg2_main(recipe, "_defaultIdentifiers", 0, 0, 0, 0) : 0;
+    printf("[SCREENTIME] diag: test recipe identifiers=0x%llx count=%llu\n",
+           (unsigned long long)identifiers,
+           (unsigned long long)sbis_count_of(identifiers, "count"));
+    if (!r_is_objc_ptr(identifiers)) {
+        log_user("[SCREENTIME] Default identifiers unavailable; nothing changed.\n");
+        return false;
+    }
+    r_msg2_main(cls,
+        "_setApplicationBundleIdentifiers:blockedForScreenTimeExpiration:",
+        identifiers, blocked ? 1 : 0, 0, 0);
+    log_user("[SCREENTIME] SpringBoard test override %s for the default "
+             "app set. This is not real Screen Time state; a respring "
+             "clears it.\n", blocked ? "BLOCKED" : "unblocked");
+    return true;
+}
