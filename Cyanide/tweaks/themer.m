@@ -1076,6 +1076,25 @@ static bool themer_clear_visible_override(uint64_t iconView)
     return themer_clear_visible_override_ex(iconView, false);
 }
 
+// Stock icon corner radius from the icon image view itself
+// (SBIconImageView.continuousCornerRadius, 24A446 header+IMP).
+// The old fixed 22.5%-of-width ratio predates iOS 27, whose
+// +[SBIconView defaultIconImageCornerRadius] is 20.0 against a
+// 50.0 default size, so the ratio is only a fallback now.
+static double themer_icon_corner_radius(uint64_t iiv, double width)
+{
+    double radius = 0;
+    if (r_is_objc_ptr(iiv) &&
+        r_responds_main(iiv, "continuousCornerRadius") &&
+        r_msg2_main_struct_ret(iiv, "continuousCornerRadius",
+            &radius, sizeof(radius),
+            NULL, 0, NULL, 0, NULL, 0, NULL, 0) &&
+        radius > 0.0 && radius < 100.0) {
+        return radius;
+    }
+    return width > 1.0 ? width * 0.225 : 15.0;
+}
+
 static bool themer_pin_dynamic_overlay(uint64_t iconView, uint64_t image,
                                        const char *bundle)
 {
@@ -1182,7 +1201,7 @@ static bool themer_pin_dynamic_overlay(uint64_t iconView, uint64_t image,
     uint64_t layer = r_responds_main(overlay, "layer")
         ? r_msg2_main(overlay, "layer", 0, 0, 0, 0) : 0;
     if (r_is_objc_ptr(layer)) {
-        double radius = bounds.w > 1.0 ? bounds.w * 0.225 : 15.0;
+        double radius = themer_icon_corner_radius(iiv, bounds.w);
         if (r_responds_main(layer, "setCornerRadius:")) {
             r_msg2_main_raw(layer, "setCornerRadius:",
                 &radius, sizeof(radius),
@@ -1664,19 +1683,17 @@ static int themer_push_image(uint64_t iconView, uint64_t image)
             }
 
             // showsSquareCorners=YES exposed the full iconImageView bounds.
-            // Reapply rounded mask on iiv.layer (~22.5% of width).
+            // Reapply the stock rounded mask on iiv.layer.
             uint64_t iivLayer = r_responds_main(iiv, "layer")
                 ? r_msg2_main(iiv, "layer", 0, 0, 0, 0) : 0;
             if (r_is_objc_ptr(iivLayer)) {
                 struct { double x, y, w, h; } b = {0};
-                double radius = 15.0;
-                if (r_responds_main(iivLayer, "bounds") &&
-                    r_msg2_main_struct_ret(iivLayer, "bounds",
+                if (r_responds_main(iivLayer, "bounds")) {
+                    (void)r_msg2_main_struct_ret(iivLayer, "bounds",
                         &b, sizeof(b),
-                        NULL, 0, NULL, 0, NULL, 0, NULL, 0) &&
-                    b.w > 0.0) {
-                    radius = b.w * 0.225;
+                        NULL, 0, NULL, 0, NULL, 0, NULL, 0);
                 }
+                double radius = themer_icon_corner_radius(iiv, b.w);
                 r_msg2_main_raw(iivLayer, "setCornerRadius:",
                     &radius, sizeof(radius),
                     NULL, 0, NULL, 0, NULL, 0);

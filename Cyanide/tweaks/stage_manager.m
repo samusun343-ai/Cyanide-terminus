@@ -7,8 +7,12 @@
 //      1=pinned, 2=floating. isMedusaCapable == caps != 0;
 //      SBWindowScene.supportsMultitasking derives from it.
 //   2. ___FlexibleWindowingUIStorage / ___ChamoisWindowingUIStorage
-//      bytes: 0=uninitialized, 2=false, otherwise true. Defaults are
-//      os_feature_enabled(...) && EffectiveDeviceClass==2.
+//      bytes: 0=uninitialized, 2=false, 3=true (the only values
+//      __SBFFeatureAvailabilityComputeBool and the SBFTestWith*
+//      helpers ever write; SBFIs*Available reads 0=recompute,
+//      2=false, anything else true, so 1 would work but is not a
+//      stock state). Flexible default is os_feature_enabled(...)
+//      && EffectiveDeviceClass==2; Chamois has no device check.
 //   3. SBAppSwitcherDefaults medusaMultitaskingEnabled /
 //      chamoisWindowingEnabled.
 //   4. SBSwitcherController._generateWindowManagementContext picks
@@ -23,7 +27,7 @@
 //  os_feature_enabled(ChamoisWindowingUI/LivingOn/...) with no
 //  device-class check, while _FlexibleWindowingUIDefaultValue-
 //  Function additionally requires EffectiveDeviceClass==2. So the
-//  only non-stock writes are caps=2, Flexible storage=1 and
+//  only non-stock writes are caps=2, Flexible storage=3 and
 //  medusaMultitaskingEnabled=YES; chamoisWindowingEnabled=NO is
 //  the stock preference and the Chamois storage byte is left
 //  untouched. (4a22f6d forced that byte to 2=false, which is not
@@ -482,7 +486,9 @@ bool stage_manager_enable_in_session(void)
     // is deliberately not written.
     printf("[STAGEMGR] stage: chamoisStorage=%u left untouched (stock)\n",
            sm_byte("___ChamoisWindowingUIStorage"));
-    bool ok = sm_write_byte("___FlexibleWindowingUIStorage", 1, NULL);
+    // 3 is the canonical true __SBFFeatureAvailabilityComputeBool
+    // writes on a stock iPad (2=false, 0=uninitialized).
+    bool ok = sm_write_byte("___FlexibleWindowingUIStorage", 3, NULL);
     // Stage 3: caps last.
     if (ok) ok = sm_write_caps(pc, 2);
     // Stage 4: at most one regeneration.
