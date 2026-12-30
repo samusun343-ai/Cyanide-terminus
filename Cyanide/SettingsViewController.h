@@ -58,6 +58,8 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     SectionHiddenApps,
     SectionTestRecipes,
     SectionTrashGhost,
+    SectionCameraHidden,
+    SectionHiddenProbe,
     SectionCount,
 };
 

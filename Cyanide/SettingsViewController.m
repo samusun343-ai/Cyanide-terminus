@@ -64,6 +64,8 @@
 #import "tweaks/stage_manager.h"
 #import "tweaks/test_recipes.h"
 #import "tweaks/trash_ghost.h"
+#import "tweaks/camera_hidden.h"
+#import "tweaks/hidden_probe.h"
 #import "tweaks/mascot.h"
 #import "tweak_webapp.h"
 #import "tweaks/appswitchergrid.h"
@@ -715,6 +717,7 @@ static bool settings_screentime_run_pending(void)
 static NSString * const kSettingsSBInternalHideAction = @"SBInternalHideAction";
 static NSString * const kSettingsTestRecipeAction = @"TestRecipeAction";
 static NSString * const kSettingsTrashGhostProbeAction = @"TrashGhostProbeAction";
+static NSString * const kSettingsHiddenProbeAction = @"HiddenProbeAction";
 static NSString * const kSettingsTestRecipePendingClass = @"TestRecipePendingClass";
 static NSString * const kSettingsTestRecipePendingIncrease = @"TestRecipePendingIncrease";
 NSString * const kSettingsMascotEnabled = @"MascotEnabled";
@@ -11427,6 +11430,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runSBInternalHide = [scopedActionKeys containsObject:kSettingsSBInternalHideAction];
             BOOL runTestRecipe = [scopedActionKeys containsObject:kSettingsTestRecipeAction];
             BOOL runTrashGhostProbe = [scopedActionKeys containsObject:kSettingsTrashGhostProbeAction];
+            BOOL runHiddenProbe = [scopedActionKeys containsObject:kSettingsHiddenProbeAction];
             BOOL runMascot = settings_enabled_tweak_should_run(d, kSettingsMascotEnabled, springBoardPendingOnly);
             BOOL runShyLabels = settings_enabled_tweak_should_run(d, kSettingsShyLabelsEnabled, springBoardPendingOnly);
             BOOL runCozyBadges = settings_enabled_tweak_should_run(d, kSettingsCozyBadgesEnabled, springBoardPendingOnly);
@@ -11460,7 +11464,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL cleanupDisabledSpringBoardTweaks = settings_disabled_applied_springboard_cleanup_needed(d);
             NSSet<NSString *> *scopedKeys = pendingOnly ? settings_run_only_keys() : nil;
             BOOL undoDarkTweaks = settings_dark_tweaks_undo_needed(d, scopedKeys);
-            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings || runSBInternalHide || runTestRecipe || runTrashGhostProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
+            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings || runSBInternalHide || runTestRecipe || runTrashGhostProbe || runHiddenProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
             BOOL needsSpringBoard = needsSpringBoardWork || forceSpringBoardRefresh;
 
             BOOL hasRunWork = patchSandboxExt || runPowercuff || resetPowercuff || runCarPlaySiri || needsSpringBoard || terminusSelfTest;
@@ -11503,6 +11507,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runSBInternalHide) total++;
             if (runTestRecipe) total++;
             if (runTrashGhostProbe) total++;
+            if (runHiddenProbe) total++;
             if (runMascot) total++;
             if (runShyLabels) total++;
             if (runCozyBadges) total++;
@@ -11547,6 +11552,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runSBInternalHide) [enabledTweaks addObject:@"sb-internal-hide"];
             if (runTestRecipe) [enabledTweaks addObject:@"test-recipe"];
             if (runTrashGhostProbe) [enabledTweaks addObject:@"trash-ghost-probe"];
+            if (runHiddenProbe) [enabledTweaks addObject:@"hidden-probe"];
             if (runMascot) [enabledTweaks addObject:@"mascot"];
             if (runShyLabels) [enabledTweaks addObject:@"shylabels"];
             if (runCozyBadges) [enabledTweaks addObject:@"cozybadges"];
@@ -12519,6 +12525,13 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                         bool ok = trash_ghost_probe_in_session();
                         printf("[TRASHGHOST] scoped probe result=%d\n", ok);
                         if (!ok) [runWarnings addObject:@"Trash Ghost Probe"];
+                    }
+
+                    if (runHiddenProbe) {
+                        settings_progress(&step, total, "Probing hidden-mode gates");
+                        bool ok = hidden_probe_in_session();
+                        printf("[HIDDENPROBE] scoped probe result=%d\n", ok);
+                        if (!ok) [runWarnings addObject:@"Hidden Modes Probe"];
                     }
 
                     if (runMascot) {
@@ -18988,6 +19001,31 @@ static const NSInteger kPasscodePreviewRow = 1;
     ];
 }
 
+- (NSArray<NSDictionary *> *)cameraHiddenRows
+{
+    NSMutableArray *rows = [NSMutableArray array];
+    [rows addObject:@{ @"kind": @"info", @"title": @"Camera hidden settings",
+        @"subtitle": @"The Camera app has a real internal settings menu (swipe gesture in CameraUI), but it is gated by internal install and the Camera process cannot be reached on iOS 27, so the menu itself cannot be opened here. These buttons write the backing keys that menu edits (CAMUserPreference / CAMFeatureDevelopment in com.apple.camera). Original values are saved and Restore puts them back. A key whose capability is off on this device (ProRes, 24MP, dual video, Intelligence mode, ...) will not surface in Camera even when written; the log readback proves the file write, not that Camera honoured it. Force-quit and reopen Camera after changing a key." }];
+    for (const CAMHiddenKey *k = cam_hidden_keys(); k->title; k++) {
+        [rows addObject:@{ @"kind": @"button",
+            @"title": [NSString stringWithFormat:@"Toggle %s", k->title],
+            @"subtitle": [NSString stringWithFormat:@"%s \u2014 %s", k->key, k->note],
+            @"action": [NSString stringWithFormat:@"camhidden-%s", k->key] }];
+    }
+    [rows addObject:@{ @"kind": @"button", @"title": @"Restore Camera Hidden Settings",
+        @"action": @"camhidden-restore" }];
+    return rows;
+}
+
+- (NSArray<NSDictionary *> *)hiddenProbeRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Hidden modes gate probe",
+           @"subtitle": @"Feature flags do not hold anything back here: all 4,550 flags in the 24A446 FeatureFlags plists (619 domains, including CameraCapture Video4K120/SmartCrop and IntelligenceFlow/Campo) are default-on. Hidden features are gated by capability, eligibility, internal install and entitlement instead. This read-only probe reads the SpringBoard-side gate values (internal install, Camera Control hardware/feature, always-on support) in one run so one test shows which gate is closed. It changes nothing and never uses the iPad device-class route that breaks the phone ratio." },
+        @{ @"kind": @"button", @"title": @"Probe Hidden-Mode Gates (Read-Only)", @"action": @"hidden-probe" },
+    ];
+}
+
 - (void)openSettingsPageWithURLString:(NSString *)urlString label:(NSString *)label
 {
     NSURL *url = [NSURL URLWithString:urlString];
@@ -19434,6 +19472,8 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionHiddenApps: return self.hiddenAppsRows;
         case SectionTestRecipes: return self.testRecipeRows;
         case SectionTrashGhost: return self.trashGhostRows;
+        case SectionCameraHidden: return self.cameraHiddenRows;
+        case SectionHiddenProbe: return self.hiddenProbeRows;
         case SectionQuickLoader: return self.quickLoaderRows;
         case SectionRepoTweaks: return self.repoTweaksRows;
         default: return @[];
@@ -19473,6 +19513,8 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"Hidden Apps",        @"icon": @"eye.slash.fill",                      @"color": [UIColor systemTealColor],   @"section": @(SectionHiddenApps) },
         @{ @"title": @"Test Recipes",       @"icon": @"flask.fill",                          @"color": [UIColor systemOrangeColor], @"section": @(SectionTestRecipes) },
         @{ @"title": @"Trash Ghost Repair", @"icon": @"trash.slash.fill",                    @"color": [UIColor systemBrownColor],  @"section": @(SectionTrashGhost) },
+        @{ @"title": @"Camera Hidden Settings", @"icon": @"camera.fill",                    @"color": [UIColor systemOrangeColor], @"section": @(SectionCameraHidden) },
+        @{ @"title": @"Hidden Modes Probe", @"icon": @"eye.slash.fill",                      @"color": [UIColor systemPurpleColor], @"section": @(SectionHiddenProbe) },
         @{ @"title": @"ShyLabels",            @"icon": @"eye.slash.fill",                      @"color": [UIColor systemIndigoColor], @"section": @(SectionShyLabels) },
         @{ @"title": @"CozyBadges",           @"icon": @"app.badge.fill",                      @"color": [UIColor systemPinkColor],   @"section": @(SectionCozyBadges) },
         @{ @"title": @"Mascot",             @"icon": @"pawprint.fill",                       @"color": [UIColor systemTealColor],   @"section": @(SectionMascot) },
@@ -24933,10 +24975,32 @@ void cyanide_present_contact(UIViewController *host)
         indexPath.section == SectionSettingsPages ||
         indexPath.section == SectionHiddenApps ||
         indexPath.section == SectionTestRecipes ||
-        indexPath.section == SectionTrashGhost) {
+        indexPath.section == SectionTrashGhost ||
+        indexPath.section == SectionCameraHidden ||
+        indexPath.section == SectionHiddenProbe) {
         NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
         if (![row[@"kind"] isEqualToString:@"button"]) return;
-        if ([row[@"action"] isEqualToString:@"trashghost-probe"]) {
+        if ([row[@"action"] isEqualToString:@"hidden-probe"]) {
+            printf("[HIDDENPROBE] probe requested (rcReady=%d)\n",
+                   g_springboard_rc_ready);
+            settings_run_pending_actions_for_keys(
+                [NSSet setWithObject:kSettingsHiddenProbeAction]);
+        } else if ([row[@"action"] hasPrefix:@"camhidden-"]) {
+            NSString *action = row[@"action"];
+            __weak typeof(self) weakSelf = self;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                if ([action isEqualToString:@"camhidden-restore"]) {
+                    (void)cam_hidden_restore_all();
+                } else {
+                    NSString *key = [action substringFromIndex:@"camhidden-".length];
+                    NSDictionary *now = cam_hidden_read();
+                    if (now) (void)cam_hidden_set(key, ![now[key] boolValue]);
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [weakSelf reloadSectionOrAll:SectionCameraHidden];
+                });
+            });
+        } else if ([row[@"action"] isEqualToString:@"trashghost-probe"]) {
             printf("[TRASHGHOST] probe requested (rcReady=%d)\n",
                    g_springboard_rc_ready);
             settings_run_pending_actions_for_keys(
