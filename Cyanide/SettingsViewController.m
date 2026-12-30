@@ -12735,6 +12735,13 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                         if (!ok) [runWarnings addObject:@"Control Center"];
                     }
 
+                    if (runXPCProbe) {
+                        settings_progress(&step, total, "Probing daemon XPC services");
+                        bool ok = xpc_probe_in_session();
+                        printf("[XPCPROBE] scoped probe result=%d\n", ok);
+                        if (!ok) [runWarnings addObject:@"Daemon XPC Probe"];
+                    }
+
                     if (runDevModeProbe) {
                         settings_progress(&step, total, "Probing Developer Mode daemons");
                         bool ok = xpc_probe_developer_mode_in_session();
@@ -19342,7 +19349,7 @@ static const NSInteger kPasscodePreviewRow = 1;
 {
     return @[
         @{ @"kind": @"info", @"title": @"Daemon XPC reachability",
-           @"subtitle": @"Other processes cannot be given a session on iOS 27, but SpringBoard itself can connect to daemon XPC services, and whether each daemon accepts SpringBoard's audit token decides a whole class of tweaks (widgets/Control Center data, notification settings, runningboard assertions, backboardd, location simulation, sysdiagnose, power metrics). This probe connects to 33 real 24A446 mach services from inside SpringBoard, sends no message, and judges each by the daemon process appearing. A connection is transport only: services that check entitlement on the first message stay undecided. Two controls bracket the table (prototyped must stay absent, ScreenTimeAgent must connect)." },
+           @"subtitle": @"Other processes cannot be given a session on iOS 27, but SpringBoard itself can connect to daemon XPC services, and whether each daemon accepts SpringBoard's audit token decides a whole class of tweaks (widgets/Control Center data, notification settings, runningboard assertions, backboardd, location simulation, sysdiagnose, power metrics). This probe connects to 33 real 24A446 mach services (plain and privileged 0x1000 options) plus all 77 mach-lookup exceptions in SpringBoard entitlements (the entitlement broker route to other processes), sends no message, and judges each by the daemon process appearing. A connection is transport only: services that check entitlement on the first message stay undecided. Two controls bracket the table (prototyped must stay absent, ScreenTimeAgent must connect)." },
         @{ @"kind": @"button", @"title": @"Probe Daemon XPC Services (Read-Only)", @"action": @"xpc-probe" },
     ];
 }

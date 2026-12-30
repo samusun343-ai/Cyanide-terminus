@@ -114,14 +114,100 @@ static const xp_target kDeveloperModeTargets[] = {
       "SwiftUI tracing daemon" },
 };
 
-static int xp_probe_service(uint64_t connCls, const xp_target *target)
+
+// Entitlement broker table: every mach-lookup global-name exception
+// in SpringBoard's 24A446 entitlements (77). These are services
+// SpringBoard is explicitly allowed to look up; connecting from
+// inside SpringBoard is the broker route to other processes.
+static const xp_target kBrokerTargets[] = {
+    { "broker", "com.apple.mobileasset.autoasset", "SB mach-lookup exception" },
+    { "broker", "com.apple.usernotifications.subscriber-service.launching", "SB mach-lookup exception" },
+    { "broker", "com.apple.usernotifications.subscriber-service.non-launching", "SB mach-lookup exception" },
+    { "broker", "com.apple.usernotifications.event-service.launching", "SB mach-lookup exception" },
+    { "broker", "com.apple.siri.orchestration.capabilities", "SB mach-lookup exception" },
+    { "broker", "com.apple.siri.deviceselection", "SB mach-lookup exception" },
+    { "broker", "com.apple.generativeexperiences.availabilityService", "SB mach-lookup exception" },
+    { "broker", "com.apple.searchd", "SB mach-lookup exception" },
+    { "broker", "com.apple.gamepolicyd.tool.privileged", "SB mach-lookup exception" },
+    { "broker", "com.apple.systemstatus", "SB mach-lookup exception" },
+    { "broker", "com.apple.systemstatus.publisher", "SB mach-lookup exception" },
+    { "broker", "com.apple.systemstatus.activityattribution", "SB mach-lookup exception" },
+    { "broker", "com.apple.mobile.usermanagerd.xpc", "SB mach-lookup exception" },
+    { "broker", "com.apple.internal.PerfPowerHUD.service", "SB mach-lookup exception" },
+    { "broker", "com.apple.sirittsd", "SB mach-lookup exception" },
+    { "broker", "com.apple.proactive.UserEducationSuggestion.server-listener.xpc", "SB mach-lookup exception" },
+    { "broker", "com.apple.Photos.MultiLibrary", "SB mach-lookup exception" },
+    { "broker", "com.apple.corerecents.recentsd", "SB mach-lookup exception" },
+    { "broker", "com.apple.abm.helper.mobile", "SB mach-lookup exception" },
+    { "broker", "com.apple.bulletinboard.settingspersistenceconnection", "SB mach-lookup exception" },
+    { "broker", "com.apple.usernotifications.coreservice", "SB mach-lookup exception" },
+    { "broker", "com.apple.siri.activation.service", "SB mach-lookup exception" },
+    { "broker", "com.apple.assistant.domain.system.service", "SB mach-lookup exception" },
+    { "broker", "com.apple.springboard.SBRendererService", "SB mach-lookup exception" },
+    { "broker", "com.apple.appstored.xpc", "SB mach-lookup exception" },
+    { "broker", "com.apple.appstored.xpc.request", "SB mach-lookup exception" },
+    { "broker", "com.apple.appprotectiond.read", "SB mach-lookup exception" },
+    { "broker", "com.apple.appprotectiond.write", "SB mach-lookup exception" },
+    { "broker", "com.apple.appprotectiond.guard", "SB mach-lookup exception" },
+    { "broker", "com.apple.appprotection.systemappevents", "SB mach-lookup exception" },
+    { "broker", "com.apple.PointerUI.pointeruid.service-launching", "SB mach-lookup exception" },
+    { "broker", "com.apple.proactive.appDirectory", "SB mach-lookup exception" },
+    { "broker", "com.apple.CarPlayApp.service", "SB mach-lookup exception" },
+    { "broker", "com.apple.sleepd.sleepserver", "SB mach-lookup exception" },
+    { "broker", "com.apple.donotdisturb.service", "SB mach-lookup exception" },
+    { "broker", "com.apple.DistributedTimers", "SB mach-lookup exception" },
+    { "broker", "com.apple.tipsd", "SB mach-lookup exception" },
+    { "broker", "com.apple.ModeEntityScorer", "SB mach-lookup exception" },
+    { "broker", "com.apple.proactive.NotificationDigest.xpc", "SB mach-lookup exception" },
+    { "broker", "com.apple.assistant.announcement_state.service", "SB mach-lookup exception" },
+    { "broker", "com.apple.icloud.searchpartyd.beaconmanager", "SB mach-lookup exception" },
+    { "broker", "com.apple.server.bluetooth.general.xpc", "SB mach-lookup exception" },
+    { "broker", "com.apple.powerd.smartpowernap", "SB mach-lookup exception" },
+    { "broker", "com.apple.powerd.coresmartpowernap", "SB mach-lookup exception" },
+    { "broker", "com.apple.biomesyncd.realTimeSession", "SB mach-lookup exception" },
+    { "broker", "com.apple.sessionservices", "SB mach-lookup exception" },
+    { "broker", "aps-connection-initiate", "SB mach-lookup exception" },
+    { "broker", "com.apple.mobileassetd.v2", "SB mach-lookup exception" },
+    { "broker", "com.apple.HearingApp", "SB mach-lookup exception" },
+    { "broker", "com.apple.findmylocaldevice", "SB mach-lookup exception" },
+    { "broker", "com.apple.intelligentroutingd.xpc.media", "SB mach-lookup exception" },
+    { "broker", "com.apple.itunescloud.contenttaste", "SB mach-lookup exception" },
+    { "broker", "com.apple.itunescloudd.xpc", "SB mach-lookup exception" },
+    { "broker", "com.apple.itunescloud.music-subscription-status-service", "SB mach-lookup exception" },
+    { "broker", "com.apple.usernotificationsvendor.listener", "SB mach-lookup exception" },
+    { "broker", "com.apple.powerlog.plxpclogger.xpc", "SB mach-lookup exception" },
+    { "broker", "com.apple.PerfPowerTelemetryClientRegistrationService", "SB mach-lookup exception" },
+    { "broker", "com.apple.matter.native.xpc", "SB mach-lookup exception" },
+    { "broker", "com.apple.mediacontrol.xpc", "SB mach-lookup exception" },
+    { "broker", "com.apple.assistant.domain.status.service", "SB mach-lookup exception" },
+    { "broker", "com.apple.backupd", "SB mach-lookup exception" },
+    { "broker", "com.apple.lightsourcesupport.lightstate", "SB mach-lookup exception" },
+    { "broker", "com.apple.audio.adam.xpc", "SB mach-lookup exception" },
+    { "broker", "com.apple.AudioAccessoryServices", "SB mach-lookup exception" },
+    { "broker", "com.apple.audioanalyticsd", "SB mach-lookup exception" },
+    { "broker", "com.apple.batteryintelligenced.batteryanalysis", "SB mach-lookup exception" },
+    { "broker", "com.apple.PerformanceTrace.ptpassivecollectiond.collectionconfig", "SB mach-lookup exception" },
+    { "broker", "com.apple.biome.access.user", "SB mach-lookup exception" },
+    { "broker", "com.apple.familycircle.agent", "SB mach-lookup exception" },
+    { "broker", "com.apple.CarPlayApp.user-alerts-service", "SB mach-lookup exception" },
+    { "broker", "com.apple.campo", "SB mach-lookup exception" },
+    { "broker", "com.apple.private.rtcreportingd", "SB mach-lookup exception" },
+    { "broker", "com.apple.ScreenTimeSettingsAgent.private", "SB mach-lookup exception" },
+    { "broker", "com.apple.frontboard.systemappservices", "SB mach-lookup exception" },
+    { "broker", "com.apple.accessibility.MagnifierAngel.mach", "SB mach-lookup exception" },
+    { "broker", "com.apple.accessibility.MagnifierAngel", "SB mach-lookup exception" },
+    { "broker", "com.apple.aa.identity.xpc", "SB mach-lookup exception" },
+};
+
+static int xp_probe_service(uint64_t connCls, const xp_target *target,
+                            uint64_t options)
 {
     uint64_t name = r_nsstr_retained(target->service);
     if (!r_is_objc_ptr(name)) return -1;
     uint64_t alloc = r_msg2_main(connCls, "alloc", 0, 0, 0, 0);
     uint64_t connection = r_is_objc_ptr(alloc)
         ? r_msg2_main(alloc, "initWithMachServiceName:options:",
-                      name, 0, 0, 0)
+                      name, options, 0, 0)
         : 0;
     r_release(name);
     if (!r_is_objc_ptr(connection)) return -1;
@@ -146,7 +232,7 @@ static int xp_probe_service(uint64_t connCls, const xp_target *target)
 }
 
 static bool xp_run_table(const xp_target *table, unsigned count,
-                         bool withControls)
+                         bool withControls, bool privilegedToo)
 {
     uint64_t connCls = r_class("NSXPCConnection");
     printf("[XPCPROBE] diag: NSXPCConnection=0x%llx targets=%u\n",
@@ -161,9 +247,14 @@ static bool xp_run_table(const xp_target *table, unsigned count,
     int controlAbsentPid = -1, controlPresentPid = -1;
     for (unsigned i = 0; i < count; i++) {
         const xp_target *target = &table[i];
-        int pid = xp_probe_service(connCls, target);
-        printf("[XPCPROBE] %s %s pid=%d (%s)\n",
-               target->group, target->service, pid, target->note);
+        int pid = xp_probe_service(connCls, target, 0);
+        int pidPriv = -2;
+        if (privilegedToo)
+            pidPriv = xp_probe_service(connCls, target, 0x1000);
+        printf("[XPCPROBE] %s %s pid=%d pidPrivileged=%d (%s)\n",
+               target->group, target->service, pid, pidPriv,
+               target->note);
+        if (pid <= 0 && pidPriv > 0) pid = pidPriv;
         if (strcmp(target->group, "control-absent") == 0)
             controlAbsentPid = pid;
         else if (strcmp(target->group, "control-present") == 0)
@@ -200,8 +291,16 @@ static bool xp_run_table(const xp_target *table, unsigned count,
 
 bool xpc_probe_in_session(void)
 {
-    return xp_run_table(kTargets,
-                        sizeof(kTargets) / sizeof(kTargets[0]), true);
+    bool mainOk = xp_run_table(kTargets,
+                        sizeof(kTargets) / sizeof(kTargets[0]),
+                        true, true);
+    printf("[XPCPROBE] diag: entitlement broker table "
+           "(77 SB mach-lookup exceptions, 24A446 entitlements)\n");
+    bool brokerOk = xp_run_table(kBrokerTargets,
+                        sizeof(kBrokerTargets) /
+                            sizeof(kBrokerTargets[0]),
+                        false, false);
+    return mainOk && brokerOk;
 }
 
 bool xpc_probe_developer_mode_in_session(void)
@@ -211,5 +310,5 @@ bool xpc_probe_developer_mode_in_session(void)
     return xp_run_table(kDeveloperModeTargets,
                         sizeof(kDeveloperModeTargets) /
                             sizeof(kDeveloperModeTargets[0]),
-                        false);
+                        false, false);
 }
