@@ -363,6 +363,27 @@ static void sm_set_float(uint64_t obj, const char *name, float v)
 // has only SingleApp/Flexible; SBSplitResize/SBStashSlideOver
 // modifiers exist), so strip+dock stay visible as their entry.
 // Originals are saved once and restored on disable.
+
+// Configuration cache invalidation (full-IPSW audit 2026-12-30):
+// SBSwitcherWindowingSettings caches the built configuration in
+// _cachedWindowingConfiguration (+0x30, 24A446 class-dump), keyed by
+// bounds/orientation/dock/status/prototyping/strip-dock/context.
+// Settings writes alone therefore never rebuilt size/grid/corner
+// values. Clear the cache (releasing the old object) so the next
+// windowingConfiguration call rebuilds from current settings.
+static void sm_invalidate_config_cache(uint64_t ws)
+{
+    if (!r_is_objc_ptr(ws)) return;
+    uint64_t cached = 0;
+    remote_read(ws + 0x30, &cached, sizeof(cached));
+    if (!r_is_objc_ptr(cached)) return;
+    uint64_t zero = 0;
+    remote_write(ws + 0x30, &zero, sizeof(zero));
+    r_msg2(cached, "release", 0, 0, 0, 0);
+    printf("[STAGEMGR] geometry: cached windowingConfiguration "
+           "invalidated (was 0x%llx)\n", (unsigned long long)cached);
+}
+
 static void sm_apply_phone_geometry(uint64_t state, bool saveOriginals)
 {
     uint64_t ws = sm_windowing_settings();
@@ -475,6 +496,7 @@ static void sm_apply_phone_geometry(uint64_t state, bool saveOriginals)
     // Frozen/black app on close+reopen (2026-12-30 17:07 JST):
     // discriminate scene flattening / resign-active settings in
     // the same log before changing their values.
+    sm_invalidate_config_cache(ws);
     printf("[STAGEMGR] scene verdict: preventFlattening=%llu "
            "resignActivePartiallyOccluded=%llu rasterizeScaled=%llu\n",
            (unsigned long long)sm_call(ws,
@@ -537,6 +559,7 @@ static void sm_restore_phone_geometry(uint64_t state)
             r_responds(switcherSettings, setter))
             r_msg2_main(switcherSettings, setter, v, 0, 0, 0);
     }
+    sm_invalidate_config_cache(ws);
     printf("[STAGEMGR] geometry: originals restored\n");
 }
 
@@ -662,16 +685,19 @@ static void sm_unswap_imp(uint64_t state, const char *saveKey,
 }
 static void sm_apply_controls(uint64_t state)
 {
+    // Full-IPSW audit 2026-12-30: placement 2 maps to layout
+    // style 3 (windowControlsLayoutForApplicationFrame:...), not
+    // style 2; the floor mask IMP reads its own _activeAppLayout
+    // ivar and must not be swapped onto the default modifier; and
+    // blocking setHidden:/setAutoHides: made re-apply a no-op.
+    // Stock form: placement getter -> 2, per-overlay layout from
+    // the fluid switcher, applied via updateWindowControlsLayout:,
+    // mask filled only when stock left it 0, auto-hide off, stock
+    // setHidden:NO.
     bool placement = sm_swap_imp(state, "controlsPlacementImp",
         sm_method("SBDeviceApplicationSceneHandle",
                   "preferredWindowControlsPlacement"),
         sm_imp(sm_method("SBDeckSwitcherModifier", "dockUpdateMode")));
-    bool mask = sm_swap_imp(state, "controlsMaskImp",
-        sm_method("SBDefaultImplementationsSwitcherModifier",
-                  "topAffordanceOptionsMaskForLeafAppLayout:"),
-        sm_imp(sm_method("_SBFullScreenAppFloorSwitcherModifier",
-                         "topAffordanceOptionsMaskForLeafAppLayout:")));
-    // Refresh existing windows: nub visible again.
     uint64_t fluid = sm_call(sm_switcher(), "switcherViewController");
     uint64_t overlays = sm_call(fluid, "liveContentOverlays");
     uint64_t values = r_is_objc_ptr(overlays) &&
@@ -680,6 +706,7 @@ static void sm_apply_controls(uint64_t state)
     uint64_t n = r_is_objc_ptr(values) ? sm_call(values, "count") : 0;
     if (n > 6) n = 6;
     int nubCleared = 0, topPresent = 0, maskNonzero = 0, frameOk = 0;
+    int styleInline = 0, shown = 0;
     for (uint64_t i = 0; i < n; i++) {
         uint64_t overlay = r_msg2_main(values, "objectAtIndex:", i, 0, 0, 0);
         uint64_t decorated = sm_call(overlay,
@@ -692,32 +719,42 @@ static void sm_apply_controls(uint64_t state)
         uint64_t topVC = sm_ivar_ptr(decorated, 0x430);
         if (r_is_objc_ptr(topVC)) {
             topPresent++;
-            // Existing windows were created under Hidden placement:
-            // force the stock inline form on the live affordance
-            // (ivars 24A446: _optionsMask +0x3f8, _hidden +0x440,
-            // _windowControlsLayout +0x448 {style,underlaps,margin}).
             uint64_t m = 0;
             remote_read(topVC + 0x3f8, &m, sizeof(m));
             if (!m) { m = 0x63ff0; remote_write(topVC + 0x3f8, &m, sizeof(m)); }
             if (m) maskNonzero++;
-            unsigned char hid = 0;
-            remote_write(topVC + 0x440, &hid, 1);
-            uint64_t style = 2;
-            remote_write(topVC + 0x448, &style, sizeof(style));
-            double margin[2] = {14, 10};
-            remote_write(topVC + 0x458, margin, sizeof(margin));
+            // SBWindowControlsLayout {style, underlaps, margin{x,y}}
+            struct { int64_t style; uint64_t underlaps;
+                     double margin[2]; } layout = {3, 1, {14, 10}};
+            if (r_is_objc_ptr(fluid) && r_responds(fluid,
+                    "windowControlsLayoutForLiveContentOverlay:")) {
+                struct { int64_t style; uint64_t underlaps;
+                         double margin[2]; } stock = {0, 0, {0, 0}};
+                if (r_msg2_main_struct_ret(fluid,
+                        "windowControlsLayoutForLiveContentOverlay:",
+                        &stock, sizeof(stock),
+                        &overlay, sizeof(overlay),
+                        NULL, 0, NULL, 0, NULL, 0) &&
+                    stock.style == 3)
+                    memcpy(&layout, &stock, sizeof(layout));
+            }
+            if (layout.style == 3) styleInline++;
+            if (r_responds(topVC, "updateWindowControlsLayout:"))
+                r_msg2_main_raw(topVC, "updateWindowControlsLayout:",
+                                &layout, sizeof(layout),
+                                NULL, 0, NULL, 0, NULL, 0);
             if (r_responds(topVC, "setAutoHides:"))
                 r_msg2_main(topVC, "setAutoHides:", 0, 0, 0, 0);
             uint64_t presence = sm_ivar_ptr(topVC, 0x3f0);
-            char presenceName[64] = {0};
-            if (r_is_objc_ptr(presence))
-                sm_class_name(presence, presenceName, sizeof(presenceName));
             if (r_is_objc_ptr(presence) &&
-                strstr(presenceName, "Presence") &&
                 r_responds(presence, "setAutoHideAffordance:"))
-                r_msg2_main(presence, "setAutoHideAffordance:", 0, 0, 0, 0);
+                r_msg2_main(presence, "setAutoHideAffordance:",
+                            0, 0, 0, 0);
             if (r_responds(topVC, "setHidden:"))
                 r_msg2_main(topVC, "setHidden:", 0, 0, 0, 0);
+            unsigned char hid = 0xFF;
+            remote_read(topVC + 0x440, &hid, 1);
+            if (hid == 0) shown++;
             uint64_t cv = sm_call(topVC, "windowControlsView");
             if (r_is_objc_ptr(cv)) {
                 if (r_responds(cv, "setHidden:"))
@@ -725,43 +762,16 @@ static void sm_apply_controls(uint64_t state)
                 sm_set_double(cv, "alpha", 1);
             }
         }
-        // Square outline (2026-12-30 19:02 photos): kill layer
-        // shadow/border on the overlay and decorated views; the
-        // rim/diffuse settings alone left a rectangular frame.
-        uint64_t views[2] = { sm_call(overlay, "view"),
-                              sm_call(decorated, "view") };
-        for (int vi = 0; vi < 2; vi++) {
-            uint64_t layer = sm_call(views[vi], "layer");
-            if (!r_is_objc_ptr(layer)) continue;
-            sm_set_float(layer, "shadowOpacity", 0);
-            sm_set_double(layer, "shadowRadius", 0);
-            sm_set_double(layer, "borderWidth", 0);
-        }
         double f[4];
         if (sm_rect(sm_call(overlay, "windowControlsView"), "frame", f) &&
             f[2] > 0 && f[3] > 0) frameOk++;
     }
-    // Presence/auto-hide kept re-hiding the controls after the
-    // one-shot unhide above (19:02 photos: no traffic lights).
-    // Block the hide entry points while enabled; the return-2
-    // donor ignores self/args, originals restored on disable.
-    uint64_t noopDonor = sm_imp(sm_method("SBDeckSwitcherModifier",
-                                          "dockUpdateMode"));
-    bool hideBlocked = sm_swap_imp(state, "controlsSetHiddenImp",
-        sm_method("SBTopAffordanceViewController", "setHidden:"),
-        noopDonor);
-    hideBlocked = sm_swap_imp(state, "controlsSetHiddenReasonImp",
-        sm_method("SBTopAffordanceViewController",
-                  "setHidden:forReason:animated:"), noopDonor) &&
-        hideBlocked;
-    hideBlocked = sm_swap_imp(state, "controlsSetAutoHidesImp",
-        sm_method("SBTopAffordanceViewController", "setAutoHides:"),
-        noopDonor) && hideBlocked;
-    printf("[STAGEMGR] controls verdict: placement2=%d maskFloor=%d "
-           "overlays=%llu nubCleared=%d topVC=%d maskNonzero=%d "
-           "frameNonzero=%d hideBlocked=%d (tap close/min/max)\n",
-           placement, mask, (unsigned long long)n, nubCleared,
-           topPresent, maskNonzero, frameOk, hideBlocked);
+    printf("[STAGEMGR] controls verdict: placement2=%d overlays=%llu "
+           "nubCleared=%d topVC=%d maskNonzero=%d styleInline=%d "
+           "shown=%d frameNonzero=%d (tap close/min/max; "
+           "vphone-unverified)\\n",
+           placement, (unsigned long long)n, nubCleared,
+           topPresent, maskNonzero, styleInline, shown, frameOk);
 }
 static void sm_restore_controls(uint64_t state)
 {
@@ -819,7 +829,56 @@ static void sm_apply_phone_configuration(void)
     uint64_t fluid = sm_call(sm_switcher(), "switcherViewController");
     uint64_t config = sm_call(fluid, "windowingConfiguration");
     if (!r_is_objc_ptr(config)) {
-        printf("[STAGEMGR] phone verdict: configuration missing\n");
+        // Square outline (full-IPSW audit): the line is the item
+    // container border (containerBorderForLayoutRole: white
+    // alpha 1 width 0.15), not rim/diffuse shadow. Zero the border
+    // on visible containers, round + clip their layers, then run
+    // the stock style/corner/relayout entries so existing windows
+    // adopt the rebuilt configuration.
+    {
+        uint64_t containers = sm_call(fluid, "visibleItemContainers");
+        uint64_t cvals = r_is_objc_ptr(containers) &&
+            r_responds(containers, "allValues")
+            ? r_msg2_main(containers, "allValues", 0, 0, 0, 0) : 0;
+        uint64_t cn = r_is_objc_ptr(cvals) ? sm_call(cvals, "count") : 0;
+        if (cn > 8) cn = 8;
+        int borderCleared = 0, rounded = 0;
+        for (uint64_t i = 0; i < cn; i++) {
+            uint64_t container = r_msg2_main(cvals, "objectAtIndex:",
+                                             i, 0, 0, 0);
+            if (!r_is_objc_ptr(container)) continue;
+            double zeroBorder[5] = {0, 0, 0, 0, 0};
+            if (r_responds(container, "setBorder:")) {
+                r_msg2_main_raw(container, "setBorder:",
+                                zeroBorder, sizeof(zeroBorder),
+                                NULL, 0, NULL, 0, NULL, 0);
+                borderCleared++;
+            }
+            sm_set_double(container, "shadowAlpha", 0);
+            uint64_t layer = sm_call(container, "layer");
+            if (r_is_objc_ptr(layer)) {
+                sm_set_double(layer, "cornerRadius", 28);
+                sm_set_double(layer, "borderWidth", 0);
+                sm_set_float(layer, "shadowOpacity", 0);
+                if (sm_double(layer, "cornerRadius") == 28) rounded++;
+            }
+            if (r_responds(container, "setClipsToBounds:"))
+                r_msg2_main(container, "setClipsToBounds:", 1, 0, 0, 0);
+        }
+        printf("[STAGEMGR] outline verdict: containers=%llu "
+               "borderCleared=%d rounded=%d (vphone-unverified)\n",
+               (unsigned long long)cn, borderCleared, rounded);
+    }
+    if (r_responds(fluid, "_updateCornerRadiiiAndMaximizedState"))
+        r_msg2_main(fluid, "_updateCornerRadiiiAndMaximizedState",
+                    0, 0, 0, 0);
+    if (r_responds(fluid, "_layoutVisibleItemsWithCompletion:"))
+        r_msg2_main(fluid, "_layoutVisibleItemsWithCompletion:",
+                    0, 0, 0, 0);
+    if (r_responds(fluid, "_updateLayoutWithCompletion:"))
+        r_msg2_main(fluid, "_updateLayoutWithCompletion:",
+                    0, 0, 0, 0);
+    printf("[STAGEMGR] phone verdict: configuration missing\n");
         return;
     }
     double bounds[4] = {0,0,390,844};
