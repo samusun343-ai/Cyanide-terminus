@@ -62,6 +62,7 @@
 #import "tweaks/cozybadges.h"
 #import "tweaks/sb_internal_settings.h"
 #import "tweaks/stage_manager.h"
+#import "tweaks/test_recipes.h"
 #import "tweaks/mascot.h"
 #import "tweak_webapp.h"
 #import "tweaks/appswitchergrid.h"
@@ -649,6 +650,9 @@ static NSString * const kSettingsScreenTimeProbeAction = @"ScreenTimeProbeAction
 static NSString * const kSettingsScreenTimeBlockAction = @"ScreenTimeBlockAction";
 static NSString * const kSettingsScreenTimeUnblockAction = @"ScreenTimeUnblockAction";
 static NSString * const kSettingsSBInternalHideAction = @"SBInternalHideAction";
+static NSString * const kSettingsTestRecipeAction = @"TestRecipeAction";
+static NSString * const kSettingsTestRecipePendingClass = @"TestRecipePendingClass";
+static NSString * const kSettingsTestRecipePendingIncrease = @"TestRecipePendingIncrease";
 NSString * const kSettingsMascotEnabled = @"MascotEnabled";
 static NSString * const kSettingsMascotModel = @"MascotModel";
 static NSString * const kSettingsMascotSize = @"MascotSize";
@@ -11290,6 +11294,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runScreenTimeBlock = [scopedActionKeys containsObject:kSettingsScreenTimeBlockAction];
             BOOL runScreenTimeUnblock = [scopedActionKeys containsObject:kSettingsScreenTimeUnblockAction];
             BOOL runSBInternalHide = [scopedActionKeys containsObject:kSettingsSBInternalHideAction];
+            BOOL runTestRecipe = [scopedActionKeys containsObject:kSettingsTestRecipeAction];
             BOOL runMascot = settings_enabled_tweak_should_run(d, kSettingsMascotEnabled, springBoardPendingOnly);
             BOOL runShyLabels = settings_enabled_tweak_should_run(d, kSettingsShyLabelsEnabled, springBoardPendingOnly);
             BOOL runCozyBadges = settings_enabled_tweak_should_run(d, kSettingsCozyBadgesEnabled, springBoardPendingOnly);
@@ -11323,7 +11328,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL cleanupDisabledSpringBoardTweaks = settings_disabled_applied_springboard_cleanup_needed(d);
             NSSet<NSString *> *scopedKeys = pendingOnly ? settings_run_only_keys() : nil;
             BOOL undoDarkTweaks = settings_dark_tweaks_undo_needed(d, scopedKeys);
-            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runSBInternalHide || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
+            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runSBInternalHide || runTestRecipe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
             BOOL needsSpringBoard = needsSpringBoardWork || forceSpringBoardRefresh;
 
             BOOL hasRunWork = patchSandboxExt || runPowercuff || resetPowercuff || runCarPlaySiri || needsSpringBoard || terminusSelfTest;
@@ -11364,6 +11369,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runStageManagerEnable || runStageManagerDisable) total++;
             if (runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock) total++;
             if (runSBInternalHide) total++;
+            if (runTestRecipe) total++;
             if (runMascot) total++;
             if (runShyLabels) total++;
             if (runCozyBadges) total++;
@@ -11405,6 +11411,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runScreenTimeBlock) [enabledTweaks addObject:@"screentime-block"];
             if (runScreenTimeUnblock) [enabledTweaks addObject:@"screentime-unblock"];
             if (runSBInternalHide) [enabledTweaks addObject:@"sb-internal-hide"];
+            if (runTestRecipe) [enabledTweaks addObject:@"test-recipe"];
             if (runMascot) [enabledTweaks addObject:@"mascot"];
             if (runShyLabels) [enabledTweaks addObject:@"shylabels"];
             if (runCozyBadges) [enabledTweaks addObject:@"cozybadges"];
@@ -12353,6 +12360,17 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                         settings_mark_tweak_applied(kSettingsSBInternalSettingsEnabled, NO);
                         printf("[SBINTERNAL] scoped hide result=%d\n", ok);
                         if (!ok) [runWarnings addObject:@"SB Internal Settings"];
+                    }
+
+                    if (runTestRecipe) {
+                        settings_progress(&step, total, "Running SpringBoard test recipe");
+                        NSString *recipeClass = [d stringForKey:kSettingsTestRecipePendingClass];
+                        bool ok = test_recipe_run_in_session(
+                            recipeClass.UTF8String,
+                            [d boolForKey:kSettingsTestRecipePendingIncrease]);
+                        printf("[TESTRECIPE] scoped %s result=%d\n",
+                               recipeClass.UTF8String ?: "?", ok);
+                        if (!ok) [runWarnings addObject:@"Test Recipe"];
                     }
 
                     if (runMascot) {
@@ -18547,7 +18565,7 @@ static const NSInteger kPasscodePreviewRow = 1;
 {
     return @[
         @{ @"kind": @"info", @"title": @"Stage Manager (iPhone ratio)",
-           @"subtitle": @"Enables Flexible windowing gates inside SpringBoard only, without the MobileGestalt device-class rewrite that turns every app into Pad idiom and breaks app aspect ratios. Originals are saved and restored on disable. FloatingDock's own gate is not bypassed. Run tweaks first so the SpringBoard session exists." },
+           @"subtitle": @"Enables Flexible windowing gates inside SpringBoard only, without the MobileGestalt device-class rewrite that turns every app into Pad idiom and breaks app aspect ratios. Originals are saved and restored on disable. FloatingDock's own gate is not bypassed." },
         @{ @"kind": @"button", @"title": @"Enable Stage Manager", @"action": @"stagemgr-enable" },
         @{ @"kind": @"button", @"title": @"Disable Stage Manager (Restore)", @"action": @"stagemgr-disable" },
     ];
@@ -18557,7 +18575,7 @@ static const NSInteger kPasscodePreviewRow = 1;
 {
     return @[
         @{ @"kind": @"info", @"title": @"Screen Time functions",
-           @"subtitle": @"Real Screen Time settings live in the ScreenTimeAgent daemon, not in preferences. The probe checks whether SpringBoard may reach that daemon (read-only). The block buttons use SpringBoard's own test override: apps look blocked with the lockout UI, but real Screen Time state is unchanged and a respring clears it. Run tweaks first so the SpringBoard session exists." },
+           @"subtitle": @"Real Screen Time settings live in the ScreenTimeAgent daemon, not in preferences. The probe checks whether SpringBoard may reach that daemon (read-only). The block buttons use SpringBoard's own test override: apps look blocked with the lockout UI, but real Screen Time state is unchanged and a respring clears it." },
         @{ @"kind": @"button", @"title": @"Probe Screen Time Agent Connection", @"action": @"screentime-probe" },
         @{ @"kind": @"button", @"title": @"Block Test Apps (SB Override)", @"action": @"screentime-block" },
         @{ @"kind": @"button", @"title": @"Unblock Test Apps", @"action": @"screentime-unblock" },
@@ -18587,6 +18605,111 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"button", @"title": @"Open Feedback Assistant", @"action": @"app-feedback" },
         @{ @"kind": @"button", @"title": @"Open Accessibility Reader", @"action": @"app-axreader" },
     ];
+}
+
+- (NSArray<NSDictionary *> *)testRecipeRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"SpringBoard test recipes",
+           @"subtitle": @"Internal SpringBoard test recipes (47 in 24A446), normally driven by volume keys through the prototyped daemon, which does not exist in this environment. The 25 classified safe for direct launch are listed; 15 conditional and 7 dangerous ones are excluded. Each recipe keeps its instance in SpringBoard, so Increase/Decrease pairs keep state." },
+        @{ @"kind": @"button", @"title": @"Choose Test Recipe\u2026", @"action": @"testrecipe-picker" },
+    ];
+}
+
+- (void)presentTestRecipePicker
+{
+    // 25 of 47 SBTestRecipe classes classified safe for direct
+    // launch in sweep/audit-sb-surface.md (24A446). Titles are the
+    // recipes' own -title values from that audit.
+    NSArray<NSArray<NSString *> *> *recipes = @[
+        @[@"Activate App", @"SBActivateApplicationTestRecipe"],
+        @[@"SBAlertItem Test", @"SBAlertItemTestRecipe"],
+        @[@"Change Battery Device Charge", @"SBBatteryDeviceChargeTestRecipe"],
+        @[@"Change Battery Device Count", @"SBBatteryDeviceCountTestRecipe"],
+        @[@"Floating Application", @"SBFloatingApplicationTestRecipe"],
+        @[@"InCall", @"SBInCallTestRecipe"],
+        @[@"Test Insecure Drawing Alert", @"SBInsecureDrawingAlertItemTestRecipe"],
+        @[@"Log Window", @"SBLogWindowTestRecipe"],
+        @[@"Print LowBattery Log", @"SBLowBatteryLogTestRecipe"],
+        @[@"Main Switcher", @"SBMainSwitcherTestRecipe"],
+        @[@"Medusa Orientation", @"SBMedusaOrientationTestRecipe"],
+        @[@"Present Floating Dock", @"SBPresentFloatingDockTestRecipe"],
+        @[@"Reachability Test", @"SBReachabilityTestRecipe"],
+        @[@"Status Bar Recording Overrides", @"SBRecordingOverridesTestRecipe"],
+        @[@"Reload Wallpaper", @"SBReloadWallpaperTestRecipe"],
+        @[@"Alerting Activity Element", @"SBSAPrototypeProgressTestRecipe"],
+        @[@"Simulate Scroll To Icon", @"SBSimScrollToIconTestRecipe"],
+        @[@"Force StatusBar Hidden", @"SBStatusBarForcedHiddenTestRecipe"],
+        @[@"Add/Remove Switcher Cards", @"SBSwitcherCardUpdateTestRecipe"],
+        @[@"Dynamics", @"SBSystemApertureDynamicsTestRecipe"],
+        @[@"Hiding", @"SBSystemApertureHidingTestRecipe"],
+        @[@"Compact Prominent", @"SBSystemApertureProminentCompactTestRecipe"],
+        @[@"Elements", @"SBSystemApertureTestRecipe"],
+        @[@"Trigger NC for debugging", @"SBWidgetDebuggingTestRecipe"],
+        @[@"Trigger Duet for Widgets", @"SBWidgetLaunchStatsTestRecipe"],
+    ];
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:@"Test Recipe" message:nil
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSArray<NSString *> *recipe in recipes) {
+        [sheet addAction:[UIAlertAction
+            actionWithTitle:recipe[0] style:UIAlertActionStyleDefault
+                    handler:^(UIAlertAction *a) {
+            (void)a;
+            [weakSelf presentTestRecipeDirectionForTitle:recipe[0]
+                                              className:recipe[1]];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    UIPopoverPresentationController *pop = sheet.popoverPresentationController;
+    if (pop) {
+        pop.sourceView = self.view;
+        pop.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+        pop.permittedArrowDirections = 0;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)presentTestRecipeDirectionForTitle:(NSString *)title
+                                 className:(NSString *)className
+{
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:title
+                         message:@"Volume-key direction for this recipe."
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSNumber *increase in @[@YES, @NO]) {
+        [sheet addAction:[UIAlertAction
+            actionWithTitle:increase.boolValue ? @"Increase (volume +)"
+                                               : @"Decrease (volume -)"
+                      style:UIAlertActionStyleDefault
+                    handler:^(UIAlertAction *a) {
+            (void)a;
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            [d setObject:className forKey:kSettingsTestRecipePendingClass];
+            [d setBool:increase.boolValue
+                forKey:kSettingsTestRecipePendingIncrease];
+            [d synchronize];
+            printf("[TESTRECIPE] %s %s requested (rcReady=%d)\n",
+                   className.UTF8String,
+                   increase.boolValue ? "increase" : "decrease",
+                   g_springboard_rc_ready);
+            // Scoped run either way: it establishes the session when
+            // there is none and reuses the pipeline when there is.
+            settings_run_pending_actions_for_keys(
+                [NSSet setWithObject:kSettingsTestRecipeAction]);
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    UIPopoverPresentationController *pop = sheet.popoverPresentationController;
+    if (pop) {
+        pop.sourceView = self.view;
+        pop.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+        pop.permittedArrowDirections = 0;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 
 - (void)openSettingsPageWithURLString:(NSString *)urlString label:(NSString *)label
@@ -19033,6 +19156,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionScreenTime: return self.screenTimeRows;
         case SectionSettingsPages: return self.settingsPagesRows;
         case SectionHiddenApps: return self.hiddenAppsRows;
+        case SectionTestRecipes: return self.testRecipeRows;
         case SectionQuickLoader: return self.quickLoaderRows;
         case SectionRepoTweaks: return self.repoTweaksRows;
         default: return @[];
@@ -19070,6 +19194,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"Screen Time",        @"icon": @"hourglass",                           @"color": [UIColor systemIndigoColor], @"section": @(SectionScreenTime) },
         @{ @"title": @"Hidden Settings Pages",     @"icon": @"gearshape.fill",                      @"color": [UIColor systemGrayColor],   @"section": @(SectionSettingsPages) },
         @{ @"title": @"Hidden Apps",        @"icon": @"eye.slash.fill",                      @"color": [UIColor systemTealColor],   @"section": @(SectionHiddenApps) },
+        @{ @"title": @"Test Recipes",       @"icon": @"flask.fill",                          @"color": [UIColor systemOrangeColor], @"section": @(SectionTestRecipes) },
         @{ @"title": @"ShyLabels",            @"icon": @"eye.slash.fill",                      @"color": [UIColor systemIndigoColor], @"section": @(SectionShyLabels) },
         @{ @"title": @"CozyBadges",           @"icon": @"app.badge.fill",                      @"color": [UIColor systemPinkColor],   @"section": @(SectionCozyBadges) },
         @{ @"title": @"Mascot",             @"icon": @"pawprint.fill",                       @"color": [UIColor systemTealColor],   @"section": @(SectionMascot) },
@@ -24528,10 +24653,13 @@ void cyanide_present_contact(UIViewController *host)
         indexPath.section == SectionStageManager ||
         indexPath.section == SectionScreenTime ||
         indexPath.section == SectionSettingsPages ||
-        indexPath.section == SectionHiddenApps) {
+        indexPath.section == SectionHiddenApps ||
+        indexPath.section == SectionTestRecipes) {
         NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
         if (![row[@"kind"] isEqualToString:@"button"]) return;
-        if ([row[@"action"] isEqualToString:@"sbinternal-domain"]) {
+        if ([row[@"action"] isEqualToString:@"testrecipe-picker"]) {
+            [self presentTestRecipePicker];
+        } else if ([row[@"action"] isEqualToString:@"sbinternal-domain"]) {
             [self presentSBInternalDomainPicker];
         } else if ([row[@"action"] isEqualToString:@"settings-open-developer"]) {
             // Root id confirmed in the 24A446 DeveloperSettings bundle binary.
