@@ -25531,8 +25531,7 @@ void cyanide_present_contact(UIViewController *host)
                 [d setInteger:1 forKey:@"StageManagerMode"];
             [d setBool:YES forKey:kSettingsStageManagerPersistent];
             [d setBool:YES forKey:@"StageManagerOpenOfficialPage"];
-            printf("[STAGEMGR] official-page requested rcReady=%d
-",
+            printf("[STAGEMGR] official-page requested rcReady=%d\n",
                    g_springboard_rc_ready);
             if (!g_springboard_rc_ready) {
                 settings_run_pending_actions_for_keys([NSSet setWithObject:
@@ -25542,8 +25541,7 @@ void cyanide_present_contact(UIViewController *host)
                     @synchronized (settings_rc_lock()) {
                         bool ok = stage_manager_enable_in_session() &&
                                   stage_manager_official_page_in_session();
-                        printf("[STAGEMGR] official-page result=%d
-", ok);
+                        printf("[STAGEMGR] official-page result=%d\n", ok);
                         if (ok) dispatch_async(dispatch_get_main_queue(), ^{
                             [self openSettingsPageWithURLString:@"prefs:root=com.apple.MultitaskingAndGesturesSettings"
                                                           label:@"Multitasking & Gestures"];
