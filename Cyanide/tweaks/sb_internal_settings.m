@@ -2410,3 +2410,312 @@ bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
              haveSalt ? "yes" : "no", st_yn(verified));
     return haveStored || haveHash || haveSalt;
 }
+
+// Screen Time activity log (user request 2026-12-30 15:24 JST; audit
+// sweep/audit-screentime-activity.md). Facts from the 24A446 binaries:
+//   - The activity log is not one file. Raw events live in Biome
+//     streams (AppUsage/WebUsage/Notification) plus the legacy CoreDuet
+//     knowledge store (/app/usage etc., ScreenTimeAgent.plist tombstone
+//     LaunchEvents); UsageTrackingAgent owns them and aggregates on
+//     demand. STUsage/STUsageBlock CoreData is a synced aggregate cache
+//     the daemon recomputes, so editing it would be overwritten.
+//   - Reads have synchronous client APIs (below, three routes). The
+//     UsageTrackingAgent.private route checks
+//     com.apple.private.usage-tracking / family-controls, neither of
+//     which SpringBoard.app holds (543 entitlements checked); the
+//     in-process Biome query and the ScreenTimeCore data source may
+//     still answer. Each route reports its own verdict; none is
+//     silently substituted for another.
+//   - Web/media history deletion IS reachable: STPrivateServiceClient
+//     deleteAllWebHistoryForApplication:completionHandler: talks to
+//     ScreenTimeAgent.private (SpringBoard is a stock client) and its
+//     wrapper block nil-checks the captured handler (disassembly), so
+//     a nil handler is a safe fire-and-forget; the result is verified
+//     by reading again. There is no re-import API: deletion cannot be
+//     undone, the backup file is a record only.
+//   - App-usage history deletion/rewrite is NOT reachable: the only
+//     daemon reset (resetDeviceActivityDataWithReplyHandler:) needs a
+//     reply block remotecall cannot construct plus the private
+//     entitlement SpringBoard lacks, there is no client wrapper, no
+//     API rewrites usage numbers, and SpringBoard's Biome writer
+//     entitlement covers only three unrelated streams, not AppUsage.
+//     No button is offered for it; the section says why.
+
+static uint64_t st_dlopen_usage(void)
+{
+    uint64_t path = r_alloc_str(
+        "/System/Library/PrivateFrameworks/UsageTracking.framework/UsageTracking");
+    uint64_t handle = path
+        ? r_dlsym_call(R_TIMEOUT, "dlopen", path, 2 /* RTLD_NOW */, 0, 0, 0, 0, 0, 0)
+        : 0;
+    if (path) r_free(path);
+    printf("[STACTIVITY] diag: dlopen UsageTracking handle=0x%llx\n",
+           (unsigned long long)handle);
+    return handle;
+}
+
+// NSDateInterval covering the last `days` days, built in SpringBoard.
+static uint64_t st_recent_interval(double days)
+{
+    uint64_t dateCls = r_class("NSDate");
+    if (!r_is_objc_ptr(dateCls)) return 0;
+    uint64_t now = r_msg2_main(dateCls, "date", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(now)) return 0;
+    double delta = -days * 86400.0;
+    uint64_t start = r_msg2_main_raw(now, "dateByAddingTimeInterval:",
+                                     &delta, sizeof(delta),
+                                     NULL, 0, NULL, 0, NULL, 0);
+    if (!r_is_objc_ptr(start)) return 0;
+    uint64_t intervalCls = r_class("NSDateInterval");
+    if (!r_is_objc_ptr(intervalCls)) return 0;
+    uint64_t interval = r_msg2_main(intervalCls, "alloc", 0, 0, 0, 0);
+    interval = r_is_objc_ptr(interval)
+        ? r_msg2_main(interval, "initWithStartDate:endDate:",
+                      start, now, 0, 0) : 0;
+    return r_is_objc_ptr(interval) ? interval : 0;
+}
+
+// Object-returning synchronous method with more than four arguments
+// (fetchUsage.../queryForApplications:...), via NSInvocation built in
+// SpringBoard. args are raw 8-byte slots (object pointers or the
+// NSError** slot). Returns the object (not retained) or 0.
+static uint64_t st_invoke_obj_args(uint64_t target, const char *selName,
+                                   const uint64_t *args, int argCount)
+{
+    if (!r_is_objc_ptr(target) || !r_responds(target, selName)) {
+        printf("[STACTIVITY] diag: %s unavailable\n", selName);
+        return 0;
+    }
+    uint64_t sel = r_sel(selName);
+    uint64_t signature = sel
+        ? r_msg2_main(target, "methodSignatureForSelector:", sel, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(signature)) return 0;
+    uint64_t reported = r_msg2_main(signature, "numberOfArguments", 0, 0, 0, 0);
+    if (reported < (uint64_t)(argCount + 2)) {
+        printf("[STACTIVITY] diag: %s reports %llu args, need %d\n",
+               selName, (unsigned long long)reported, argCount + 2);
+        return 0;
+    }
+    uint64_t invCls = r_class("NSInvocation");
+    uint64_t invocation = r_is_objc_ptr(invCls)
+        ? r_msg2_main(invCls, "invocationWithMethodSignature:",
+                      signature, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(invocation)) return 0;
+    uint64_t retained = r_msg2_main(invocation, "retain", 0, 0, 0, 0);
+    if (r_is_objc_ptr(retained)) invocation = retained;
+    r_msg2_main(invocation, "setTarget:", target, 0, 0, 0);
+    r_msg2_main(invocation, "setSelector:", sel, 0, 0, 0);
+    for (int i = 0; i < argCount; i++) {
+        uint64_t buf = r_dlsym_call(R_TIMEOUT, "malloc", 8, 0, 0, 0, 0, 0, 0, 0);
+        if (!buf) {
+            r_msg2(invocation, "release", 0, 0, 0, 0);
+            return 0;
+        }
+        remote_write64(buf, args[i]);
+        r_msg2(invocation, "setArgument:atIndex:", buf, (uint64_t)(i + 2), 0, 0);
+        r_free(buf);
+    }
+    r_msg2_main(invocation, "retainArguments", 0, 0, 0, 0);
+    r_msg2_main(invocation, "invoke", 0, 0, 0, 0);
+    bool completed = r_last_main_ok();
+    uint64_t ret = 0;
+    uint64_t retBuf = r_dlsym_call(R_TIMEOUT, "malloc", 8, 0, 0, 0, 0, 0, 0, 0);
+    if (retBuf) {
+        remote_write64(retBuf, 0);
+        r_msg2(invocation, "getReturnValue:", retBuf, 0, 0, 0);
+        ret = remote_read64(retBuf);
+        r_free(retBuf);
+    }
+    r_msg2(invocation, "release", 0, 0, 0, 0);
+    printf("[STACTIVITY] diag: %s ret=0x%llx completed=%d\n", selName,
+           (unsigned long long)ret, completed);
+    if (!completed) return 0;
+    return r_is_objc_ptr(ret) ? ret : 0;
+}
+
+// One-line summary of a usage result object: class plus, when present,
+// the screenTime/totalUsageTime double and a truncated description.
+static void st_describe_usage(uint64_t obj, char *out, size_t outLen)
+{
+    if (!out || !outLen) return;
+    out[0] = '\0';
+    if (!r_is_objc_ptr(obj)) {
+        snprintf(out, outLen, "(nil)");
+        return;
+    }
+    char cls[96] = {0};
+    sbis_class_name(obj, cls, sizeof(cls));
+    double seconds = -1;
+    const char *secondsSel = NULL;
+    if (r_responds(obj, "screenTime")) secondsSel = "screenTime";
+    else if (r_responds(obj, "totalUsageTime")) secondsSel = "totalUsageTime";
+    if (secondsSel) {
+        double v = -1;
+        if (r_msg2_main_struct_ret(obj, secondsSel, &v, sizeof(v),
+                                   NULL, 0, NULL, 0, NULL, 0, NULL, 0))
+            seconds = v;
+    }
+    char desc[512] = {0};
+    if (r_responds(obj, "description")) {
+        uint64_t d = r_msg2_main(obj, "description", 0, 0, 0, 0);
+        if (r_is_objc_ptr(d)) r_read_nsstring(d, desc, sizeof(desc));
+    }
+    for (char *p = desc; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';
+    if (seconds >= 0)
+        snprintf(out, outLen, "%s screenTime=%.0fs %s",
+                 cls[0] ? cls : "?", seconds, desc);
+    else
+        snprintf(out, outLen, "%s %s", cls[0] ? cls : "?", desc);
+}
+
+bool sb_screentime_activity_read_in_session(char *resultOut,
+                                            size_t resultOutLen)
+{
+    if (!resultOut || !resultOutLen) return false;
+    resultOut[0] = '\0';
+    st_dlopen_core();
+    st_dlopen_usage();
+    uint64_t interval = st_recent_interval(1.0);
+    uint64_t week = st_recent_interval(7.0);
+    char routeA[640] = {0}, routeB[640] = {0}, routeC[640] = {0};
+    int answered = 0;
+
+    // Route A: UsageTrackingAgent.private synchronous wrapper.
+    {
+        uint64_t reporter = st_new_client("USUsageReporter");
+        char err[256] = {0};
+        uint64_t slot = st_err_slot();
+        uint64_t args[5] = {0, 0, 0, interval, slot};
+        uint64_t ret = reporter
+            ? st_invoke_obj_args(reporter,
+                  "fetchUsageForApplications:webDomains:categories:interval:error:",
+                  args, 5) : 0;
+        bool hasError = st_err_read(slot, err, sizeof(err));
+        st_err_free(slot);
+        if (ret && !hasError) {
+            answered++;
+            char sum[512] = {0};
+            st_describe_usage(ret, sum, sizeof(sum));
+            snprintf(routeA, sizeof(routeA), "A daemon-private: %s", sum);
+        } else {
+            snprintf(routeA, sizeof(routeA),
+                     "A daemon-private: no answer (%s)",
+                     err[0] ? err : "nil result");
+        }
+        printf("[STACTIVITY] diag: routeA %s\n", routeA);
+    }
+    // Route B: in-process Biome/CoreDuet aggregation.
+    {
+        uint64_t querying = st_new_client("USUsageQuerying");
+        char err[256] = {0};
+        uint64_t slot = st_err_slot();
+        uint64_t args[7] = {0, 0, 0, 0, 0, interval, slot};
+        uint64_t ret = querying
+            ? st_invoke_obj_args(querying,
+                  "queryForApplications:exemptApplications:webDomains:"
+                  "exemptWebDomains:categories:interval:error:",
+                  args, 7) : 0;
+        bool hasError = st_err_read(slot, err, sizeof(err));
+        st_err_free(slot);
+        if (ret && !hasError) {
+            answered++;
+            char sum[512] = {0};
+            st_describe_usage(ret, sum, sizeof(sum));
+            snprintf(routeB, sizeof(routeB), "B in-process: %s", sum);
+        } else {
+            snprintf(routeB, sizeof(routeB),
+                     "B in-process: no answer (%s)",
+                     err[0] ? err : "nil result");
+        }
+        printf("[STACTIVITY] diag: routeB %s\n", routeB);
+    }
+    // Route C: ScreenTimeCore data source (bundle list + weekly total).
+    {
+        uint64_t cls = r_class("STDeviceActivityDataSourceInterface");
+        char err[256] = {0};
+        uint64_t bundles = 0, weekly = 0;
+        if (r_is_objc_ptr(cls) &&
+            r_responds(cls, "allLocallyUsedBundleIdentifiers"))
+            bundles = r_msg2_main(cls, "allLocallyUsedBundleIdentifiers",
+                                  0, 0, 0, 0);
+        if (r_is_objc_ptr(cls) &&
+            r_responds(cls, "totalWeeklyUsageDuringDateInterval:userAltDSID:error:")) {
+            uint64_t slot = st_err_slot();
+            weekly = r_msg2_main(cls,
+                "totalWeeklyUsageDuringDateInterval:userAltDSID:error:",
+                week, 0, slot, 0);
+            st_err_read(slot, err, sizeof(err));
+            st_err_free(slot);
+        }
+        uint64_t count = sbis_count_of(bundles, "count");
+        if (r_is_objc_ptr(bundles) || r_is_objc_ptr(weekly)) {
+            answered++;
+            char sum[384] = {0};
+            if (r_is_objc_ptr(weekly))
+                st_describe_usage(weekly, sum, sizeof(sum));
+            snprintf(routeC, sizeof(routeC),
+                     "C screentime-core: locallyUsedBundles=%llu weekly=%s%s%s",
+                     (unsigned long long)count,
+                     sum[0] ? sum : "(nil)",
+                     err[0] ? " error=" : "", err);
+        } else {
+            snprintf(routeC, sizeof(routeC),
+                     "C screentime-core: no answer (%s)",
+                     err[0] ? err : "nil result");
+        }
+        printf("[STACTIVITY] diag: routeC %s\n", routeC);
+    }
+
+    snprintf(resultOut, resultOutLen,
+             "Activity log, last 24 hours (routes answered %d/3). %s | %s | %s",
+             answered, routeA, routeB, routeC);
+    printf("[STACTIVITY] verdict: read answered=%d/3\n", answered);
+    log_user("[STACTIVITY] Activity log read (last 24h): routes "
+             "answered %d/3. Details in the Screen Time section and "
+             "the backup file.\n", answered);
+    return answered > 0;
+}
+
+bool sb_screentime_activity_delete_web_history_in_session(
+    char *resultOut, size_t resultOutLen)
+{
+    if (!resultOut || !resultOutLen) return false;
+    resultOut[0] = '\0';
+    st_dlopen_core();
+    uint64_t client = st_new_client("STPrivateServiceClient");
+    const char *sel = "deleteAllWebHistoryForApplication:completionHandler:";
+    if (!client || !r_responds(client, sel)) {
+        snprintf(resultOut, resultOutLen,
+                 "Web history deletion unavailable: %s missing in "
+                 "ScreenTimeCore. Nothing was sent.", sel);
+        printf("[STACTIVITY] verdict: delete-web unavailable\n");
+        return false;
+    }
+    uint64_t app = r_nsstr_retained("com.apple.mobilesafari");
+    // Nil handler is safe here: the client's wrapper block nil-checks
+    // the captured handler before calling it (24A446 disassembly).
+    // The daemon reply therefore lands in framework code, and success
+    // is judged by the read-back the caller performs next, not assumed.
+    r_msg2_main(client, sel, app, 0, 0, 0);
+    bool completed = r_last_main_ok();
+    if (r_is_objc_ptr(app)) r_msg2(app, "release", 0, 0, 0, 0);
+    printf("[STACTIVITY] diag: deleteAllWebHistory sent completed=%d\n",
+           completed);
+    if (!completed) {
+        snprintf(resultOut, resultOutLen,
+                 "Web history deletion dispatch did not complete; "
+                 "outcome unknown. Read the activity log again to judge.");
+        printf("[STACTIVITY] verdict: delete-web unknown\n");
+        return false;
+    }
+    snprintf(resultOut, resultOutLen,
+             "Web/media history deletion for com.apple.mobilesafari "
+             "sent to ScreenTimeAgent. App-usage history is not "
+             "affected. This cannot be undone; the backup file is a "
+             "record only. Read the activity log again to verify.");
+    printf("[STACTIVITY] verdict: delete-web sent (verify by read)\n");
+    log_user("[STACTIVITY] Web/media history deletion sent for "
+             "com.apple.mobilesafari (explicit user action). "
+             "App-usage history untouched; deletion is irreversible.\n");
+    return true;
+}

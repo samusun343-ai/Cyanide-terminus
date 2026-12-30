@@ -117,5 +117,25 @@ int sb_screentime_verify_passcode_in_session(const char *pin,
 // pinFromHashAndSaltLegacyPassword brute-force recovery is NOT used.
 bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
                                                    size_t resultOutLen);
+// Activity log (2026-12-30 request; audit
+// sweep/audit-screentime-activity.md). Raw usage events live in Biome
+// streams / the CoreDuet knowledge store under UsageTrackingAgent;
+// STUsage CoreData is a recomputed aggregate cache, not an editable
+// log. Read tries three synchronous routes (UsageTrackingAgent.private
+// wrapper, in-process USUsageQuerying, ScreenTimeCore data source) and
+// reports each route's verdict in resultOut; SpringBoard lacks the
+// private usage-tracking entitlement, so route A may be refused and
+// that refusal is shown, not hidden. Web/media history deletion goes
+// through STPrivateServiceClient to ScreenTimeAgent.private with a
+// nil completion handler (the client wrapper nil-checks it in the
+// 24A446 binary); it is irreversible and there is no re-import API.
+// App-usage history deletion/rewrite has no reachable route (daemon
+// reset needs a reply block plus the missing entitlement, no API
+// rewrites usage numbers, Biome writer entitlement excludes AppUsage)
+// and is not offered.
+bool sb_screentime_activity_read_in_session(char *resultOut,
+                                            size_t resultOutLen);
+bool sb_screentime_activity_delete_web_history_in_session(
+    char *resultOut, size_t resultOutLen);
 
 #endif /* sb_internal_settings_h */
