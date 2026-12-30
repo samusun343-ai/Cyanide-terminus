@@ -55,6 +55,7 @@
 
 #import <stdio.h>
 #import <string.h>
+#import <Foundation/Foundation.h>
 
 static uint64_t sm_app(void)
 {
@@ -193,6 +194,14 @@ static uint64_t sm_symbol(const char *name)
         unslid = 0x1e5802f5dULL;
     else if (!strcmp(name, "___ChamoisWindowingUIStorage"))
         unslid = 0x1e5802f61ULL;
+    else if (!strcmp(name, "___SlideOverStorage"))
+        // _SBFIsSlideOverAvailable (0x1bb658a94): storage byte at
+        // 0x1e58034a3, default function (0x1bb658af8) is exactly
+        // EffectiveDeviceClass==2. Split View has no feature byte:
+        // it is a Flexible arrangement (SBSplitResizeWindowing-
+        // Modifier), so Flexible + half-width grid is its stock
+        // route; Slide Over additionally needs this byte.
+        unslid = 0x1e58034a3ULL;
     else
         return 0;
     uint64_t slide = sm_cache_slide();
@@ -397,6 +406,16 @@ static void sm_apply_phone_geometry(uint64_t state, bool saveOriginals)
            (unsigned long long)sm_call(ws, "allowTrueMaximizeForAllApps"),
            sm_double(ws, "slideOverEnterCenterRegionThreshold"),
            sm_double(ws, "slideOverExitCenterRegionThreshold"));
+    // Frozen/black app on close+reopen (2026-12-30 17:07 JST):
+    // discriminate scene flattening / resign-active settings in
+    // the same log before changing their values.
+    printf("[STAGEMGR] scene verdict: preventFlattening=%llu "
+           "resignActivePartiallyOccluded=%llu rasterizeScaled=%llu\n",
+           (unsigned long long)sm_call(ws,
+               "preventFlatteningUnoccludedScenes"),
+           (unsigned long long)sm_call(ws,
+               "resignActivePartiallyOccludedWindows"),
+           (unsigned long long)sm_call(ws, "rasterizeScaledApps"));
 }
 
 static void sm_restore_phone_geometry(uint64_t state)
@@ -551,7 +570,7 @@ static void sm_diag_gates(const char *when)
            "G4 medusaDefault=%llu chamoisDefault=%llu "
            "G5 baseStyle=%llu flexible=%llu isChamoisEnabled=%llu "
            "G6 floatingDockSupported=%llu floatingDockController=0x%llx "
-           "G7 switcherIsMedusaCapable=%llu\n", when,
+           "G7 switcherIsMedusaCapable=%llu G8 slideOverStorage=%u\n", when,
            (unsigned long long)sm_call(pc, "medusaCapabilities"),
            (unsigned long long)sm_call(pc, "isMedusaCapable"),
            (unsigned long long)sm_call(windowScene, "supportsMultitasking"),
@@ -565,7 +584,8 @@ static void sm_diag_gates(const char *when)
            (unsigned long long)(r_is_objc_ptr(dockCls)
                ? sm_call(dockCls, "isFloatingDockSupported") : 0),
            (unsigned long long)sm_call(windowScene, "floatingDockController"),
-           (unsigned long long)sm_call(switcher, "isMedusaCapable"));
+           (unsigned long long)sm_call(switcher, "isMedusaCapable"),
+           sm_byte("___SlideOverStorage"));
     sm_diag_decoration(when);
 }
 
@@ -752,6 +772,139 @@ static bool sm_write_caps(uint64_t pc, uint64_t value)
     return after == value;
 }
 
+
+// --- no-reapply persistence bundle -------------------------------
+// User question 2026-12-30 17:03 JST: can this persist without
+// re-applying, e.g. via a WebClip bundled for SpringBoard
+// autostart, or is this part plainly persistable? Real-binary
+// answer: a WebClip is only an icon + URL; SpringBoard reads no
+// bundled payload and runs nothing at startup for it, so a WebClip
+// can only re-apply on tap. But this part IS plainly persistable:
+// _SBFEffectiveDeviceClass() (SBF 0x1bb630854) consults
+// +[FBSDeviceEmulationConfiguration isEmulatedDevice] /
+// emulatedDeviceClass, whose defaults backing is the persistent
+// domain com.apple.frontboardservices.device_emulation (keys
+// FBSEnableDeviceEmulation / FBSEmulatedDeviceClass, verified in
+// FrontBoardServices 24A446: _isEmulatedDeviceViaDefaults,
+// FBSDeviceEmulationDefaults). With only those two keys set
+// (no emulated bounds/artwork/home-button, so display geometry is
+// untouched), a respring recomputes: EffectiveDeviceClass==2 ->
+// caps init keeps medusaDeviceSimulation=4 as caps=2 instead of
+// crushing it, Flexible storage default (os_feature &&
+// Effective==2) is true, SlideOver default (Effective==2) is
+// true, and medusaMultitaskingEnabled defaults on. That is the
+// stock iPad decision chain, persisted in plists, no re-apply and
+// no MobileGestalt/idiom rewrite. Geometry/orientation/dock are
+// still in-memory and are re-applied by Enable; the bundle alone
+// restores Flexible+Split/SlideOver availability after respring.
+// Originals are saved in Cyanide's own defaults (survives the
+// respring that loses the SpringBoard-side state) and restored
+// on Disable, which also clears the bundle stock-off when no
+// originals were saved (recovery after a frozen/black app: the
+// 17:07 measurement; Disable is the recovery path and must work
+// without any saved SpringBoard state).
+static bool sm_pref_get_int(const char *domain, const char *key,
+                            long long *valueOut)
+{
+    uint64_t k = r_cfstr(key), d = r_cfstr(domain);
+    if (!k || !d) return false;
+    r_dlsym_call(R_TIMEOUT, "CFPreferencesAppSynchronize", d,
+                 0, 0, 0, 0, 0, 0, 0);
+    uint64_t v = r_dlsym_call(R_TIMEOUT, "CFPreferencesCopyAppValue",
+                              k, d, 0, 0, 0, 0, 0, 0);
+    if (!r_last_call_ok() || !r_is_objc_ptr(v)) return false;
+    if (valueOut)
+        *valueOut = (long long)r_msg2_main(v, "longLongValue",
+                                           0, 0, 0, 0);
+    r_dlsym_call(R_TIMEOUT, "CFRelease", v, 0, 0, 0, 0, 0, 0, 0);
+    return true;
+}
+
+static bool sm_pref_set_int(const char *domain, const char *key,
+                            long long value, bool remove)
+{
+    uint64_t k = r_cfstr(key), d = r_cfstr(domain);
+    uint64_t numCls = r_class("NSNumber");
+    if (!k || !d || !r_is_objc_ptr(numCls)) return false;
+    uint64_t v = remove ? 0
+        : r_msg2_main(numCls, "numberWithLongLong:",
+                      (uint64_t)value, 0, 0, 0);
+    if (!remove && !r_is_objc_ptr(v)) return false;
+    r_dlsym_call(R_TIMEOUT, "CFPreferencesSetAppValue", k, v, d,
+                 0, 0, 0, 0, 0);
+    r_dlsym_call(R_TIMEOUT, "CFPreferencesAppSynchronize", d,
+                 0, 0, 0, 0, 0, 0, 0);
+    long long readback = 0;
+    bool present = sm_pref_get_int(domain, key, &readback);
+    bool ok = remove ? !present : (present && readback == value);
+    printf("[STAGEMGR] persist: %s/%s %s readback present=%d "
+           "value=%lld ok=%d\n", domain, key,
+           remove ? "removed" : "set", present, readback, ok);
+    return ok;
+}
+
+static const struct { const char *domain; const char *key;
+                      long long value; } sm_bundle[] = {
+    {"com.apple.frontboardservices.device_emulation",
+     "FBSEnableDeviceEmulation", 1},
+    {"com.apple.frontboardservices.device_emulation",
+     "FBSEmulatedDeviceClass", 2},
+    {"com.apple.springboard", "SBMedusaDeviceSimulation", 4},
+    {NULL, NULL, 0},
+};
+
+static NSString * const kSMBundleOriginals =
+    @"StageManagerPersistentOriginals";
+
+static bool sm_bundle_apply(void)
+{
+    NSUserDefaults *local = NSUserDefaults.standardUserDefaults;
+    if (![local dictionaryForKey:kSMBundleOriginals]) {
+        NSMutableDictionary *orig = [NSMutableDictionary dictionary];
+        for (int i = 0; sm_bundle[i].domain; i++) {
+            long long v = 0;
+            bool present = sm_pref_get_int(sm_bundle[i].domain,
+                                           sm_bundle[i].key, &v);
+            [orig setObject:present
+                    ? [NSNumber numberWithLongLong:v] : NSNull.null
+                     forKey:[NSString stringWithUTF8String:
+                                 sm_bundle[i].key]];
+        }
+        [local setObject:orig forKey:kSMBundleOriginals];
+    }
+    bool ok = true;
+    for (int i = 0; sm_bundle[i].domain; i++)
+        ok = sm_pref_set_int(sm_bundle[i].domain, sm_bundle[i].key,
+                             sm_bundle[i].value, false) && ok;
+    printf("[STAGEMGR] persist verdict: bundle %s "
+           "(respring recomputes caps/storage/SlideOver stock)\n",
+           ok ? "written" : "INCOMPLETE");
+    return ok;
+}
+
+static bool sm_bundle_clear(void)
+{
+    NSUserDefaults *local = NSUserDefaults.standardUserDefaults;
+    NSDictionary *orig = [local dictionaryForKey:kSMBundleOriginals];
+    bool ok = true;
+    for (int i = 0; sm_bundle[i].domain; i++) {
+        id saved = [orig objectForKey:
+            [NSString stringWithUTF8String:sm_bundle[i].key]];
+        if ([saved isKindOfClass:[NSNumber class]])
+            ok = sm_pref_set_int(sm_bundle[i].domain,
+                                 sm_bundle[i].key,
+                                 [saved longLongValue], false) && ok;
+        else
+            ok = sm_pref_set_int(sm_bundle[i].domain,
+                                 sm_bundle[i].key, 0, true) && ok;
+    }
+    [local removeObjectForKey:kSMBundleOriginals];
+    printf("[STAGEMGR] persist verdict: bundle %s "
+           "(originals %s)\n", ok ? "cleared" : "INCOMPLETE",
+           orig ? "restored" : "absent, stock-off removed");
+    return ok;
+}
+
 // Regenerate only if the context is not already in the target
 // state; the "about to" line is printed first so a hang during
 // regeneration is identifiable from the log alone.
@@ -810,6 +963,7 @@ static bool sm_restore(uint64_t app, uint64_t pc, uint64_t state)
                "Manager (savedState=%d hasState=%d), left as-is\n",
                r_is_objc_ptr(state) != 0, floatingdock_has_state());
     }
+    sm_bundle_clear();
     sm_restore_phone_geometry(state);
     sm_restore_orientation(state);
     found = false;
@@ -833,8 +987,10 @@ static bool sm_restore(uint64_t app, uint64_t pc, uint64_t state)
     }
     // 3. storage bytes, exact saved byte (0 recomputes stock).
     const char *storages[] = {"___FlexibleWindowingUIStorage",
-                              "___ChamoisWindowingUIStorage", NULL};
-    const char *storageKeys[] = {"flexStorage", "chamoisStorage", NULL};
+                              "___ChamoisWindowingUIStorage",
+                              "___SlideOverStorage", NULL};
+    const char *storageKeys[] = {"flexStorage", "chamoisStorage",
+                                 "slideOverStorage", NULL};
     for (int i = 0; storages[i]; i++) {
         uint64_t saved = r_is_objc_ptr(state)
             ? sm_dict_get_num(state, storageKeys[i], &found) : 0;
@@ -895,6 +1051,8 @@ bool stage_manager_enable_in_session(void)
                         sm_byte("___FlexibleWindowingUIStorage"));
         sm_dict_set_num(state, "chamoisStorage",
                         sm_byte("___ChamoisWindowingUIStorage"));
+        sm_dict_set_num(state, "slideOverStorage",
+                        sm_byte("___SlideOverStorage"));
         sm_dict_set_num(state, "defaults:medusaMultitaskingEnabled",
                         sm_default_get(asd, "medusaMultitaskingEnabled"));
         sm_dict_set_num(state, "defaults:chamoisWindowingEnabled",
@@ -925,6 +1083,11 @@ bool stage_manager_enable_in_session(void)
     // 3 is the canonical true __SBFFeatureAvailabilityComputeBool
     // writes on a stock iPad (2=false, 0=uninitialized).
     bool ok = sm_write_byte("___FlexibleWindowingUIStorage", 3, NULL);
+    // Slide Over stock gate: its feature byte defaults to
+    // EffectiveDeviceClass==2 only, so on iPhone it stays false
+    // and Slide Over cannot enter even inside Flexible. Write the
+    // canonical true; Split View needs no byte (Flexible grid).
+    if (ok) ok = sm_write_byte("___SlideOverStorage", 3, NULL);
     // Stage 3: caps last.
     if (ok) ok = sm_write_caps(pc, 2);
     // Stage 3.5: FloatingDock (G6), the stock Stage Manager dock.
@@ -985,6 +1148,9 @@ bool stage_manager_enable_in_session(void)
                (unsigned long long)sm_default_get(asd, "chamoisHideStrips"),
                (unsigned long long)sm_default_get(asd, "chamoisHideDock"));
     }
+    if ([NSUserDefaults.standardUserDefaults
+            boolForKey:@"StageManagerPersistent"])
+        sm_bundle_apply();
     printf("[STAGEMGR] verdict: enable %s baseStyle=%llu flexible=%llu "
            "dock=%s\n", dockOk ? "ok" : "PARTIAL",
            (unsigned long long)baseStyle, (unsigned long long)flexible,

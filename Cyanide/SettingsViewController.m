@@ -18968,11 +18968,11 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"button", @"title": @"Enable Stage Manager & Multitasking", @"action": @"stagemgr-enable" },
         @{ @"kind": @"button", @"title": @"Disable Stage Manager (Restore)", @"action": @"stagemgr-disable" },
         @{ @"kind": @"button",
-           @"title": persistent ? @"Persistent: ON (re-apply on every Cyanide run)"
-                                 : @"Persistent: OFF (tap to re-apply on every run)",
+           @"title": persistent ? @"Persistent: ON (no re-apply needed after respring)"
+                                 : @"Persistent: OFF (tap for no-re-apply persistence)",
            @"action": @"stagemgr-persist-toggle" },
         @{ @"kind": @"info", @"title": @"Persistence",
-           @"subtitle": @"The multitasking defaults write persists across reboot, but caps/storage/geometry live in SpringBoard memory and are lost on respring/reboot. With Persistent ON, the next Cyanide run after a respring/reboot re-applies everything automatically (state recovery). Disable clears it." },
+           @"subtitle": @"With Persistent ON, Enable also writes the stock persistent defaults bundle (device-emulation device class + medusa simulation) so SpringBoard recomputes Stage Manager/Split/Slide Over itself after a respring, with no re-apply and no WebClip autostart (a WebClip is only an icon+URL and runs nothing at startup). Window geometry/orientation are in-memory and are re-applied by Enable. Disable restores originals and clears the bundle, and works as recovery even after a respring." },
     ];
 }
 
