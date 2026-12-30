@@ -55,6 +55,31 @@ static uint64_t sbis_app(void)
     return r_is_objc_ptr(app) ? app : 0;
 }
 
+// Diagnostics for the black-overlay investigation (2026-12-30 user
+// measurement: navStack=1, topViewSubviews=5, yet no rows drawn).
+// One measurement must separate: empty module vs table not connected
+// vs view not laid out / not visible.
+static void sbis_class_name(uint64_t obj, char *out, size_t outLen)
+{
+    if (outLen) out[0] = 0;
+    if (!r_is_objc_ptr(obj)) return;
+    uint64_t cls = r_msg2_main(obj, "class", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(cls)) return;
+    uint64_t name = r_dlsym_call(R_TIMEOUT, "NSStringFromClass",
+                                 cls, 0, 0, 0, 0, 0, 0, 0);
+    if (r_is_objc_ptr(name)) r_read_nsstring(name, out, outLen);
+}
+
+static uint64_t sbis_count_of(uint64_t obj, const char *selName)
+{
+    if (!r_is_objc_ptr(obj) || !r_responds(obj, selName)) return 0;
+    uint64_t value = r_msg2_main(obj, selName, 0, 0, 0, 0);
+    if (!r_is_objc_ptr(value)) return value; // NSNumber-less count
+    if (r_responds(value, "count"))
+        return r_msg2_main(value, "count", 0, 0, 0, 0);
+    return 0;
+}
+
 static uint64_t sbis_dict_get(uint64_t dict, const char *keyName)
 {
     if (!r_is_objc_ptr(dict)) return 0;
@@ -362,9 +387,68 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
         log_user("[SBINTERNAL] PTUISettingsController missing; nothing changed.\n");
         return false;
     }
+    // Module diagnostics: PTUIModuleController is built from
+    // [rootSettings module] (initWithSettings: -> _initWithModule:,
+    // confirmed in the 24A446 PrototypeToolsUI binary). If that module
+    // has no enabled sections the table is legitimately empty and the
+    // overlay is black with only the dismiss check.
+    uint64_t module = r_responds(rootSettings, "module")
+        ? r_msg2_main(rootSettings, "module", 0, 0, 0, 0) : 0;
+    uint64_t moduleSections = sbis_count_of(module, "numberOfSections");
+    uint64_t moduleEnabled = sbis_count_of(module, "enabledSections");
+    uint64_t moduleAll = sbis_count_of(module, "allSections");
+    uint64_t moduleRows0 = 0;
+    if (r_is_objc_ptr(module) && moduleSections > 0 &&
+        r_responds(module, "sectionAtIndex:")) {
+        uint64_t section0 = r_msg2_main(module, "sectionAtIndex:", 0, 0, 0, 0);
+        moduleRows0 = sbis_count_of(section0, "numberOfRows");
+    }
+    {
+        char rootClass[128], moduleClass[128];
+        sbis_class_name(rootSettings, rootClass, sizeof(rootClass));
+        sbis_class_name(module, moduleClass, sizeof(moduleClass));
+        uint64_t suppress = r_responds(rootSettings,
+            "suppressesIntrospectionOnCustomerInstalls")
+            ? r_msg2_main(rootSettings,
+                          "suppressesIntrospectionOnCustomerInstalls",
+                          0, 0, 0, 0) : 0;
+        printf("[SBINTERNAL] diag: rootSettingsClass=%s module=%s "
+               "sections=%llu enabledSections=%llu allSections=%llu "
+               "rowsInSection0=%llu suppressesIntrospection=%llu\n",
+               rootClass, moduleClass,
+               (unsigned long long)moduleSections,
+               (unsigned long long)moduleEnabled,
+               (unsigned long long)moduleAll,
+               (unsigned long long)moduleRows0,
+               (unsigned long long)suppress);
+    }
     uint64_t settingsVC = r_msg2_main(settingsCls, "alloc", 0, 0, 0, 0);
-    settingsVC = r_is_objc_ptr(settingsVC)
-        ? r_msg2_main(settingsVC, "initWithRootSettings:", rootSettings, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(settingsVC) && moduleSections == 0) {
+        // Empty module from -module: build one explicitly through
+        // +[PTModule moduleWithSettings:] and use initWithRootModule:.
+        // Announced in the log; same settings object, other constructor.
+        uint64_t moduleCls = r_class("PTModule");
+        uint64_t built = r_is_objc_ptr(moduleCls) &&
+                         r_responds(moduleCls, "moduleWithSettings:")
+            ? r_msg2_main(moduleCls, "moduleWithSettings:",
+                          rootSettings, 0, 0, 0) : 0;
+        uint64_t builtSections = sbis_count_of(built, "numberOfSections");
+        printf("[SBINTERNAL] diag: module empty via -module; "
+               "moduleWithSettings: sections=%llu\n",
+               (unsigned long long)builtSections);
+        if (r_is_objc_ptr(built) && builtSections > 0 &&
+            r_responds(settingsVC, "initWithRootModule:")) {
+            settingsVC = r_msg2_main(settingsVC, "initWithRootModule:",
+                                     built, 0, 0, 0);
+        } else {
+            settingsVC = r_msg2_main(settingsVC, "initWithRootSettings:",
+                                     rootSettings, 0, 0, 0);
+        }
+    } else {
+        settingsVC = r_is_objc_ptr(settingsVC)
+            ? r_msg2_main(settingsVC, "initWithRootSettings:",
+                          rootSettings, 0, 0, 0) : 0;
+    }
     if (!r_is_objc_ptr(settingsVC)) {
         log_user("[SBINTERNAL] PTUISettingsController init failed; nothing changed.\n");
         return false;
@@ -469,6 +553,98 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
                "topViewSubviews=%llu bounds=%.0fx%.0f\n",
                (unsigned long long)stackCount, (unsigned long long)top,
                (unsigned long long)topSubCount, bounds.w, bounds.h);
+        // Table-level diagnostics + visibility forcing. The measured
+        // failure had a full view hierarchy but no drawn rows, so
+        // separate: dataSource counts, table frame/alpha/hidden.
+        char topClass[128];
+        sbis_class_name(top, topClass, sizeof(topClass));
+        uint64_t table = r_is_objc_ptr(top) && r_responds(top, "tableView")
+            ? r_msg2_main(top, "tableView", 0, 0, 0, 0) : 0;
+        uint64_t dsSections = 0, dsRows0 = 0;
+        if (r_is_objc_ptr(top) &&
+            r_responds(top, "numberOfSectionsInTableView:"))
+            dsSections = r_msg2_main(top, "numberOfSectionsInTableView:",
+                                     table, 0, 0, 0);
+        if (r_is_objc_ptr(top) && dsSections > 0 &&
+            r_responds(top, "tableView:numberOfRowsInSection:"))
+            dsRows0 = r_msg2_main(top, "tableView:numberOfRowsInSection:",
+                                  table, 0, 0, 0);
+        struct { double x, y, w, h; } tableFrame = {0, 0, 0, 0};
+        double tableAlpha = -1;
+        uint64_t tableHidden = 0, dataSource = 0;
+        if (r_is_objc_ptr(table)) {
+            if (r_responds(table, "frame"))
+                r_msg2_main_struct_ret(table, "frame", &tableFrame,
+                                       sizeof(tableFrame),
+                                       NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+            if (r_responds(table, "alpha")) {
+                // alpha returns CGFloat in d0; struct-ret path reads it
+                // back as the first double of the buffer.
+                r_msg2_main_struct_ret(table, "alpha", &tableAlpha,
+                                       sizeof(tableAlpha),
+                                       NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+            }
+            if (r_responds(table, "isHidden"))
+                tableHidden = r_msg2_main(table, "isHidden", 0, 0, 0, 0);
+            if (r_responds(table, "dataSource"))
+                dataSource = r_msg2_main(table, "dataSource", 0, 0, 0, 0);
+        }
+        printf("[SBINTERNAL] diag: topVCClass=%s tableView=0x%llx "
+               "dataSource=0x%llx dsSections=%llu dsRows0=%llu "
+               "tableFrame=%.0f,%.0f %.0fx%.0f alpha=%.2f hidden=%llu\n",
+               topClass, (unsigned long long)table,
+               (unsigned long long)dataSource,
+               (unsigned long long)dsSections,
+               (unsigned long long)dsRows0,
+               tableFrame.x, tableFrame.y, tableFrame.w, tableFrame.h,
+               tableAlpha, (unsigned long long)tableHidden);
+        // Force the table visible and populated: full frame, opaque,
+        // unhidden, light appearance (PTUI cells may assume light),
+        // then reload + layout once more in the window hierarchy.
+        if (r_responds(window, "setOverrideUserInterfaceStyle:"))
+            r_msg2_main(window, "setOverrideUserInterfaceStyle:",
+                        1 /* light */, 0, 0, 0);
+        if (r_is_objc_ptr(topView)) {
+            r_msg2_main_raw(topView, "setFrame:", &bounds, sizeof(bounds),
+                            NULL, 0, NULL, 0, NULL, 0);
+            if (r_responds(topView, "setHidden:"))
+                r_msg2_main(topView, "setHidden:", 0, 0, 0, 0);
+            double one = 1.0;
+            if (r_responds(topView, "setAlpha:"))
+                r_msg2_main_raw(topView, "setAlpha:", &one, sizeof(one),
+                                NULL, 0, NULL, 0, NULL, 0);
+        }
+        if (r_is_objc_ptr(table)) {
+            r_msg2_main_raw(table, "setFrame:", &bounds, sizeof(bounds),
+                            NULL, 0, NULL, 0, NULL, 0);
+            if (r_responds(table, "setHidden:"))
+                r_msg2_main(table, "setHidden:", 0, 0, 0, 0);
+            double one = 1.0;
+            if (r_responds(table, "setAlpha:"))
+                r_msg2_main_raw(table, "setAlpha:", &one, sizeof(one),
+                                NULL, 0, NULL, 0, NULL, 0);
+            uint64_t colorCls = r_class("UIColor");
+            uint64_t bg = r_is_objc_ptr(colorCls)
+                ? r_msg2_main(colorCls, "systemBackgroundColor",
+                              0, 0, 0, 0) : 0;
+            if (r_is_objc_ptr(bg) && r_responds(table, "setBackgroundColor:"))
+                r_msg2_main(table, "setBackgroundColor:", bg, 0, 0, 0);
+            if (r_responds(table, "reloadData"))
+                r_msg2_main(table, "reloadData", 0, 0, 0, 0);
+            if (r_responds(table, "layoutIfNeeded"))
+                r_msg2_main(table, "layoutIfNeeded", 0, 0, 0, 0);
+            uint64_t visible = r_responds(table, "visibleCells")
+                ? r_msg2_main(table, "visibleCells", 0, 0, 0, 0) : 0;
+            printf("[SBINTERNAL] diag: after force visibleCells=%llu\n",
+                   (unsigned long long)sbis_count_of(visible, "count"));
+        }
+        uint64_t navBar = r_responds(settingsVC, "navigationBar")
+            ? r_msg2_main(settingsVC, "navigationBar", 0, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(navBar) && r_responds(navBar, "setHidden:"))
+            r_msg2_main(navBar, "setHidden:", 0, 0, 0, 0);
+        if (r_responds(settingsVC, "setNavigationBarHidden:animated:"))
+            r_msg2_main(settingsVC, "setNavigationBarHidden:animated:",
+                        0, 0, 0, 0);
     }
     // On-screen notice that this is the substitute overlay, not the
     // prototyped daemon scene.
