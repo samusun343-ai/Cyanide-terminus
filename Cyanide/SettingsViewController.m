@@ -64,6 +64,8 @@
 #import "tweaks/stage_manager.h"
 #import "tweaks/test_recipes.h"
 #import "tweaks/trash_ghost.h"
+#import "tweaks/xpc_probe.h"
+#import "tweaks/control_center.h"
 #import "tweaks/camera_hidden.h"
 #import "tweaks/hidden_probe.h"
 #import "tweaks/mascot.h"
@@ -717,6 +719,10 @@ static bool settings_screentime_run_pending(void)
 static NSString * const kSettingsSBInternalHideAction = @"SBInternalHideAction";
 static NSString * const kSettingsTestRecipeAction = @"TestRecipeAction";
 static NSString * const kSettingsTrashGhostProbeAction = @"TrashGhostProbeAction";
+static NSString * const kSettingsXPCProbeAction = @"XPCProbeAction";
+static NSString * const kSettingsCCPresentAction = @"CCPresentAction";
+static NSString * const kSettingsCCDismissAction = @"CCDismissAction";
+static NSString * const kSettingsDevModeProbeAction = @"DevModeProbeAction";
 static NSString * const kSettingsHiddenProbeAction = @"HiddenProbeAction";
 static NSString * const kSettingsTestRecipePendingClass = @"TestRecipePendingClass";
 static NSString * const kSettingsTestRecipePendingIncrease = @"TestRecipePendingIncrease";
@@ -11430,6 +11436,10 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runSBInternalHide = [scopedActionKeys containsObject:kSettingsSBInternalHideAction];
             BOOL runTestRecipe = [scopedActionKeys containsObject:kSettingsTestRecipeAction];
             BOOL runTrashGhostProbe = [scopedActionKeys containsObject:kSettingsTrashGhostProbeAction];
+            BOOL runXPCProbe = [scopedActionKeys containsObject:kSettingsXPCProbeAction];
+            BOOL runCCPresent = [scopedActionKeys containsObject:kSettingsCCPresentAction];
+            BOOL runCCDismiss = [scopedActionKeys containsObject:kSettingsCCDismissAction];
+            BOOL runDevModeProbe = [scopedActionKeys containsObject:kSettingsDevModeProbeAction];
             BOOL runHiddenProbe = [scopedActionKeys containsObject:kSettingsHiddenProbeAction];
             BOOL runMascot = settings_enabled_tweak_should_run(d, kSettingsMascotEnabled, springBoardPendingOnly);
             BOOL runShyLabels = settings_enabled_tweak_should_run(d, kSettingsShyLabelsEnabled, springBoardPendingOnly);
@@ -11464,6 +11474,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL cleanupDisabledSpringBoardTweaks = settings_disabled_applied_springboard_cleanup_needed(d);
             NSSet<NSString *> *scopedKeys = pendingOnly ? settings_run_only_keys() : nil;
             BOOL undoDarkTweaks = settings_dark_tweaks_undo_needed(d, scopedKeys);
+            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings || runSBInternalHide || runTestRecipe || runTrashGhostProbe || runXPCProbe || runCCPresent || runCCDismiss || runDevModeProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
             BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings || runSBInternalHide || runTestRecipe || runTrashGhostProbe || runHiddenProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
             BOOL needsSpringBoard = needsSpringBoardWork || forceSpringBoardRefresh;
 
@@ -11507,6 +11518,9 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runSBInternalHide) total++;
             if (runTestRecipe) total++;
             if (runTrashGhostProbe) total++;
+            if (runXPCProbe) total++;
+            if (runCCPresent || runCCDismiss) total++;
+            if (runDevModeProbe) total++;
             if (runHiddenProbe) total++;
             if (runMascot) total++;
             if (runShyLabels) total++;
@@ -11552,6 +11566,10 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runSBInternalHide) [enabledTweaks addObject:@"sb-internal-hide"];
             if (runTestRecipe) [enabledTweaks addObject:@"test-recipe"];
             if (runTrashGhostProbe) [enabledTweaks addObject:@"trash-ghost-probe"];
+            if (runXPCProbe) [enabledTweaks addObject:@"xpc-probe"];
+            if (runCCPresent) [enabledTweaks addObject:@"control-center-present"];
+            if (runCCDismiss) [enabledTweaks addObject:@"control-center-dismiss"];
+            if (runDevModeProbe) [enabledTweaks addObject:@"developer-mode-probe"];
             if (runHiddenProbe) [enabledTweaks addObject:@"hidden-probe"];
             if (runMascot) [enabledTweaks addObject:@"mascot"];
             if (runShyLabels) [enabledTweaks addObject:@"shylabels"];
@@ -12532,6 +12550,21 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                         bool ok = hidden_probe_in_session();
                         printf("[HIDDENPROBE] scoped probe result=%d\n", ok);
                         if (!ok) [runWarnings addObject:@"Hidden Modes Probe"];
+                    }
+
+                    if (runCCPresent || runCCDismiss) {
+                        settings_progress(&step, total, runCCPresent ? "Presenting Control Center" : "Dismissing Control Center");
+                        bool ok = control_center_set_presented_in_session(runCCPresent);
+                        printf("[CC] scoped %s result=%d\n",
+                               runCCPresent ? "present" : "dismiss", ok);
+                        if (!ok) [runWarnings addObject:@"Control Center"];
+                    }
+
+                    if (runDevModeProbe) {
+                        settings_progress(&step, total, "Probing Developer Mode daemons");
+                        bool ok = xpc_probe_developer_mode_in_session();
+                        printf("[XPCPROBE] scoped developer-mode probe result=%d\n", ok);
+                        if (!ok) [runWarnings addObject:@"Developer Mode Probe"];
                     }
 
                     if (runMascot) {
@@ -18884,6 +18917,29 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"button", @"title": @"Open Diagnostics", @"action": @"app-diagnostics" },
         @{ @"kind": @"button", @"title": @"Open Feedback Assistant", @"action": @"app-feedback" },
         @{ @"kind": @"button", @"title": @"Open Accessibility Reader", @"action": @"app-axreader" },
+        @{ @"kind": @"info", @"title": @"More hidden apps",
+           @"subtitle": @"Second wave from the 217-app audit: launchable scene/icon-pref apps whose content may be gated (feature flag, region, pairing, CarPlay scene). A refusal or an empty app is the result and is logged; shield apps, Setup, launch-prohibited and remote-view services are excluded by design." },
+        @{ @"kind": @"button", @"title": @"Open Campo", @"action": @"app2", @"bundle": @"com.apple.campo", @"label": @"Campo" },
+        @{ @"kind": @"button", @"title": @"Open Visual Intelligence (Tamale)", @"action": @"app2", @"bundle": @"com.apple.VisualIntelligenceCamera", @"label": @"Tamale" },
+        @{ @"kind": @"button", @"title": @"Open PosterBoard", @"action": @"app2", @"bundle": @"com.apple.PosterBoard", @"label": @"PosterBoard" },
+        @{ @"kind": @"button", @"title": @"Open PreviewShell", @"action": @"app2", @"bundle": @"com.apple.PreviewShell", @"label": @"PreviewShell" },
+        @{ @"kind": @"button", @"title": @"Open Sidecar", @"action": @"app2", @"bundle": @"com.apple.sidecar", @"label": @"Sidecar" },
+        @{ @"kind": @"button", @"title": @"Open Image Playground Poster", @"action": @"app2", @"bundle": @"com.apple.Posters.ImagePlaygroundPosterApp", @"label": @"ImagePlaygroundPosterApp" },
+        @{ @"kind": @"button", @"title": @"Open Barcode Scanner", @"action": @"app2", @"bundle": @"com.apple.BarcodeScanner", @"label": @"Barcode Scanner" },
+        @{ @"kind": @"button", @"title": @"Open Print Center", @"action": @"app2", @"bundle": @"com.apple.printcenter", @"label": @"Print Center" },
+        @{ @"kind": @"button", @"title": @"Open Batteries", @"action": @"app2", @"bundle": @"com.apple.Batteries", @"label": @"Batteries" },
+        @{ @"kind": @"button", @"title": @"Open Clock Angel", @"action": @"app2", @"bundle": @"com.apple.ClockAngel", @"label": @"ClockAngel" },
+        @{ @"kind": @"button", @"title": @"Open Magnifier Angel", @"action": @"app2", @"bundle": @"com.apple.accessibility.MagnifierAngel", @"label": @"MagnifierAngel" },
+        @{ @"kind": @"button", @"title": @"Open Adaptive Music", @"action": @"app2", @"bundle": @"com.apple.AdaptiveMusicApp", @"label": @"Adaptive Music" },
+        @{ @"kind": @"button", @"title": @"Open Background Activities", @"action": @"app2", @"bundle": @"com.apple.ActivityProgress.ActivityProgressUI", @"label": @"Background Activities" },
+        @{ @"kind": @"button", @"title": @"Open Check In (SafetyMonitor)", @"action": @"app2", @"bundle": @"com.apple.SafetyMonitorApp", @"label": @"SafetyMonitor" },
+        @{ @"kind": @"button", @"title": @"Open Music Recognition", @"action": @"app2", @"bundle": @"com.apple.musicrecognition", @"label": @"Music Recognition" },
+        @{ @"kind": @"button", @"title": @"Open Support Flow", @"action": @"appurl", @"url": @"supportflow://", @"label": @"SupportFlow" },
+        @{ @"kind": @"button", @"title": @"Open Exposure Notifications", @"action": @"appurl", @"url": @"ens://", @"label": @"HealthENLauncher" },
+        @{ @"kind": @"button", @"title": @"Open Family", @"action": @"appurl", @"url": @"family://", @"label": @"Family" },
+        @{ @"kind": @"button", @"title": @"Open Vehicle Settings", @"action": @"appurl", @"url": @"autoSettings://", @"label": @"Vehicle" },
+        @{ @"kind": @"button", @"title": @"Open CarPlay Settings", @"action": @"appurl", @"url": @"carplaysettings://", @"label": @"CarPlaySettings" },
+        @{ @"kind": @"button", @"title": @"Open Web (WebClip host)", @"action": @"appurl", @"url": @"webapp://", @"label": @"Web" },
     ];
 }
 
@@ -19023,6 +19079,25 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"info", @"title": @"Hidden modes gate probe",
            @"subtitle": @"Feature flags do not hold anything back here: all 4,550 flags in the 24A446 FeatureFlags plists (619 domains, including CameraCapture Video4K120/SmartCrop and IntelligenceFlow/Campo) are default-on. Hidden features are gated by capability, eligibility, internal install and entitlement instead. This read-only probe reads the SpringBoard-side gate values (internal install, Camera Control hardware/feature, always-on support) in one run so one test shows which gate is closed. It changes nothing and never uses the iPad device-class route that breaks the phone ratio." },
         @{ @"kind": @"button", @"title": @"Probe Hidden-Mode Gates (Read-Only)", @"action": @"hidden-probe" },
+    ];
+}
+
+- (NSArray<NSDictionary *> *)controlCenterRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Control Center",
+           @"subtitle": @"The Control Center UI lives inside SpringBoard (SBControlCenterController per window scene), so it can be presented and dismissed directly. Adding modules is not claimed: no module registry exists in 24A446 ControlCenterUIKit, and the data side is chronod, whose reachability the Daemon XPC Probe decides. Notification Center internal settings are in SB Internal Settings (NCUNUIKitPrototypeDomain)." },
+        @{ @"kind": @"button", @"title": @"Present Control Center", @"action": @"cc-present" },
+        @{ @"kind": @"button", @"title": @"Dismiss Control Center", @"action": @"cc-dismiss" },
+    ];
+}
+
+- (NSArray<NSDictionary *> *)developerModeRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Developer Mode & diagnostics",
+           @"subtitle": @"Five daemons only load in Developer Mode (axAudit, gputools, instruments, sysmond, swiftuitraced). This probe connects to their real mach services from SpringBoard: if they answer, Developer Mode is already on here; if none appear, it is off. Enabling Developer Mode itself is not claimed -- no enablement route exists in the extracted 24A446 material and the stock route needs a restart. Diagnostics daemons (sysdiagnose, diagnosticservicesd, enhancedloggingd) are covered by the Daemon XPC Probe." },
+        @{ @"kind": @"button", @"title": @"Probe Developer Mode Daemons (Read-Only)", @"action": @"devmode-probe" },
     ];
 }
 
@@ -19472,6 +19547,9 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionHiddenApps: return self.hiddenAppsRows;
         case SectionTestRecipes: return self.testRecipeRows;
         case SectionTrashGhost: return self.trashGhostRows;
+        case SectionXPCProbe: return self.xpcProbeRows;
+        case SectionControlCenter: return self.controlCenterRows;
+        case SectionDeveloperMode: return self.developerModeRows;
         case SectionCameraHidden: return self.cameraHiddenRows;
         case SectionHiddenProbe: return self.hiddenProbeRows;
         case SectionQuickLoader: return self.quickLoaderRows;
@@ -19513,6 +19591,9 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"Hidden Apps",        @"icon": @"eye.slash.fill",                      @"color": [UIColor systemTealColor],   @"section": @(SectionHiddenApps) },
         @{ @"title": @"Test Recipes",       @"icon": @"flask.fill",                          @"color": [UIColor systemOrangeColor], @"section": @(SectionTestRecipes) },
         @{ @"title": @"Trash Ghost Repair", @"icon": @"trash.slash.fill",                    @"color": [UIColor systemBrownColor],  @"section": @(SectionTrashGhost) },
+        @{ @"title": @"Daemon XPC Probe",   @"icon": @"antenna.radiowaves.left.and.right",   @"color": [UIColor systemBlueColor],   @"section": @(SectionXPCProbe) },
+        @{ @"title": @"Control Center",     @"icon": @"switch.2",                            @"color": [UIColor systemGrayColor],   @"section": @(SectionControlCenter) },
+        @{ @"title": @"Developer Mode",     @"icon": @"hammer.fill",                         @"color": [UIColor systemIndigoColor], @"section": @(SectionDeveloperMode) },
         @{ @"title": @"Camera Hidden Settings", @"icon": @"camera.fill",                    @"color": [UIColor systemOrangeColor], @"section": @(SectionCameraHidden) },
         @{ @"title": @"Hidden Modes Probe", @"icon": @"eye.slash.fill",                      @"color": [UIColor systemPurpleColor], @"section": @(SectionHiddenProbe) },
         @{ @"title": @"ShyLabels",            @"icon": @"eye.slash.fill",                      @"color": [UIColor systemIndigoColor], @"section": @(SectionShyLabels) },
@@ -24976,6 +25057,31 @@ void cyanide_present_contact(UIViewController *host)
         indexPath.section == SectionHiddenApps ||
         indexPath.section == SectionTestRecipes ||
         indexPath.section == SectionTrashGhost ||
+        indexPath.section == SectionXPCProbe ||
+        indexPath.section == SectionControlCenter ||
+        indexPath.section == SectionDeveloperMode) {
+        NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
+        if (![row[@"kind"] isEqualToString:@"button"]) return;
+        if ([row[@"action"] isEqualToString:@"app2"]) {
+            [self openAppWithBundleID:row[@"bundle"] label:row[@"label"]];
+        } else if ([row[@"action"] isEqualToString:@"appurl"]) {
+            [self openSettingsPageWithURLString:row[@"url"] label:row[@"label"]];
+        } else if ([row[@"action"] isEqualToString:@"cc-present"] ||
+                   [row[@"action"] isEqualToString:@"cc-dismiss"]) {
+            BOOL present = [row[@"action"] isEqualToString:@"cc-present"];
+            printf("[CC] %s requested (rcReady=%d)\n",
+                   present ? "present" : "dismiss",
+                   g_springboard_rc_ready);
+            settings_run_pending_actions_for_keys(
+                [NSSet setWithObject:present ? kSettingsCCPresentAction
+                                             : kSettingsCCDismissAction]);
+        } else if ([row[@"action"] isEqualToString:@"devmode-probe"]) {
+            printf("[XPCPROBE] developer-mode probe requested (rcReady=%d)\n",
+                   g_springboard_rc_ready);
+            settings_run_pending_actions_for_keys(
+                [NSSet setWithObject:kSettingsDevModeProbeAction]);
+        } else if ([row[@"action"] isEqualToString:@"xpc-probe"]) {
+            printf("[XPCPROBE] probe requested (rcReady=%d)\n",
         indexPath.section == SectionCameraHidden ||
         indexPath.section == SectionHiddenProbe) {
         NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];

@@ -1515,9 +1515,23 @@ static void st_err_free(uint64_t slot)
 // argCount==0) and a trailing NSError**. Returns -1 on missing
 // selector / incomplete dispatch, else 0/1. Error text (if any) is
 // copied to errorOut.
-static int st_call_bool_error(uint64_t obj, const char *sel,
-                              uint64_t arg, bool hasArg,
-                              char *errorOut, size_t errorOutLen)
+// 4097 = NSXPCConnectionInterrupted: the daemon dropped the
+// connection (cold start, restart, or listener rejection). User
+// measurement 2026-12-30 15:12 JST: several private-service reads
+// failed 4097 while isRestrictionsPasscodeSet on the same client
+// answered, so the service name / launchd registration / entitlement
+// are right (all re-checked against 24A446) and the failure is
+// per-connection, not "daemon absent". Reads retry on a fresh client;
+// writes never retry (outcome would be unknown).
+static bool st_is_interrupted(const char *errText)
+{
+    return errText && strstr(errText, "4097") != NULL;
+}
+
+static int st_call_bool_error_ex(uint64_t obj, const char *sel,
+                                 uint64_t arg, bool hasArg,
+                                 char *errorOut, size_t errorOutLen,
+                                 bool errorIsUnknown)
 {
     if (errorOut && errorOutLen) errorOut[0] = '\0';
     if (!r_is_objc_ptr(obj) || !r_responds(obj, sel)) {
@@ -1542,8 +1556,26 @@ static int st_call_bool_error(uint64_t obj, const char *sel,
         return -1;
     }
     if (hasError && errorOut && errorOutLen)
-        snprintf(errorOut, errorOutLen, "%s", errText);
+        snprintf(errorOut, errorOutLen, "%s%s", errText,
+                 st_is_interrupted(errText)
+                     ? " (XPC interrupted; daemon may have restarted - "
+                       "read current values before retrying)"
+                     : "");
+    // An error means the value is unknown, not 0. Returning the raw
+    // 0 here made failed reads look like real "no" values in the
+    // verdict (2026-12-30 measurement). verifyPIN is the one caller
+    // that needs the raw 0 (wrong PIN may also set an error); it
+    // maps 4097 to unknown itself.
+    if (hasError && errorIsUnknown) return -1;
     return (ret & 1) ? 1 : 0;
+}
+
+static int st_call_bool_error(uint64_t obj, const char *sel,
+                              uint64_t arg, bool hasArg,
+                              char *errorOut, size_t errorOutLen)
+{
+    return st_call_bool_error_ex(obj, sel, arg, hasArg, errorOut,
+                                 errorOutLen, true);
 }
 
 // Synchronous object-returning method with trailing NSError**.
@@ -1593,6 +1625,61 @@ static int st_bool_property(uint64_t obj, const char *sel)
 
 static const char *st_yn(int v) { return v < 0 ? "unknown" : (v ? "yes" : "no"); }
 
+// Read-only retry on 4097 with a FRESH client each attempt (an
+// interrupted NSXPCConnection may stay poisoned; a new
+// STPrivateServiceClient builds a new connection in init, confirmed
+// in the 24A446 binary). Bounded: 3 attempts, 300ms apart. Writes do
+// not use these helpers.
+static int st_read_bool_retry(const char *className, const char *sel,
+                              char *errorOut, size_t errorOutLen)
+{
+    int ret = -1;
+    for (int attempt = 1; attempt <= 3; attempt++) {
+        uint64_t client = st_new_client(className);
+        if (!client) return -1;
+        ret = st_call_bool_error(client, sel, 0, false,
+                                 errorOut, errorOutLen);
+        if (ret >= 0 || !st_is_interrupted(errorOut) || attempt == 3)
+            return ret;
+        printf("[SCREENTIME] diag: %s interrupted (4097), retry %d/3 "
+               "on a fresh %s\n", sel, attempt + 1, className);
+        usleep(300000);
+    }
+    return ret;
+}
+
+// Object read with the same retry. *answered is true when the daemon
+// replied without error, even if the reply object is nil (nil
+// NSNumber = value not configured, which is an answer, not a
+// failure - appAndWebsiteActivityEnabledWithError: on 2026-12-30).
+static uint64_t st_read_obj_retry(const char *className, const char *sel,
+                                  bool startSettingsClient,
+                                  bool *answered,
+                                  char *errorOut, size_t errorOutLen)
+{
+    if (answered) *answered = false;
+    for (int attempt = 1; attempt <= 3; attempt++) {
+        uint64_t client = st_new_client(className);
+        if (!client) return 0;
+        if (startSettingsClient && r_responds(client, "startSynchronously"))
+            r_msg2_main(client, "startSynchronously", 0, 0, 0, 0);
+        char err[256] = {0};
+        uint64_t ret = st_call_obj_error(client, sel, err, sizeof(err));
+        if (!err[0]) {
+            if (answered) *answered = true;
+            if (errorOut && errorOutLen) errorOut[0] = '\0';
+            return ret;
+        }
+        if (errorOut && errorOutLen)
+            snprintf(errorOut, errorOutLen, "%s", err);
+        if (!st_is_interrupted(err) || attempt == 3) return 0;
+        printf("[SCREENTIME] diag: %s interrupted (4097), retry %d/3 "
+               "on a fresh %s\n", sel, attempt + 1, className);
+        usleep(300000);
+    }
+    return 0;
+}
+
 bool sb_screentime_read_state_in_session(ScreenTimeSettingsState *out)
 {
     if (!out) return false;
@@ -1604,41 +1691,70 @@ bool sb_screentime_read_state_in_session(ScreenTimeSettingsState *out)
     out->shareAcrossDevices = -999;
 
     st_dlopen_core();
-    uint64_t priv = st_new_client("STPrivateServiceClient");
     char err[256] = {0};
-    if (priv) {
-        // isScreenTimeEnabledForLocalUserWithError: returns NSNumber*
-        // (it lives on STPrivateServiceClient, not STManagementState;
-        // the earlier probe called it on the wrong class).
-        uint64_t enabledNum = st_call_obj_error(
-            priv, "isScreenTimeEnabledForLocalUserWithError:",
-            err, sizeof(err));
-        out->enabled = st_number_bool(enabledNum);
-        if (out->enabled >= 0) out->ok = true;
-        else if (err[0]) st_set_error(out->error, sizeof(out->error), err);
-        out->passcodeSet = st_call_bool_error(
-            priv, "isRestrictionsPasscodeSetWithError:", 0, false,
-            err, sizeof(err));
-        out->needsPasscode = st_call_bool_error(
-            priv, "needsToSetRestrictionsPasscodeWithError:", 0, false,
-            err, sizeof(err));
-        // DSID nil = local user attempt; failure leaves unknown.
-        if (r_responds(priv, "isContentPrivacyEnabledForDSID:error:")) {
-            uint64_t slot = st_err_slot();
-            uint64_t ret = r_msg2_main(
-                priv, "isContentPrivacyEnabledForDSID:error:", 0, slot, 0, 0);
-            char e2[256] = {0};
-            bool hasError = st_err_read(slot, e2, sizeof(e2));
-            st_err_free(slot);
-            printf("[SCREENTIME] diag: isContentPrivacyEnabled(local) "
-                   "ret=%llu error=%s\n",
-                   (unsigned long long)(ret & 1),
-                   hasError ? e2 : "(none)");
-            if (!hasError && r_last_main_ok())
-                out->contentPrivacy = (ret & 1) ? 1 : 0;
+    // Private-service reads, each retried on 4097 with a fresh client.
+    // Partial success is a result, not a failure: ok/known below count
+    // answered items out of 10, unknowns stay unknown.
+    bool enabledAnswered = false;
+    uint64_t enabledNum = st_read_obj_retry(
+        "STPrivateServiceClient",
+        "isScreenTimeEnabledForLocalUserWithError:", false,
+        &enabledAnswered, err, sizeof(err));
+    out->enabled = st_number_bool(enabledNum);
+    if (out->enabled < 0 && err[0])
+        st_set_error(out->error, sizeof(out->error), err);
+    if (out->enabled < 0) {
+        // Alternate route in the same framework: STManagementState's
+        // migrated-state read. Different selector, same daemon-owned
+        // truth; labelled in diag, never silently substituted.
+        char aerr[256] = {0};
+        int alt = st_read_bool_retry(
+            "STManagementState", "newScreenTimeEnabledAndMigratedWithError:",
+            aerr, sizeof(aerr));
+        printf("[SCREENTIME] diag: alternate enabled read "
+               "newScreenTimeEnabledAndMigrated=%d error=%s\n",
+               alt, aerr[0] ? aerr : "(none)");
+        if (alt >= 0) {
+            out->enabled = alt;
+            out->error[0] = '\0';
         }
-        uint64_t policies = st_call_obj_error(
-            priv, "communicationPoliciesWithError:", err, sizeof(err));
+    }
+    out->passcodeSet = st_read_bool_retry(
+        "STPrivateServiceClient", "isRestrictionsPasscodeSetWithError:",
+        err, sizeof(err));
+    out->needsPasscode = st_read_bool_retry(
+        "STPrivateServiceClient", "needsToSetRestrictionsPasscodeWithError:",
+        err, sizeof(err));
+    // DSID nil = local user attempt; failure leaves unknown. Retried
+    // on 4097 with a fresh client like the other private reads.
+    for (int attempt = 1; attempt <= 3; attempt++) {
+        uint64_t priv = st_new_client("STPrivateServiceClient");
+        if (!priv || !r_responds(priv, "isContentPrivacyEnabledForDSID:error:"))
+            break;
+        uint64_t slot = st_err_slot();
+        uint64_t ret = r_msg2_main(
+            priv, "isContentPrivacyEnabledForDSID:error:", 0, slot, 0, 0);
+        char e2[256] = {0};
+        bool hasError = st_err_read(slot, e2, sizeof(e2));
+        st_err_free(slot);
+        printf("[SCREENTIME] diag: isContentPrivacyEnabled(local) "
+               "ret=%llu error=%s\n",
+               (unsigned long long)(ret & 1),
+               hasError ? e2 : "(none)");
+        if (!hasError && r_last_main_ok()) {
+            out->contentPrivacy = (ret & 1) ? 1 : 0;
+            break;
+        }
+        if (!st_is_interrupted(e2) || attempt == 3) break;
+        printf("[SCREENTIME] diag: isContentPrivacyEnabled interrupted "
+               "(4097), retry %d/3 on a fresh client\n", attempt + 1);
+        usleep(300000);
+    }
+    {
+        bool policiesAnswered = false;
+        uint64_t policies = st_read_obj_retry(
+            "STPrivateServiceClient", "communicationPoliciesWithError:",
+            false, &policiesAnswered, err, sizeof(err));
         if (policies && r_responds(policies, "description")) {
             char desc[256] = {0};
             uint64_t d = r_msg2_main(policies, "description", 0, 0, 0, 0);
@@ -1647,43 +1763,162 @@ bool sb_screentime_read_state_in_session(ScreenTimeSettingsState *out)
         }
     }
 
-    uint64_t settings = st_new_client("ScreenTimeSettingsServiceClient");
-    if (settings) {
-        if (r_responds(settings, "startSynchronously"))
-            r_msg2_main(settings, "startSynchronously", 0, 0, 0, 0);
-        out->newPasscodeConfigured =
-            st_bool_property(settings, "isPasscodeConfigured");
-        out->communicationPolicy =
-            st_long_property(settings, "communicationPolicy");
-        out->communicationWhileLimited =
-            st_long_property(settings, "communicationPolicyWhileLimited");
-        out->shareAcrossDevices =
-            st_long_property(settings, "shareAcrossDevices");
-        out->communicationSafety =
-            st_bool_property(settings, "communicationSafetyEnabled");
-        uint64_t activity = st_call_obj_error(
-            settings, "appAndWebsiteActivityEnabledWithError:",
-            err, sizeof(err));
-        out->appWebsiteActivity = st_number_bool(activity);
+    // New settings service. Properties are Swift computed values over
+    // the fetched settings; if the service did not answer, they are
+    // defaults (0), not values, so they are only trusted when the
+    // appAndWebsiteActivity read was answered (nil reply counts: it
+    // means "not configured", as measured 2026-12-30).
+    bool activityAnswered = false;
+    uint64_t activity = st_read_obj_retry(
+        "ScreenTimeSettingsServiceClient",
+        "appAndWebsiteActivityEnabledWithError:", true,
+        &activityAnswered, err, sizeof(err));
+    out->appWebsiteActivity = st_number_bool(activity);
+    if (activityAnswered) {
+        uint64_t settings = st_new_client("ScreenTimeSettingsServiceClient");
+        if (settings) {
+            if (r_responds(settings, "startSynchronously"))
+                r_msg2_main(settings, "startSynchronously", 0, 0, 0, 0);
+            out->newPasscodeConfigured =
+                st_bool_property(settings, "isPasscodeConfigured");
+            out->communicationPolicy =
+                st_long_property(settings, "communicationPolicy");
+            out->communicationWhileLimited =
+                st_long_property(settings, "communicationPolicyWhileLimited");
+            out->shareAcrossDevices =
+                st_long_property(settings, "shareAcrossDevices");
+            out->communicationSafety =
+                st_bool_property(settings, "communicationSafetyEnabled");
+            printf("[SCREENTIME] diag: settings client "
+                   "userHasMigrated=%d userIsManaged=%d "
+                   "userManagement=%ld\n",
+                   st_bool_property(settings, "userHasMigrated"),
+                   st_bool_property(settings, "userIsManaged"),
+                   st_long_property(settings, "userManagement"));
+        }
+    } else if (err[0] && !out->error[0]) {
+        st_set_error(out->error, sizeof(out->error), err);
     }
 
+    // Detail read (2026-12-30 re-verification): Content & Privacy
+    // detail values ARE synchronously readable via
+    // STManagementState restrictionsForUserDSID:error: (STRestrictions,
+    // 20 properties in 24A446); Downtime on/off via STDowntimeClient
+    // isDowntimeEnabledForUserID: (userID form unverified, nil tried
+    // and the outcome reported, never guessed). Writes for these
+    // remain without a synchronous client API (see audit).
+    {
+        char derr[256] = {0};
+        uint64_t restr = 0;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            uint64_t mgmt = st_new_client("STManagementState");
+            if (!mgmt ||
+                !r_responds(mgmt, "restrictionsForUserDSID:error:"))
+                break;
+            uint64_t slot = st_err_slot();
+            restr = r_msg2_main(mgmt, "restrictionsForUserDSID:error:",
+                                0, slot, 0, 0);
+            bool hasError = st_err_read(slot, derr, sizeof(derr));
+            st_err_free(slot);
+            printf("[SCREENTIME] diag: restrictionsForUserDSID(local) "
+                   "ret=0x%llx completed=%d error=%s\n",
+                   (unsigned long long)restr, r_last_main_ok(),
+                   hasError ? derr : "(none)");
+            if (!hasError && r_last_main_ok()) break;
+            restr = 0;
+            if (!st_is_interrupted(derr) || attempt == 3) break;
+            printf("[SCREENTIME] diag: restrictions interrupted (4097), "
+                   "retry %d/3 on a fresh client\n", attempt + 1);
+            usleep(300000);
+        }
+        long downtime = -999;
+        uint64_t dtc = st_new_client("STDowntimeClient");
+        if (dtc && r_responds(dtc, "isDowntimeEnabledForUserID:")) {
+            uint64_t ret = r_msg2_main(dtc, "isDowntimeEnabledForUserID:",
+                                       0, 0, 0, 0);
+            if (r_last_main_ok()) downtime = (ret & 1) ? 1 : 0;
+            printf("[SCREENTIME] diag: isDowntimeEnabledForUserID(nil) "
+                   "ret=%llu completed=%d\n",
+                   (unsigned long long)(ret & 1), r_last_main_ok());
+        }
+        if (r_is_objc_ptr(restr)) {
+            snprintf(out->detail, sizeof(out->detail),
+                "Downtime active: %s. Content & Privacy detail: "
+                "enabled=%s installApps=%ld deleteApps=%ld "
+                "inAppPurchases=%ld musicVideos=%ld musicProfiles=%ld "
+                "explicitBooks=%ld explicitMedia=%ld webFilterState=%llu "
+                "avatarNickname=%ld privateMessaging=%ld "
+                "profilePrivacy=%ld webSearchSiri=%ld "
+                "explicitLanguageSiri=%ld externalIntelligence=%ld "
+                "writingTools=%ld imageCreation=%ld. "
+                "(Enum meanings unverified; raw daemon values.)",
+                downtime == -999 ? "unknown" : st_yn((int)downtime),
+                st_yn(st_bool_property(restr, "isEnabled")),
+                st_long_property(restr, "allowInstallingApps"),
+                st_long_property(restr, "allowDeletingApps"),
+                st_long_property(restr, "allowInAppPurchases"),
+                st_long_property(restr, "allowMusicVideos"),
+                st_long_property(restr, "allowMusicProfiles"),
+                st_long_property(restr, "allowExplicitBooks"),
+                st_long_property(restr, "allowExplicitMediaContent"),
+                (unsigned long long)st_long_property(restr,
+                                                     "webFilterState"),
+                st_long_property(restr, "allowAvatarAndNicknameChanges"),
+                st_long_property(restr, "allowPrivateMessaging"),
+                st_long_property(restr, "allowProfilePrivacyChanges"),
+                st_long_property(restr, "allowWebContentSearchInSiri"),
+                st_long_property(restr, "allowExplicitLanguageInSiri"),
+                st_long_property(restr,
+                                 "allowExternalIntelligenceIntegrations"),
+                st_long_property(restr, "allowWritingTools"),
+                st_long_property(restr, "allowImageCreation"));
+        } else {
+            snprintf(out->detail, sizeof(out->detail),
+                "Downtime active: %s. Content & Privacy detail: "
+                "unreadable (%s).",
+                downtime == -999 ? "unknown" : st_yn((int)downtime),
+                derr[0] ? derr : "restrictions object unavailable");
+        }
+        printf("[SCREENTIME] diag detail: %s\n", out->detail);
+    }
+
+    // Denominator: 10 values. appWebsite nil-but-answered counts as
+    // answered (not configured); its field stays -1 = unknown value.
+    int known = (out->enabled >= 0) + (out->passcodeSet >= 0) +
+                (out->needsPasscode >= 0) + (activityAnswered ? 1 : 0) +
+                (out->newPasscodeConfigured >= 0) +
+                (out->communicationPolicy != -999) +
+                (out->communicationWhileLimited != -999) +
+                (out->shareAcrossDevices != -999) +
+                (out->communicationSafety >= 0) +
+                (out->contentPrivacy >= 0);
+    out->ok = known > 0;
     snprintf(out->summary, sizeof(out->summary),
-             "Screen Time: %s. Passcode set: %s. Needs passcode: %s. "
+             "Screen Time (%d/10 values read): %s. Passcode set: %s. "
+             "Needs passcode: %s. "
              "App & Website Activity: %s. Content & Privacy: %s. "
              "Communication policy: %ld (while limited: %ld). "
              "Share across devices: %ld. Communication safety: %s.%s%s",
+             known,
              st_yn(out->enabled), st_yn(out->passcodeSet),
-             st_yn(out->needsPasscode), st_yn(out->appWebsiteActivity),
+             st_yn(out->needsPasscode),
+             activityAnswered && out->appWebsiteActivity < 0
+                 ? "not configured"
+                 : st_yn(out->appWebsiteActivity),
              st_yn(out->contentPrivacy), out->communicationPolicy,
              out->communicationWhileLimited, out->shareAcrossDevices,
              st_yn(out->communicationSafety),
              out->error[0] ? " Error: " : "",
              out->error[0] ? out->error : "");
-    printf("[SCREENTIME] diag verdict: ok=%d enabled=%d passcodeSet=%d "
-           "needsPasscode=%d appWebsite=%d newPasscode=%d commPolicy=%ld "
+    printf("[SCREENTIME] diag verdict: ok=%d known=%d/10 enabled=%d "
+           "passcodeSet=%d "
+           "needsPasscode=%d appWebsite=%d appWebsiteAnswered=%d "
+           "newPasscode=%d commPolicy=%ld "
            "commLimited=%ld share=%ld commSafety=%d contentPrivacy=%d\n",
-           out->ok, out->enabled, out->passcodeSet, out->needsPasscode,
-           out->appWebsiteActivity, out->newPasscodeConfigured,
+           out->ok, known, out->enabled, out->passcodeSet,
+           out->needsPasscode,
+           out->appWebsiteActivity, activityAnswered,
+           out->newPasscodeConfigured,
            out->communicationPolicy, out->communicationWhileLimited,
            out->shareAcrossDevices, out->communicationSafety,
            out->contentPrivacy);
@@ -1696,8 +1931,10 @@ bool sb_screentime_probe_in_session(void)
     ScreenTimeSettingsState state;
     bool ok = sb_screentime_read_state_in_session(&state);
     log_user("[SCREENTIME] Probe done (read-only, nothing changed): %s\n",
-             ok ? "daemon reachable from SpringBoard"
-                : "daemon NOT reachable from SpringBoard");
+             ok ? "daemon answered at least part of the read from "
+                  "SpringBoard (see known=n/10 in the verdict line)"
+                : "daemon did not answer any part of the read from "
+                  "SpringBoard");
     return ok;
 }
 
@@ -1720,9 +1957,11 @@ static int st_verify_pin(uint64_t settings, const char *pin,
         st_set_error(errorOut, errorOutLen, "could not build PIN string");
         return -1;
     }
-    int ret = st_call_bool_error(settings, "verifyPIN:error:", pinStr, true,
-                                 errorOut, errorOutLen);
+    int ret = st_call_bool_error_ex(settings, "verifyPIN:error:", pinStr,
+                                    true, errorOut, errorOutLen, false);
     r_release(pinStr);
+    // A dropped connection is not a wrong PIN.
+    if (ret == 0 && errorOut && st_is_interrupted(errorOut)) return -1;
     return ret;
 }
 
@@ -1741,6 +1980,12 @@ bool sb_screentime_change_passcode_in_session(const char *currentPin,
     if (!settings) {
         st_set_error(errorOut, errorOutLen,
                      "ScreenTimeSettingsServiceClient unavailable");
+        return false;
+    }
+    if (before.passcodeSet < 0 && before.newPasscodeConfigured < 0) {
+        st_set_error(errorOut, errorOutLen,
+                     "could not read whether a passcode is set; "
+                     "nothing changed");
         return false;
     }
     if (before.passcodeSet == 1 || before.newPasscodeConfigured == 1) {
@@ -2000,4 +2245,166 @@ bool sb_screentime_block_test_apps_in_session(bool blocked)
              "app set. This is not real Screen Time state; a respring "
              "clears it.\n", blocked ? "BLOCKED" : "unblocked");
     return true;
+}
+
+int sb_screentime_verify_passcode_in_session(const char *pin,
+                                             char *resultOut,
+                                             size_t resultOutLen)
+{
+    if (!pin || !pin[0]) {
+        st_set_error(resultOut, resultOutLen, "no passcode entered");
+        return -1;
+    }
+    uint64_t settings = st_settings_client_started();
+    if (!settings) {
+        st_set_error(resultOut, resultOutLen,
+                     "ScreenTimeSettingsServiceClient unavailable");
+        return -1;
+    }
+    char err[256] = {0};
+    int ret = st_verify_pin(settings, pin, err, sizeof(err));
+    // Attempt status (failure count / next attempt allowed) has no
+    // synchronous route in 24A446: the client API is
+    // fetchPINAttemptStatus: (completion block), the old private API
+    // is likewise block-based, and the daemon's synchronous
+    // fetchPINAuthenticationAttemptStatusForUser:error: takes an
+    // opaque Swift XPC parameter remotecall cannot construct. The
+    // daemon error above is where a timeout surfaces; say so plainly.
+    const char *attemptNote =
+        "Attempt count / timeout end: not readable (block-only client "
+        "API in 24A446; see audit).";
+    if (resultOut && resultOutLen) {
+        if (ret == 1)
+            snprintf(resultOut, resultOutLen,
+                     "Passcode matches the current Screen Time passcode. %s",
+                     attemptNote);
+        else if (ret == 0)
+            snprintf(resultOut, resultOutLen,
+                     "Passcode does NOT match.%s%s %s",
+                     err[0] ? " Daemon: " : "", err, attemptNote);
+        else
+            snprintf(resultOut, resultOutLen,
+                     "Could not verify: %s %s",
+                     err[0] ? err : "unknown error", attemptNote);
+    }
+    log_user("[SCREENTIME] Passcode verify: %s.\n",
+             ret == 1 ? "match" : (ret == 0 ? "mismatch" : "unknown"));
+    return ret;
+}
+
+// Hex-encode a remote NSData (bounded). Returns bytes written.
+static size_t st_data_hex(uint64_t data, char *out, size_t outLen)
+{
+    if (!out || outLen < 3) return 0;
+    out[0] = '\0';
+    if (!r_is_objc_ptr(data) || !r_responds(data, "length") ||
+        !r_responds(data, "bytes"))
+        return 0;
+    uint64_t len = r_msg2_main(data, "length", 0, 0, 0, 0);
+    uint64_t bytes = r_msg2_main(data, "bytes", 0, 0, 0, 0);
+    if (!len || len > 256 || !bytes) return 0;
+    unsigned char buf[256];
+    if (!remote_read(bytes, buf, len)) return 0;
+    size_t w = 0;
+    for (uint64_t i = 0; i < len && w + 2 < outLen; i++)
+        w += (size_t)snprintf(out + w, outLen - w, "%02x", buf[i]);
+    return w;
+}
+
+bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
+                                                   size_t resultOutLen)
+{
+    if (!resultOut || !resultOutLen) return false;
+    resultOut[0] = '\0';
+    // SettingsFoundation is LC_LOAD_DYLIB-linked into SpringBoard
+    // (24A446); dlopen anyway so a missing class is a reported
+    // outcome, not a crash. Class methods confirmed in the extracted
+    // SettingsFoundation binary.
+    uint64_t path = r_alloc_str(
+        "/System/Library/PrivateFrameworks/SettingsFoundation.framework/"
+        "SettingsFoundation");
+    if (path) {
+        r_dlsym_call(R_TIMEOUT, "dlopen", path, 2 /* RTLD_NOW */,
+                     0, 0, 0, 0, 0, 0);
+        r_free(path);
+    }
+    uint64_t cls = r_class("SFRestrictionsPasscodeController");
+    if (!r_is_objc_ptr(cls)) {
+        st_set_error(resultOut, resultOutLen,
+                     "SFRestrictionsPasscodeController unavailable in "
+                     "SpringBoard");
+        return false;
+    }
+    char stored[64] = {0};
+    bool haveStored = false;
+    if (r_responds(cls, "_keychainPasswordForRestrictions")) {
+        uint64_t pw = r_msg2_main(cls, "_keychainPasswordForRestrictions",
+                                  0, 0, 0, 0);
+        if (r_is_objc_ptr(pw) && r_last_main_ok())
+            haveStored = r_read_nsstring(pw, stored, sizeof(stored));
+        printf("[SCREENTIME] diag: keychain passcode present=%d "
+               "length=%zu (value not logged)\n",
+               haveStored, strlen(stored));
+    }
+    char hashHex[600] = {0}, saltHex[600] = {0};
+    bool haveHash = false, haveSalt = false;
+    if (r_responds(cls, "hasHashAndSaltLegacyPassword")) {
+        uint64_t has = r_msg2_main(cls, "hasHashAndSaltLegacyPassword",
+                                   0, 0, 0, 0);
+        printf("[SCREENTIME] diag: legacy hash+salt present=%llu\n",
+               (unsigned long long)(has & 1));
+    }
+    if (r_responds(cls, "hashForHashAndSaltLegacyRestrictions")) {
+        uint64_t h = r_msg2_main(cls,
+            "hashForHashAndSaltLegacyRestrictions", 0, 0, 0, 0);
+        haveHash = st_data_hex(h, hashHex, sizeof(hashHex)) > 0;
+        if (!haveHash && r_is_objc_ptr(h) && r_responds(h, "description")) {
+            uint64_t d = r_msg2_main(h, "description", 0, 0, 0, 0);
+            if (r_is_objc_ptr(d))
+                haveHash = r_read_nsstring(d, hashHex, sizeof(hashHex));
+        }
+    }
+    if (r_responds(cls, "saltForHashAndSaltLegacyRestrictions")) {
+        uint64_t sdata = r_msg2_main(cls,
+            "saltForHashAndSaltLegacyRestrictions", 0, 0, 0, 0);
+        haveSalt = st_data_hex(sdata, saltHex, sizeof(saltHex)) > 0;
+        if (!haveSalt && r_is_objc_ptr(sdata) &&
+            r_responds(sdata, "description")) {
+            uint64_t d = r_msg2_main(sdata, "description", 0, 0, 0, 0);
+            if (r_is_objc_ptr(d))
+                haveSalt = r_read_nsstring(d, saltHex, sizeof(saltHex));
+        }
+    }
+    // Cross-check the stored value once against the daemon so the UI
+    // can label it current vs stale legacy. One verification of this
+    // device's own stored value; no guessing, no recovery search.
+    int verified = -1;
+    if (haveStored) {
+        uint64_t settings = st_settings_client_started();
+        char err[256] = {0};
+        if (settings) verified = st_verify_pin(settings, stored,
+                                               err, sizeof(err));
+        printf("[SCREENTIME] diag: stored passcode verify=%d\n", verified);
+    }
+    snprintf(resultOut, resultOutLen,
+             "Stored passcode (Keychain, this device only): %s%s. "
+             "Legacy hash: %s. Legacy salt: %s. "
+             "Shown in memory only; not logged or saved.",
+             haveStored ? stored : "(none found)",
+             haveStored ? (verified == 1
+                               ? " (verified: matches current passcode)"
+                               : (verified == 0
+                                      ? " (does NOT match current "
+                                        "passcode; stale legacy value)"
+                                      : " (match unverified)"))
+                        : "",
+             haveHash ? hashHex : "(none)",
+             haveSalt ? saltHex : "(none)");
+    memset(stored, 0, sizeof(stored));
+    log_user("[SCREENTIME] Stored passcode read: present=%s, "
+             "legacyHash=%s, legacySalt=%s, verified=%s. "
+             "Value shown on screen only, not logged.\n",
+             haveStored ? "yes" : "no", haveHash ? "yes" : "no",
+             haveSalt ? "yes" : "no", st_yn(verified));
+    return haveStored || haveHash || haveSalt;
 }

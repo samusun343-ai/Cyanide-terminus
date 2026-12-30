@@ -41,7 +41,8 @@ void sb_internal_settings_forget_remote_state(void);
 // readback and failures are reported, never silently substituted.
 // Passcodes are never stored or logged.
 typedef struct {
-    bool ok;                 // at least the private-service read worked
+    bool ok;                 // at least one of the 10 values was read
+                             // (partial success counts; see summary)
     int enabled;             // -1 unknown, else 0/1
     int passcodeSet;
     int needsPasscode;
@@ -53,6 +54,7 @@ typedef struct {
     long communicationWhileLimited;
     long shareAcrossDevices;
     char summary[640];
+    char detail[1400];   // restrictions/downtime detail read (no secrets)
     char error[256];
 } ScreenTimeSettingsState;
 bool sb_screentime_read_state_in_session(ScreenTimeSettingsState *out);
@@ -85,5 +87,33 @@ bool sb_screentime_set_communication_safety_in_session(bool enabled,
 // does not touch ScreenTimeAgent or the settings store, and a
 // respring clears it. Blocks/unblocks the recipe's default app set.
 bool sb_screentime_block_test_apps_in_session(bool blocked);
+// Verify one user-entered passcode against the daemon (verifyPIN:).
+// Returns 1 match, 0 mismatch, -1 could not verify. resultOut gets a
+// human-readable outcome incl. the daemon error (timeout surfaces
+// there). Attempt count / next-attempt time are NOT returned: every
+// 24A446 route to them is completion-block based
+// (fetchPINAttemptStatus:, restrictionsPasscodeEntryAttemptCount...)
+// or an opaque Swift XPC parameter, and remotecall cannot construct
+// either; that missing part is stated in resultOut, not faked.
+int sb_screentime_verify_passcode_in_session(const char *pin,
+                                             char *resultOut,
+                                             size_t resultOutLen);
+// Read this device's own stored Screen Time passcode material for
+// on-device display only. 24A446 storage (real binaries): the current
+// passcode is kept as a plaintext Keychain generic password
+// (service "ParentalControls", account "user", default access group
+// "apple" -- SpringBoard and ScreenTimeAgent both hold it first, and
+// SpringBoard links SettingsFoundation), read via
+// +[SFRestrictionsPasscodeController _keychainPasswordForRestrictions];
+// the legacy form is hash+salt in CFPreferences domain
+// com.apple.restrictionspassword (RestrictionsPasswordKey/Salt, HMAC-
+// SHA1), read via +hashForHashAndSaltLegacyRestrictions /
+// +saltForHashAndSaltLegacyRestrictions and shown as hex. The stored
+// value is cross-checked once with verifyPIN: so a stale legacy value
+// is labelled as such. resultOut is caller memory only: the value is
+// never logged, never written to defaults, and the legacy
+// pinFromHashAndSaltLegacyPassword brute-force recovery is NOT used.
+bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
+                                                   size_t resultOutLen);
 
 #endif /* sb_internal_settings_h */
