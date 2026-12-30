@@ -8,7 +8,8 @@
 // Rendering is SceneKit (dlopened in SpringBoard; not linked there).
 // The default mascot is built from SceneKit primitives (no third-party
 // model assets); the user can replace it with their own model file
-// (.scn/.dae/.obj via SCNScene sceneWithURL:). Movement is a
+// (.scn/.dae/.obj/.usdz via SCNScene sceneWithURL:; .glb/.gltf are
+// converted app-side to .scn first). Movement is a
 // CAKeyframeAnimation walk along the bottom edge plus a bob, so it keeps
 // running in SpringBoard after Cyanide detaches. Tap makes it jump
 // (gesture recognizer -> NSInvocation). Dragging is not possible without

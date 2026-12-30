@@ -6,8 +6,7 @@
 //  (24A446 macho info: QuartzCore + ShellSceneKit only), so it is dlopened
 //  in SpringBoard. RealityKit was rejected: AR-oriented, heavier, and its
 //  view/entity construction needs more struct-heavy calls than SceneKit's
-//  node graph for the same result. glTF is not supported by either
-//  framework; convert to .scn/.dae/.obj/.usdz first.
+//  node graph for the same result. glTF/GLB is converted app-side to .scn (see m_gltf_convert).
 //
 //  The overlay is a small UIWindow (mascot-sized, so touches elsewhere pass
 //  through naturally) at window level 1600 in the key window's scene: above
@@ -269,6 +268,644 @@ bool mascot_stop_in_session(void)
 
 void mascot_forget_remote_state(void) {}
 
+
+// ---------------------------------------------------------------------------
+// glTF / GLB support (app-side conversion).
+//
+// SceneKit/ModelIO cannot read glTF, so a .glb/.gltf model is converted
+// locally in Cyanide to a .scn next to the imported file, and SpringBoard
+// then loads that .scn through the existing path. Static geometry, node
+// hierarchy/transforms, PBR base color (factor + embedded/external texture),
+// normals, UVs and vertex colors are carried over. Skinning, morph targets
+// and glTF animations are not converted (bind/static pose only) and are
+// counted in the diag line so the loss is explicit, never silent.
+
+#import <dlfcn.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+
+typedef struct { float m[16]; } MascotMat4; // column-major, SCNMatrix4 layout
+
+static MascotMat4 m_mat_identity(void)
+{
+    MascotMat4 r = {{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}};
+    return r;
+}
+
+static MascotMat4 m_mat_mul(MascotMat4 a, MascotMat4 b) // a * b
+{
+    MascotMat4 r;
+    for (int c = 0; c < 4; c++)
+        for (int row = 0; row < 4; row++) {
+            float s = 0;
+            for (int k = 0; k < 4; k++) s += a.m[k * 4 + row] * b.m[c * 4 + k];
+            r.m[c * 4 + row] = s;
+        }
+    return r;
+}
+
+static void m_mat_point(MascotMat4 m, float x, float y, float z, float out[3])
+{
+    out[0] = m.m[0] * x + m.m[4] * y + m.m[8] * z + m.m[12];
+    out[1] = m.m[1] * x + m.m[5] * y + m.m[9] * z + m.m[13];
+    out[2] = m.m[2] * x + m.m[6] * y + m.m[10] * z + m.m[14];
+}
+
+typedef struct {
+    NSDictionary *json;
+    NSArray<NSData *> *buffers;
+    NSString *baseDir;
+    NSMutableArray *materialCache; // id or NSNull per material index
+    long meshes, prims, verts, tris, textures, skipped;
+    long skins, animations, morphs;
+    float bbMin[3], bbMax[3];
+    BOOL bbValid;
+} MascotGLTF;
+
+static NSArray *m_gltf_arr(NSDictionary *d, NSString *k)
+{
+    id v = d[k];
+    return [v isKindOfClass:NSArray.class] ? v : nil;
+}
+static NSDictionary *m_gltf_dict(id v)
+{
+    return [v isKindOfClass:NSDictionary.class] ? v : nil;
+}
+static long m_gltf_long(NSDictionary *d, NSString *k, long def)
+{
+    id v = d[k];
+    return [v isKindOfClass:NSNumber.class] ? [v longValue] : def;
+}
+static float m_gltf_float_at(NSArray *a, NSUInteger i, float def)
+{
+    if (!a || i >= a.count || ![a[i] isKindOfClass:NSNumber.class]) return def;
+    return [a[i] floatValue];
+}
+
+static NSData *m_gltf_uri_data(NSString *uri, NSString *baseDir)
+{
+    if (!uri.length) return nil;
+    if ([uri hasPrefix:@"data:"]) {
+        NSRange comma = [uri rangeOfString:@","];
+        if (comma.location == NSNotFound) return nil;
+        NSString *b64 = [uri substringFromIndex:comma.location + 1];
+        return [[NSData alloc] initWithBase64EncodedString:b64
+            options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    }
+    NSString *rel = [uri stringByRemovingPercentEncoding] ?: uri;
+    NSString *path = [rel hasPrefix:@"/"] ? rel
+        : [baseDir stringByAppendingPathComponent:rel];
+    return [NSData dataWithContentsOfFile:path];
+}
+
+static int m_gltf_components(NSString *type)
+{
+    if ([type isEqualToString:@"SCALAR"]) return 1;
+    if ([type isEqualToString:@"VEC2"]) return 2;
+    if ([type isEqualToString:@"VEC3"]) return 3;
+    if ([type isEqualToString:@"VEC4"]) return 4;
+    if ([type isEqualToString:@"MAT2"]) return 4;
+    if ([type isEqualToString:@"MAT3"]) return 9;
+    if ([type isEqualToString:@"MAT4"]) return 16;
+    return 0;
+}
+static int m_gltf_comp_size(long ct)
+{
+    switch (ct) {
+        case 5120: case 5121: return 1;
+        case 5122: case 5123: return 2;
+        case 5125: case 5126: return 4;
+        default: return 0;
+    }
+}
+
+// Reads an accessor as tightly packed floats (count * components).
+static NSData *m_gltf_accessor_floats(MascotGLTF *g, long accessorIndex,
+                                      long *outCount, int *outComponents)
+{
+    NSArray *accessors = m_gltf_arr(g->json, @"accessors");
+    NSArray *views = m_gltf_arr(g->json, @"bufferViews");
+    if (accessorIndex < 0 || accessorIndex >= (long)accessors.count) return nil;
+    NSDictionary *acc = m_gltf_dict(accessors[accessorIndex]);
+    if (!acc) return nil;
+    long count = m_gltf_long(acc, @"count", 0);
+    long ct = m_gltf_long(acc, @"componentType", 0);
+    int comps = m_gltf_components(acc[@"type"]);
+    int csize = m_gltf_comp_size(ct);
+    if (count <= 0 || count > 4000000 || !comps || !csize) return nil;
+    BOOL normalized = [acc[@"normalized"] boolValue];
+    NSMutableData *out = [NSMutableData dataWithLength:(NSUInteger)count * comps * 4];
+    float *dst = out.mutableBytes;
+
+    long viewIndex = m_gltf_long(acc, @"bufferView", -1);
+    if (viewIndex >= 0 && viewIndex < (long)views.count) {
+        NSDictionary *view = m_gltf_dict(views[viewIndex]);
+        long bufIndex = m_gltf_long(view, @"buffer", -1);
+        NSData *buf = (bufIndex >= 0 && bufIndex < (long)g->buffers.count)
+            ? g->buffers[bufIndex] : nil;
+        if (!buf) return nil;
+        long viewOff = m_gltf_long(view, @"byteOffset", 0);
+        long accOff = m_gltf_long(acc, @"byteOffset", 0);
+        long stride = m_gltf_long(view, @"byteStride", 0);
+        if (stride <= 0) stride = comps * csize;
+        const uint8_t *base = buf.bytes;
+        for (long i = 0; i < count; i++) {
+            long off = viewOff + accOff + i * stride;
+            if (off < 0 || off + comps * csize > (long)buf.length) return nil;
+            for (int c = 0; c < comps; c++) {
+                const uint8_t *p = base + off + c * csize;
+                float v = 0;
+                switch (ct) {
+                    case 5120: { int8_t x; memcpy(&x, p, 1);
+                        v = normalized ? fmaxf(x / 127.0f, -1.0f) : x; } break;
+                    case 5121: { uint8_t x; memcpy(&x, p, 1);
+                        v = normalized ? x / 255.0f : x; } break;
+                    case 5122: { int16_t x; memcpy(&x, p, 2);
+                        v = normalized ? fmaxf(x / 32767.0f, -1.0f) : x; } break;
+                    case 5123: { uint16_t x; memcpy(&x, p, 2);
+                        v = normalized ? x / 65535.0f : x; } break;
+                    case 5125: { uint32_t x; memcpy(&x, p, 4); v = (float)x; } break;
+                    case 5126: { float x; memcpy(&x, p, 4); v = x; } break;
+                }
+                dst[i * comps + c] = v;
+            }
+        }
+    }
+    // Sparse overrides.
+    NSDictionary *sparse = m_gltf_dict(acc[@"sparse"]);
+    if (sparse) {
+        long sCount = m_gltf_long(sparse, @"count", 0);
+        NSDictionary *sIdx = m_gltf_dict(sparse[@"indices"]);
+        NSDictionary *sVal = m_gltf_dict(sparse[@"values"]);
+        // Reuse the accessor machinery via synthetic accessors is overkill;
+        // read the two bufferViews directly.
+        NSArray *views2 = views;
+        long idxView = m_gltf_long(sIdx, @"bufferView", -1);
+        long valView = m_gltf_long(sVal, @"bufferView", -1);
+        long idxCT = m_gltf_long(sIdx, @"componentType", 0);
+        int idxSize = m_gltf_comp_size(idxCT);
+        if (sCount > 0 && idxSize && idxView >= 0 && idxView < (long)views2.count &&
+            valView >= 0 && valView < (long)views2.count) {
+            NSDictionary *iv = m_gltf_dict(views2[idxView]);
+            NSDictionary *vv = m_gltf_dict(views2[valView]);
+            long ib = m_gltf_long(iv, @"buffer", -1);
+            long vb = m_gltf_long(vv, @"buffer", -1);
+            NSData *ibuf = (ib >= 0 && ib < (long)g->buffers.count) ? g->buffers[ib] : nil;
+            NSData *vbuf = (vb >= 0 && vb < (long)g->buffers.count) ? g->buffers[vb] : nil;
+            if (ibuf && vbuf) {
+                long iOff = m_gltf_long(iv, @"byteOffset", 0) + m_gltf_long(sIdx, @"byteOffset", 0);
+                long vOff = m_gltf_long(vv, @"byteOffset", 0) + m_gltf_long(sVal, @"byteOffset", 0);
+                for (long i = 0; i < sCount; i++) {
+                    long io = iOff + i * idxSize;
+                    long vo = vOff + i * comps * csize;
+                    if (io + idxSize > (long)ibuf.length ||
+                        vo + comps * csize > (long)vbuf.length) break;
+                    uint32_t index = 0;
+                    memcpy(&index, (const uint8_t *)ibuf.bytes + io, idxSize);
+                    if (index >= (uint32_t)count) continue;
+                    for (int c = 0; c < comps; c++) {
+                        const uint8_t *p = (const uint8_t *)vbuf.bytes + vo + c * csize;
+                        float v = 0;
+                        if (ct == 5126) memcpy(&v, p, 4);
+                        else if (ct == 5121) { uint8_t x; memcpy(&x, p, 1);
+                            v = normalized ? x / 255.0f : x; }
+                        else if (ct == 5123) { uint16_t x; memcpy(&x, p, 2);
+                            v = normalized ? x / 65535.0f : x; }
+                        dst[index * comps + c] = v;
+                    }
+                }
+            }
+        }
+    }
+    if (outCount) *outCount = count;
+    if (outComponents) *outComponents = comps;
+    return out;
+}
+
+static id m_scn_call(id target, SEL sel)
+{
+    return ((id (*)(id, SEL))objc_msgSend)(target, sel);
+}
+static void m_scn_call_id(id target, SEL sel, id arg)
+{
+    ((void (*)(id, SEL, id))objc_msgSend)(target, sel, arg);
+}
+
+static NSString *m_scn_semantic(void *handle, const char *symbol, NSString *fallback)
+{
+    if (handle) {
+        NSString **p = (NSString **)dlsym(handle, symbol);
+        if (p && *p) return *p;
+    }
+    return fallback;
+}
+
+static id m_gltf_material(MascotGLTF *g, long materialIndex, void *handle)
+{
+    Class matCls = NSClassFromString(@"SCNMaterial");
+    if (!matCls) return nil;
+    NSDictionary *mat = nil;
+    NSArray *materials = m_gltf_arr(g->json, @"materials");
+    if (materialIndex >= 0 && materialIndex < (long)materials.count) {
+        if (materialIndex < (long)g->materialCache.count &&
+            g->materialCache[materialIndex] != NSNull.null)
+            return g->materialCache[materialIndex];
+        mat = m_gltf_dict(materials[materialIndex]);
+    }
+    id material = m_scn_call(matCls, @selector(material));
+    if (!material) return nil;
+    NSDictionary *pbr = m_gltf_dict(mat[@"pbrMetallicRoughness"]);
+    NSArray *baseColor = m_gltf_arr(pbr, @"baseColorFactor");
+    float r = m_gltf_float_at(baseColor, 0, 1), gg = m_gltf_float_at(baseColor, 1, 1);
+    float b = m_gltf_float_at(baseColor, 2, 1), a = m_gltf_float_at(baseColor, 3, 1);
+    id diffuse = m_scn_call(material, @selector(diffuse));
+    id contents = nil;
+    NSDictionary *texInfo = m_gltf_dict(pbr[@"baseColorTexture"]);
+    long texIndex = m_gltf_long(texInfo, @"index", -1);
+    NSArray *textures = m_gltf_arr(g->json, @"textures");
+    NSArray *images = m_gltf_arr(g->json, @"images");
+    if (texIndex >= 0 && texIndex < (long)textures.count) {
+        NSDictionary *tex = m_gltf_dict(textures[texIndex]);
+        long imgIndex = m_gltf_long(tex, @"source", -1);
+        if (imgIndex >= 0 && imgIndex < (long)images.count) {
+            NSDictionary *img = m_gltf_dict(images[imgIndex]);
+            NSData *imgData = nil;
+            long bv = m_gltf_long(img, @"bufferView", -1);
+            NSArray *views = m_gltf_arr(g->json, @"bufferViews");
+            if (bv >= 0 && bv < (long)views.count) {
+                NSDictionary *view = m_gltf_dict(views[bv]);
+                long bufIndex = m_gltf_long(view, @"buffer", -1);
+                NSData *buf = (bufIndex >= 0 && bufIndex < (long)g->buffers.count)
+                    ? g->buffers[bufIndex] : nil;
+                long off = m_gltf_long(view, @"byteOffset", 0);
+                long len = m_gltf_long(view, @"byteLength", 0);
+                if (buf && off >= 0 && len > 0 && off + len <= (long)buf.length)
+                    imgData = [buf subdataWithRange:NSMakeRange(off, len)];
+            } else if ([img[@"uri"] isKindOfClass:NSString.class]) {
+                imgData = m_gltf_uri_data(img[@"uri"], g->baseDir);
+            }
+            if (imgData.length) {
+                contents = [UIImage imageWithData:imgData];
+                if (contents) g->textures++;
+            }
+        }
+    }
+    if (!contents)
+        contents = [UIColor colorWithRed:r green:gg blue:b alpha:a];
+    else if (r != 1 || gg != 1 || b != 1 || a != 1)
+        m_scn_call_id(material, @selector(setMultiply:),
+                      [UIColor colorWithRed:r green:gg blue:b alpha:a]);
+    if (diffuse && contents) m_scn_call_id(diffuse, @selector(setContents:), contents);
+    if (a < 1) {
+        ((void (*)(id, SEL, double))objc_msgSend)(material, @selector(setTransparency:), a);
+    }
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(material, @selector(setDoubleSided:),
+                                            [mat[@"doubleSided"] boolValue]);
+    m_scn_call_id(material, @selector(setLightingModelName:), @"physicallyBased");
+    id metalness = m_scn_call(material, @selector(metalness));
+    id roughness = m_scn_call(material, @selector(roughness));
+    float mf = pbr[@"metallicFactor"] ? [pbr[@"metallicFactor"] floatValue] : 1.0f;
+    float rf = pbr[@"roughnessFactor"] ? [pbr[@"roughnessFactor"] floatValue] : 1.0f;
+    if (metalness) m_scn_call_id(metalness, @selector(setContents:), @(mf));
+    if (roughness) m_scn_call_id(roughness, @selector(setContents:), @(rf));
+    NSArray *emissive = m_gltf_arr(mat, @"emissiveFactor");
+    if (emissive.count >= 3) {
+        id emission = m_scn_call(material, @selector(emission));
+        if (emission) m_scn_call_id(emission, @selector(setContents:),
+            [UIColor colorWithRed:m_gltf_float_at(emissive, 0, 0)
+                            green:m_gltf_float_at(emissive, 1, 0)
+                             blue:m_gltf_float_at(emissive, 2, 0) alpha:1]);
+    }
+    (void)handle;
+    if (materialIndex >= 0 && materialIndex < (long)g->materialCache.count)
+        g->materialCache[materialIndex] = material;
+    return material;
+}
+
+static id m_gltf_geometry_source(NSData *data, NSString *semantic,
+                                 long count, int comps)
+{
+    Class cls = NSClassFromString(@"SCNGeometrySource");
+    if (!cls || !data) return nil;
+    return ((id (*)(id, SEL, id, id, NSInteger, BOOL, NSInteger, NSInteger, NSInteger, NSInteger))
+        objc_msgSend)(cls,
+        @selector(dataWithData:semantic:vectorCount:floatComponents:componentsPerVector:bytesPerComponent:dataOffset:dataStride:),
+        data, semantic, (NSInteger)count, YES, (NSInteger)comps,
+        (NSInteger)4, (NSInteger)0, (NSInteger)(comps * 4));
+}
+
+static id m_gltf_primitive_node(MascotGLTF *g, NSDictionary *prim,
+                                MascotMat4 world, void *handle)
+{
+    NSDictionary *attrs = m_gltf_dict(prim[@"attributes"]);
+    long mode = m_gltf_long(prim, @"mode", 4);
+    if (!attrs || (mode != 4 && mode != 5 && mode != 6)) { g->skipped++; return nil; }
+    long posCount = 0; int posComps = 0;
+    NSData *pos = m_gltf_accessor_floats(g, m_gltf_long(attrs, @"POSITION", -1),
+                                         &posCount, &posComps);
+    if (!pos || posComps != 3) { g->skipped++; return nil; }
+    if (m_gltf_arr(prim, @"targets").count) g->morphs++;
+
+    // Bounding box from accessor min/max (required by the spec), world space.
+    NSArray *accessors = m_gltf_arr(g->json, @"accessors");
+    long posAcc = m_gltf_long(attrs, @"POSITION", -1);
+    if (posAcc >= 0 && posAcc < (long)accessors.count) {
+        NSDictionary *acc = m_gltf_dict(accessors[posAcc]);
+        NSArray *mn = m_gltf_arr(acc, @"min"), *mx = m_gltf_arr(acc, @"max");
+        if (mn.count >= 3 && mx.count >= 3) {
+            for (int i = 0; i < 8; i++) {
+                float p[3], w[3];
+                p[0] = m_gltf_float_at(i & 1 ? mx : mn, 0, 0);
+                p[1] = m_gltf_float_at(i & 2 ? mx : mn, 1, 0);
+                p[2] = m_gltf_float_at(i & 4 ? mx : mn, 2, 0);
+                m_mat_point(world, p[0], p[1], p[2], w);
+                if (!g->bbValid) {
+                    memcpy(g->bbMin, w, sizeof(w)); memcpy(g->bbMax, w, sizeof(w));
+                    g->bbValid = YES;
+                } else {
+                    for (int c = 0; c < 3; c++) {
+                        g->bbMin[c] = fminf(g->bbMin[c], w[c]);
+                        g->bbMax[c] = fmaxf(g->bbMax[c], w[c]);
+                    }
+                }
+            }
+        }
+    }
+
+    NSMutableArray *sources = [NSMutableArray array];
+    id src = m_gltf_geometry_source(pos,
+        m_scn_semantic(handle, "SCNGeometrySourceSemanticVertex",
+                       @"kGeometrySourceSemanticVertex"), posCount, 3);
+    if (!src) { g->skipped++; return nil; }
+    [sources addObject:src];
+    struct { NSString *attr; const char *sym; NSString *fallback; int comps; } extra[] = {
+        { @"NORMAL", "SCNGeometrySourceSemanticNormal",
+          @"kGeometrySourceSemanticNormal", 3 },
+        { @"TEXCOORD_0", "SCNGeometrySourceSemanticTexcoord",
+          @"kGeometrySourceSemanticTexcoord", 2 },
+        { @"COLOR_0", "SCNGeometrySourceSemanticColor",
+          @"kGeometrySourceSemanticColor", 4 },
+    };
+    for (size_t i = 0; i < sizeof(extra) / sizeof(extra[0]); i++) {
+        long ai = m_gltf_long(attrs, extra[i].attr, -1);
+        if (ai < 0) continue;
+        long c = 0; int comps = 0;
+        NSData *d = m_gltf_accessor_floats(g, ai, &c, &comps);
+        if (!d || c != posCount) continue;
+        if (comps == 3 && extra[i].comps == 4) { // COLOR vec3 -> vec4
+            NSMutableData *w = [NSMutableData dataWithLength:posCount * 16];
+            const float *s = d.bytes; float *t = w.mutableBytes;
+            for (long v = 0; v < posCount; v++) {
+                t[v * 4] = s[v * 3]; t[v * 4 + 1] = s[v * 3 + 1];
+                t[v * 4 + 2] = s[v * 3 + 2]; t[v * 4 + 3] = 1;
+            }
+            d = w; comps = 4;
+        }
+        if (comps != extra[i].comps) continue;
+        id s = m_gltf_geometry_source(d,
+            m_scn_semantic(handle, extra[i].sym, extra[i].fallback), c, comps);
+        if (s) [sources addObject:s];
+    }
+
+    // Indices (or sequential), expanded to a triangle list.
+    NSMutableData *indexData = [NSMutableData data];
+    long idxAcc = m_gltf_long(prim, @"indices", -1);
+    long idxCount = 0; int idxComps = 0;
+    NSData *idxFloats = idxAcc >= 0
+        ? m_gltf_accessor_floats(g, idxAcc, &idxCount, &idxComps) : nil;
+    long seqCount = idxFloats ? idxCount : posCount;
+    const float *idx = idxFloats.bytes;
+    #define M_IDX(i) ((uint32_t)(idxFloats ? idx[i] : (i)))
+    if (mode == 4) {
+        for (long i = 0; i + 2 < seqCount; i += 3) {
+            uint32_t t[3] = { M_IDX(i), M_IDX(i + 1), M_IDX(i + 2) };
+            [indexData appendBytes:t length:sizeof(t)];
+        }
+    } else if (mode == 5) { // strip
+        for (long i = 0; i + 2 < seqCount; i++) {
+            uint32_t t[3];
+            if (i % 2 == 0) { t[0] = M_IDX(i); t[1] = M_IDX(i + 1); t[2] = M_IDX(i + 2); }
+            else { t[0] = M_IDX(i + 1); t[1] = M_IDX(i); t[2] = M_IDX(i + 2); }
+            [indexData appendBytes:t length:sizeof(t)];
+        }
+    } else { // fan
+        for (long i = 1; i + 1 < seqCount; i++) {
+            uint32_t t[3] = { M_IDX(0), M_IDX(i), M_IDX(i + 1) };
+            [indexData appendBytes:t length:sizeof(t)];
+        }
+    }
+    #undef M_IDX
+    long triCount = (long)indexData.length / 12;
+    if (!triCount) { g->skipped++; return nil; }
+
+    Class elemCls = NSClassFromString(@"SCNGeometryElement");
+    Class geoCls = NSClassFromString(@"SCNGeometry");
+    Class nodeCls = NSClassFromString(@"SCNNode");
+    if (!elemCls || !geoCls || !nodeCls) return nil;
+    id element = ((id (*)(id, SEL, id, NSInteger, NSInteger, NSInteger))objc_msgSend)(
+        elemCls, @selector(dataWithData:primitiveType:primitiveCount:bytesPerIndex:),
+        indexData, (NSInteger)0 /* triangles */, (NSInteger)triCount, (NSInteger)4);
+    if (!element) { g->skipped++; return nil; }
+    id geometry = ((id (*)(id, SEL, id, id))objc_msgSend)(
+        geoCls, @selector(geometryWithSources:elements:), sources, @[element]);
+    if (!geometry) { g->skipped++; return nil; }
+    id material = m_gltf_material(g, m_gltf_long(prim, @"material", -1), handle);
+    if (material) m_scn_call_id(geometry, @selector(setMaterials:), @[material]);
+    id node = ((id (*)(id, SEL, id))objc_msgSend)(nodeCls, @selector(nodeWithGeometry:), geometry);
+    if (node) { g->prims++; g->verts += posCount; g->tris += triCount; }
+    return node;
+}
+
+static MascotMat4 m_gltf_node_matrix(NSDictionary *node)
+{
+    NSArray *matrix = m_gltf_arr(node, @"matrix");
+    if (matrix.count >= 16) {
+        MascotMat4 m;
+        for (int i = 0; i < 16; i++) m.m[i] = m_gltf_float_at(matrix, i, i % 5 == 0 ? 1 : 0);
+        return m;
+    }
+    NSArray *t = m_gltf_arr(node, @"translation");
+    NSArray *r = m_gltf_arr(node, @"rotation");
+    NSArray *s = m_gltf_arr(node, @"scale");
+    float tx = m_gltf_float_at(t, 0, 0), ty = m_gltf_float_at(t, 1, 0),
+          tz = m_gltf_float_at(t, 2, 0);
+    float qx = m_gltf_float_at(r, 0, 0), qy = m_gltf_float_at(r, 1, 0),
+          qz = m_gltf_float_at(r, 2, 0), qw = m_gltf_float_at(r, 3, 1);
+    float sx = m_gltf_float_at(s, 0, 1), sy = m_gltf_float_at(s, 1, 1),
+          sz = m_gltf_float_at(s, 2, 1);
+    float xx = qx * qx, yy = qy * qy, zz = qz * qz;
+    float xy = qx * qy, xz = qx * qz, yz = qy * qz;
+    float wx = qw * qx, wy = qw * qy, wz = qw * qz;
+    MascotMat4 m = {{ (1 - 2 * (yy + zz)) * sx, (2 * (xy + wz)) * sx,
+                      (2 * (xz - wy)) * sx, 0,
+                      (2 * (xy - wz)) * sy, (1 - 2 * (xx + zz)) * sy,
+                      (2 * (yz + wx)) * sy, 0,
+                      (2 * (xz + wy)) * sz, (2 * (yz - wx)) * sz,
+                      (1 - 2 * (xx + yy)) * sz, 0,
+                      tx, ty, tz, 1 }};
+    return m;
+}
+
+static id m_gltf_build_node(MascotGLTF *g, long nodeIndex,
+                            MascotMat4 parentWorld, int depth, void *handle)
+{
+    NSArray *nodes = m_gltf_arr(g->json, @"nodes");
+    if (depth > 64 || nodeIndex < 0 || nodeIndex >= (long)nodes.count) return nil;
+    NSDictionary *nodeDef = m_gltf_dict(nodes[nodeIndex]);
+    if (!nodeDef) return nil;
+    Class nodeCls = NSClassFromString(@"SCNNode");
+    id node = nodeCls ? m_scn_call(nodeCls, @selector(node)) : nil;
+    if (!node) return nil;
+    MascotMat4 local = m_gltf_node_matrix(nodeDef);
+    MascotMat4 world = m_mat_mul(parentWorld, local);
+    ((void (*)(id, SEL, MascotMat4))objc_msgSend)(node, @selector(setTransform:), local);
+    if ([nodeDef[@"name"] isKindOfClass:NSString.class])
+        m_scn_call_id(node, @selector(setName:), nodeDef[@"name"]);
+    if (nodeDef[@"skin"]) g->skins++;
+
+    long meshIndex = m_gltf_long(nodeDef, @"mesh", -1);
+    NSArray *meshes = m_gltf_arr(g->json, @"meshes");
+    if (meshIndex >= 0 && meshIndex < (long)meshes.count) {
+        NSDictionary *mesh = m_gltf_dict(meshes[meshIndex]);
+        g->meshes++;
+        for (id primObj in m_gltf_arr(mesh, @"primitives")) {
+            NSDictionary *prim = m_gltf_dict(primObj);
+            if (!prim) continue;
+            id primNode = m_gltf_primitive_node(g, prim, world, handle);
+            if (primNode) m_scn_call_id(node, @selector(addChildNode:), primNode);
+        }
+    }
+    for (id child in m_gltf_arr(nodeDef, @"children")) {
+        if (![child isKindOfClass:NSNumber.class]) continue;
+        id childNode = m_gltf_build_node(g, [child longValue], world, depth + 1, handle);
+        if (childNode) m_scn_call_id(node, @selector(addChildNode:), childNode);
+    }
+    return node;
+}
+
+// Converts .glb/.gltf at path to a cached .scn; returns the .scn path or nil.
+static NSString *m_gltf_convert(NSString *path)
+{
+    NSString *dest = [path stringByAppendingString:@".cyanide-v1.scn"];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSDictionary *srcAttr = [fm attributesOfItemAtPath:path error:nil];
+    NSDictionary *dstAttr = [fm attributesOfItemAtPath:dest error:nil];
+    if (dstAttr && srcAttr &&
+        [dstAttr.fileModificationDate compare:srcAttr.fileModificationDate] != NSOrderedAscending) {
+        printf("[MASCOT] gltf verdict converted=1 cache=1 file=%s\n",
+               path.lastPathComponent.UTF8String);
+        return dest;
+    }
+    NSData *file = [NSData dataWithContentsOfFile:path];
+    if (!file.length) return nil;
+    NSDictionary *json = nil;
+    NSData *binChunk = nil;
+    BOOL isGLB = file.length >= 12 &&
+        memcmp(file.bytes, "glTF", 4) == 0;
+    if (isGLB) {
+        const uint8_t *p = file.bytes;
+        uint32_t version, total;
+        memcpy(&version, p + 4, 4); memcpy(&total, p + 8, 4);
+        long off = 12;
+        while (off + 8 <= (long)file.length) {
+            uint32_t chunkLen, chunkType;
+            memcpy(&chunkLen, p + off, 4); memcpy(&chunkType, p + off + 4, 4);
+            off += 8;
+            if (off + chunkLen > (long)file.length) break;
+            NSData *chunk = [file subdataWithRange:NSMakeRange(off, chunkLen)];
+            if (chunkType == 0x4E4F534A) { // JSON
+                json = [NSJSONSerialization JSONObjectWithData:chunk options:0 error:nil];
+            } else if (chunkType == 0x004E4942) { // BIN\0
+                binChunk = chunk;
+            }
+            off += chunkLen;
+        }
+        (void)version; (void)total;
+    } else {
+        json = [NSJSONSerialization JSONObjectWithData:file options:0 error:nil];
+    }
+    if (![json isKindOfClass:NSDictionary.class]) {
+        printf("[MASCOT] gltf verdict converted=0 reason=json file=%s\n",
+               path.lastPathComponent.UTF8String);
+        return nil;
+    }
+    void *handle = dlopen("/System/Library/Frameworks/SceneKit.framework/SceneKit",
+                          RTLD_LAZY | RTLD_GLOBAL);
+    Class sceneCls = NSClassFromString(@"SCNScene");
+    Class nodeCls = NSClassFromString(@"SCNNode");
+    if (!sceneCls || !nodeCls) {
+        printf("[MASCOT] gltf verdict converted=0 reason=scenekit-dlopen\n");
+        return nil;
+    }
+    MascotGLTF g = {0};
+    g.json = json;
+    g.baseDir = path.stringByDeletingLastPathComponent;
+    NSMutableArray *buffers = [NSMutableArray array];
+    for (id bufObj in m_gltf_arr(json, @"buffers")) {
+        NSDictionary *buf = m_gltf_dict(bufObj);
+        NSData *data = nil;
+        if ([buf[@"uri"] isKindOfClass:NSString.class])
+            data = m_gltf_uri_data(buf[@"uri"], g.baseDir);
+        else if (binChunk)
+            data = binChunk;
+        [buffers addObject:data ?: NSData.data];
+    }
+    g.buffers = buffers;
+    g.materialCache = [NSMutableArray array];
+    for (NSUInteger i = 0; i < m_gltf_arr(json, @"materials").count; i++)
+        [g.materialCache addObject:NSNull.null];
+    g.animations = (long)m_gltf_arr(json, @"animations").count;
+
+    id scene = m_scn_call(sceneCls, @selector(scene));
+    id root = scene ? m_scn_call(scene, @selector(rootNode)) : nil;
+    if (!root) return nil;
+    id wrapper = m_scn_call(nodeCls, @selector(node));
+    NSArray *scenes = m_gltf_arr(json, @"scenes");
+    long sceneIndex = m_gltf_long(json, @"scene", 0);
+    NSDictionary *sceneDef = (sceneIndex >= 0 && sceneIndex < (long)scenes.count)
+        ? m_gltf_dict(scenes[sceneIndex]) : nil;
+    for (id nodeIndex in m_gltf_arr(sceneDef, @"nodes")) {
+        if (![nodeIndex isKindOfClass:NSNumber.class]) continue;
+        id node = m_gltf_build_node(&g, [nodeIndex longValue],
+                                    m_mat_identity(), 0, handle);
+        if (node) m_scn_call_id(wrapper, @selector(addChildNode:), node);
+    }
+    if (!g.prims) {
+        printf("[MASCOT] gltf verdict converted=0 reason=no-primitives skipped=%ld\n",
+               g.skipped);
+        return nil;
+    }
+    // Normalize to ~1.6 units tall/wide, centered at origin (camera z=4).
+    if (g.bbValid) {
+        float dx = g.bbMax[0] - g.bbMin[0], dy = g.bbMax[1] - g.bbMin[1],
+              dz = g.bbMax[2] - g.bbMin[2];
+        float maxDim = fmaxf(dx, fmaxf(dy, dz));
+        if (maxDim > 0.0001f) {
+            float s = 1.6f / maxDim;
+            float cx = (g.bbMin[0] + g.bbMax[0]) / 2;
+            float cy = (g.bbMin[1] + g.bbMax[1]) / 2;
+            float cz = (g.bbMin[2] + g.bbMax[2]) / 2;
+            MascotMat4 m = {{ s,0,0,0, 0,s,0,0, 0,0,s,0,
+                              -cx * s, -cy * s, -cz * s, 1 }};
+            ((void (*)(id, SEL, MascotMat4))objc_msgSend)(
+                wrapper, @selector(setTransform:), m);
+        }
+    }
+    m_scn_call_id(root, @selector(addChildNode:), wrapper);
+    NSURL *destURL = [NSURL fileURLWithPath:dest];
+    BOOL wrote = ((BOOL (*)(id, SEL, id, id, id))objc_msgSend)(
+        scene, @selector(writeToURL:options:delegate:), destURL, nil, nil);
+    printf("[MASCOT] gltf verdict converted=%d cache=0 meshes=%ld prims=%ld "
+           "verts=%ld tris=%ld textures=%ld skipped=%ld skins=%ld "
+           "animations=%ld morphs=%ld file=%s\n",
+           wrote, g.meshes, g.prims, g.verts, g.tris, g.textures, g.skipped,
+           g.skins, g.animations, g.morphs, path.lastPathComponent.UTF8String);
+    if (!wrote) return nil;
+    log_user("[MASCOT] Converted glTF model %s (%ld triangles).\n",
+             path.lastPathComponent.UTF8String, g.tris);
+    return dest;
+}
+
 bool mascot_apply_in_session(MascotConfig config)
 {
     if (!m_load_scenekit()) {
@@ -299,8 +936,16 @@ bool mascot_apply_in_session(MascotConfig config)
     uint64_t sceneCls = r_class("SCNScene");
     uint64_t scene = 0;
     bool userModel = false;
-    if (config.modelPath.length && r_is_objc_ptr(sceneCls)) {
-        uint64_t pathObj = r_nsstr_retained(config.modelPath.UTF8String);
+    NSString *loadPath = config.modelPath;
+    NSString *modelExt = config.modelPath.pathExtension.lowercaseString;
+    if ([modelExt isEqualToString:@"glb"] || [modelExt isEqualToString:@"gltf"]) {
+        loadPath = m_gltf_convert(config.modelPath);
+        if (!loadPath.length)
+            log_user("[MASCOT] glTF conversion failed for %s; using built-in character.\n",
+                     config.modelPath.lastPathComponent.UTF8String);
+    }
+    if (loadPath.length && r_is_objc_ptr(sceneCls)) {
+        uint64_t pathObj = r_nsstr_retained(loadPath.UTF8String);
         uint64_t urlCls = r_class("NSURL");
         uint64_t url = (pathObj && r_is_objc_ptr(urlCls))
             ? r_msg2_main(urlCls, "fileURLWithPath:", pathObj, 0, 0, 0) : 0;

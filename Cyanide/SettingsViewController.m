@@ -19687,7 +19687,7 @@ static const NSInteger kPasscodePreviewRow = 1;
     NSString *model = [d stringForKey:kSettingsMascotModel];
     return @[
         @{ @"kind": @"info", @"title": @"Mascot",
-           @"subtitle": @"A 3D mascot that lives on your screen — home screen, lock screen and inside apps. Tap it to make it jump. Bring your own 3D model (.scn, .dae, .obj, .usdz) or keep the built-in character." },
+           @"subtitle": @"A 3D mascot that lives on your screen — home screen, lock screen and inside apps. Tap it to make it jump. Bring your own 3D model (.glb, .gltf, .scn, .dae, .obj, .usdz) or keep the built-in character." },
         @{ @"kind": @"button", @"title": @"3D model…",
            @"subtitle": model.length ? model.lastPathComponent : @"Built-in character",
            @"action": @"mascot-pick-model" },
@@ -19707,7 +19707,7 @@ static const NSInteger kPasscodePreviewRow = 1;
 - (void)presentMascotModelPicker
 {
     NSMutableArray<UTType *> *types = [NSMutableArray array];
-    for (NSString *ext in @[@"scn", @"dae", @"obj", @"usdz", @"usd"]) {
+    for (NSString *ext in @[@"scn", @"dae", @"obj", @"usdz", @"usd", @"glb", @"gltf"]) {
         UTType *type = [UTType typeWithFilenameExtension:ext];
         if (type) [types addObject:type];
     }

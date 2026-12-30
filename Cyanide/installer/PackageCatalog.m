@@ -432,7 +432,7 @@ static const NSInteger kSecMascot           = SectionMascot;
         Package *mascot = [[Package alloc] initWithIdentifier:@"com.darksword.mascot"
                                            name:@"Mascot"
                                shortDescription:@"A 3D mascot that lives on your screen"
-                                longDescription:@"An original 3D mascot walks along the bottom of your screen — home screen, lock screen and inside apps. Tap it to make it jump.\n\nReplace it with your own 3D model (.scn, .dae, .obj, .usdz) from Files, and adjust size, speed and height in the tweak's settings. Rendering pauses while the screen is dimmed. Applied in memory: a respring sends it home until the next Cyanide run."
+                                longDescription:@"An original 3D mascot walks along the bottom of your screen — home screen, lock screen and inside apps. Tap it to make it jump.\n\nReplace it with your own 3D model (.glb, .gltf, .scn, .dae, .obj, .usdz) from Files, and adjust size, speed and height in the tweak's settings. Rendering pauses while the screen is dimmed. Applied in memory: a respring sends it home until the next Cyanide run."
                                         version:version
                                          author:@"Cyanide"
                                        category:@"SpringBoard"
