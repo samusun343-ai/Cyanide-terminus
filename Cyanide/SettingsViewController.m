@@ -650,6 +650,68 @@ static NSString * const kSettingsStageManagerDisableAction = @"StageManagerDisab
 static NSString * const kSettingsScreenTimeProbeAction = @"ScreenTimeProbeAction";
 static NSString * const kSettingsScreenTimeBlockAction = @"ScreenTimeBlockAction";
 static NSString * const kSettingsScreenTimeUnblockAction = @"ScreenTimeUnblockAction";
+static NSString * const kSettingsScreenTimeSettingsAction = @"ScreenTimeSettingsAction";
+// Pending Screen Time settings change. Held in memory only for the
+// one scoped run; the passcode is never written to defaults or logs
+// and is cleared as soon as the action runs.
+static NSString *g_st_pending_action = nil;
+static NSString *g_st_pending_current_pin = nil;
+static NSString *g_st_pending_new_pin = nil;
+static NSString * const kSettingsScreenTimeSummary = @"ScreenTimeSettingsSummary";
+
+static bool settings_screentime_run_pending(void)
+{
+    NSString *action = g_st_pending_action;
+    NSString *currentPin = g_st_pending_current_pin;
+    NSString *newPin = g_st_pending_new_pin;
+    g_st_pending_action = nil;
+    g_st_pending_current_pin = nil;
+    g_st_pending_new_pin = nil;
+    char error[256] = {0};
+    bool ok = false;
+    if ([action isEqualToString:@"read"]) {
+        ScreenTimeSettingsState state;
+        ok = sb_screentime_read_state_in_session(&state);
+        if (state.summary[0]) {
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            [d setObject:[NSString stringWithUTF8String:state.summary]
+                  forKey:kSettingsScreenTimeSummary];
+            [d synchronize];
+        }
+    } else if ([action isEqualToString:@"change-passcode"]) {
+        ok = sb_screentime_change_passcode_in_session(
+            currentPin.UTF8String, newPin.UTF8String,
+            error, sizeof(error));
+    } else if ([action isEqualToString:@"clear-passcode"]) {
+        ok = sb_screentime_clear_passcode_in_session(
+            currentPin.UTF8String, error, sizeof(error));
+    } else if ([action hasPrefix:@"enabled-"]) {
+        ok = sb_screentime_set_enabled_in_session(
+            [action hasSuffix:@"on"], error, sizeof(error));
+    } else if ([action hasPrefix:@"appwebsite-"]) {
+        ok = sb_screentime_set_app_website_activity_in_session(
+            [action hasSuffix:@"on"], error, sizeof(error));
+    } else if ([action hasPrefix:@"share-"]) {
+        ok = sb_screentime_set_share_across_devices_in_session(
+            [action hasSuffix:@"on"], error, sizeof(error));
+    } else if ([action hasPrefix:@"commsafety-"]) {
+        ok = sb_screentime_set_communication_safety_in_session(
+            [action hasSuffix:@"on"], error, sizeof(error));
+    }
+    if (!ok && error[0])
+        log_user("[SCREENTIME] %s failed: %s\n", action.UTF8String, error);
+    // Refresh the displayed current values after any change attempt.
+    if (action && ![action isEqualToString:@"read"]) {
+        ScreenTimeSettingsState state;
+        if (sb_screentime_read_state_in_session(&state) && state.summary[0]) {
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            [d setObject:[NSString stringWithUTF8String:state.summary]
+                  forKey:kSettingsScreenTimeSummary];
+            [d synchronize];
+        }
+    }
+    return ok;
+}
 static NSString * const kSettingsSBInternalHideAction = @"SBInternalHideAction";
 static NSString * const kSettingsTestRecipeAction = @"TestRecipeAction";
 static NSString * const kSettingsTrashGhostProbeAction = @"TrashGhostProbeAction";
@@ -11361,6 +11423,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runScreenTimeProbe = [scopedActionKeys containsObject:kSettingsScreenTimeProbeAction];
             BOOL runScreenTimeBlock = [scopedActionKeys containsObject:kSettingsScreenTimeBlockAction];
             BOOL runScreenTimeUnblock = [scopedActionKeys containsObject:kSettingsScreenTimeUnblockAction];
+            BOOL runScreenTimeSettings = [scopedActionKeys containsObject:kSettingsScreenTimeSettingsAction];
             BOOL runSBInternalHide = [scopedActionKeys containsObject:kSettingsSBInternalHideAction];
             BOOL runTestRecipe = [scopedActionKeys containsObject:kSettingsTestRecipeAction];
             BOOL runTrashGhostProbe = [scopedActionKeys containsObject:kSettingsTrashGhostProbeAction];
@@ -11397,7 +11460,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL cleanupDisabledSpringBoardTweaks = settings_disabled_applied_springboard_cleanup_needed(d);
             NSSet<NSString *> *scopedKeys = pendingOnly ? settings_run_only_keys() : nil;
             BOOL undoDarkTweaks = settings_dark_tweaks_undo_needed(d, scopedKeys);
-            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runSBInternalHide || runTestRecipe || runTrashGhostProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
+            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings || runSBInternalHide || runTestRecipe || runTrashGhostProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
             BOOL needsSpringBoard = needsSpringBoardWork || forceSpringBoardRefresh;
 
             BOOL hasRunWork = patchSandboxExt || runPowercuff || resetPowercuff || runCarPlaySiri || needsSpringBoard || terminusSelfTest;
@@ -11436,7 +11499,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runLockGlyph) total++;
             if (runSBInternal) total++;
             if (runStageManagerEnable || runStageManagerDisable) total++;
-            if (runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock) total++;
+            if (runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings) total++;
             if (runSBInternalHide) total++;
             if (runTestRecipe) total++;
             if (runTrashGhostProbe) total++;
@@ -11480,6 +11543,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runScreenTimeProbe) [enabledTweaks addObject:@"screentime-probe"];
             if (runScreenTimeBlock) [enabledTweaks addObject:@"screentime-block"];
             if (runScreenTimeUnblock) [enabledTweaks addObject:@"screentime-unblock"];
+            if (runScreenTimeSettings) [enabledTweaks addObject:@"screentime-settings"];
             if (runSBInternalHide) [enabledTweaks addObject:@"sb-internal-hide"];
             if (runTestRecipe) [enabledTweaks addObject:@"test-recipe"];
             if (runTrashGhostProbe) [enabledTweaks addObject:@"trash-ghost-probe"];
@@ -12413,15 +12477,21 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                         if (!ok) [runWarnings addObject:@"Stage Manager"];
                     }
 
-                    if (runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock) {
-                        settings_progress(&step, total, runScreenTimeProbe
-                            ? "Probing Screen Time agent" : "Updating Screen Time test-app block");
-                        bool ok = runScreenTimeProbe
-                            ? sb_screentime_probe_in_session()
-                            : sb_screentime_block_test_apps_in_session(runScreenTimeBlock);
+                    if (runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings) {
+                        settings_progress(&step, total, runScreenTimeSettings
+                            ? "Updating Screen Time settings"
+                            : (runScreenTimeProbe
+                                ? "Probing Screen Time agent"
+                                : "Updating Screen Time test-app block"));
+                        bool ok = runScreenTimeSettings
+                            ? settings_screentime_run_pending()
+                            : (runScreenTimeProbe
+                                ? sb_screentime_probe_in_session()
+                                : sb_screentime_block_test_apps_in_session(runScreenTimeBlock));
                         printf("[SCREENTIME] scoped %s result=%d\n",
-                               runScreenTimeProbe ? "probe"
-                                   : (runScreenTimeBlock ? "block" : "unblock"), ok);
+                               runScreenTimeSettings ? "settings"
+                                   : (runScreenTimeProbe ? "probe"
+                                       : (runScreenTimeBlock ? "block" : "unblock")), ok);
                         if (!ok) [runWarnings addObject:@"Screen Time"];
                     }
 
@@ -18651,14 +18721,133 @@ static const NSInteger kPasscodePreviewRow = 1;
 
 - (NSArray<NSDictionary *> *)screenTimeRows
 {
+    NSString *summary = [NSUserDefaults.standardUserDefaults
+        stringForKey:kSettingsScreenTimeSummary];
     return @[
-        @{ @"kind": @"info", @"title": @"Screen Time functions",
-           @"subtitle": @"Real Screen Time settings live in the ScreenTimeAgent daemon, not in preferences. The probe checks whether SpringBoard may reach that daemon (read-only). The block buttons use SpringBoard's own test override: apps look blocked with the lockout UI, but real Screen Time state is unchanged and a respring clears it." },
+        @{ @"kind": @"info", @"title": @"Screen Time settings (this device)",
+           @"subtitle": @"Real settings live in the ScreenTimeAgent / ScreenTimeSettingsAgent daemons, not in preferences. Changes below go through Apple's own synchronous client APIs from inside SpringBoard and are verified by readback; failures are shown, never silently substituted. Downtime schedule, App Limits, Communication Limits policy and Content & Privacy detail values have no synchronous client API in iOS 27.0.1 (Blueprint/CoreData or Swift value-type saves), so those open the real Settings page instead of being faked here." },
+        @{ @"kind": @"info", @"title": @"Current values",
+           @"subtitle": summary.length ? summary
+               : @"Not read yet. Tap Read Current Screen Time Settings." },
+        @{ @"kind": @"button", @"title": @"Read Current Screen Time Settings", @"action": @"stset-read" },
+        @{ @"kind": @"button", @"title": @"Change Screen Time Passcode\u2026", @"action": @"stset-change-passcode" },
+        @{ @"kind": @"button", @"title": @"Clear Screen Time Passcode\u2026", @"action": @"stset-clear-passcode" },
+        @{ @"kind": @"button", @"title": @"Turn Screen Time On", @"action": @"stset-enabled-on" },
+        @{ @"kind": @"button", @"title": @"Turn Screen Time Off", @"action": @"stset-enabled-off" },
+        @{ @"kind": @"button", @"title": @"App & Website Activity On", @"action": @"stset-appwebsite-on" },
+        @{ @"kind": @"button", @"title": @"App & Website Activity Off", @"action": @"stset-appwebsite-off" },
+        @{ @"kind": @"button", @"title": @"Share Across Devices On", @"action": @"stset-share-on" },
+        @{ @"kind": @"button", @"title": @"Share Across Devices Off", @"action": @"stset-share-off" },
+        @{ @"kind": @"button", @"title": @"Communication Safety On", @"action": @"stset-commsafety-on" },
+        @{ @"kind": @"button", @"title": @"Communication Safety Off", @"action": @"stset-commsafety-off" },
+        @{ @"kind": @"button", @"title": @"Downtime / App Limits / Communication / Content & Privacy (Settings)", @"action": @"settings-open-screentime" },
+        @{ @"kind": @"info", @"title": @"SpringBoard test override (not real Screen Time)",
+           @"subtitle": @"The block buttons use SpringBoard's own test override: apps look blocked with the lockout UI, but real Screen Time state is unchanged and a respring clears it." },
         @{ @"kind": @"button", @"title": @"Probe Screen Time Agent Connection", @"action": @"screentime-probe" },
         @{ @"kind": @"button", @"title": @"Block Test Apps (SB Override)", @"action": @"screentime-block" },
         @{ @"kind": @"button", @"title": @"Unblock Test Apps", @"action": @"screentime-unblock" },
         @{ @"kind": @"button", @"title": @"Open Screen Time Settings", @"action": @"settings-open-screentime" },
     ];
+}
+
+- (void)runScreenTimeSettingsAction:(NSString *)action
+                       currentPin:(NSString *)currentPin
+                           newPin:(NSString *)newPin
+{
+    g_st_pending_action = [action copy];
+    g_st_pending_current_pin = [currentPin copy];
+    g_st_pending_new_pin = [newPin copy];
+    printf("[SCREENTIME] settings action %s requested (rcReady=%d)\n",
+           action.UTF8String, g_springboard_rc_ready);
+    if (!g_springboard_rc_ready) {
+        settings_run_pending_actions_for_keys(
+            [NSSet setWithObject:kSettingsScreenTimeSettingsAction]);
+        return;
+    }
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        @synchronized (settings_rc_lock()) {
+            if (!g_springboard_rc_ready) return;
+            bool ok = settings_screentime_run_pending();
+            printf("[SCREENTIME] settings action result=%d\n", ok);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf reloadSectionOrAll:SectionScreenTime];
+        });
+    });
+}
+
+- (void)presentScreenTimePasscodePromptForAction:(NSString *)action
+{
+    BOOL changing = [action isEqualToString:@"change-passcode"];
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:changing ? @"Change Screen Time Passcode"
+                                          : @"Clear Screen Time Passcode"
+        message:changing
+            ? @"Enter the current passcode (leave blank if none is set), then the new 4-digit passcode twice. It is verified with the daemon before anything changes, and is never stored or logged."
+            : @"Enter the current passcode. It is verified with the daemon before anything changes, and is never stored or logged."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"Current passcode";
+        field.secureTextEntry = YES;
+        field.keyboardType = UIKeyboardTypeNumberPad;
+    }];
+    if (changing) {
+        [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+            field.placeholder = @"New passcode";
+            field.secureTextEntry = YES;
+            field.keyboardType = UIKeyboardTypeNumberPad;
+        }];
+        [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+            field.placeholder = @"Confirm new passcode";
+            field.secureTextEntry = YES;
+            field.keyboardType = UIKeyboardTypeNumberPad;
+        }];
+    }
+    __weak __typeof__(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction
+        actionWithTitle:changing ? @"Change" : @"Clear"
+        style:changing ? UIAlertActionStyleDefault
+                       : UIAlertActionStyleDestructive
+        handler:^(UIAlertAction *_) {
+            NSString *current = alert.textFields[0].text ?: @"";
+            if (!changing) {
+                [weakSelf runScreenTimeSettingsAction:action
+                                         currentPin:current newPin:nil];
+                return;
+            }
+            NSString *newPin = alert.textFields[1].text ?: @"";
+            NSString *confirm = alert.textFields[2].text ?: @"";
+            if (![newPin isEqualToString:confirm] || newPin.length != 4) {
+                log_user("[SCREENTIME] New passcode must be 4 digits and "
+                         "match its confirmation; nothing changed.\n");
+                return;
+            }
+            [weakSelf runScreenTimeSettingsAction:action
+                                     currentPin:current.length ? current : nil
+                                         newPin:newPin];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)confirmScreenTimeSettingsAction:(NSString *)action title:(NSString *)title
+{
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:title
+        message:@"This changes real Screen Time settings on this device through the ScreenTimeAgent daemon. The original value is shown under Current values and can be restored with the opposite button."
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak __typeof__(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Apply"
+        style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *_) {
+            [weakSelf runScreenTimeSettingsAction:action
+                                     currentPin:nil newPin:nil];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (NSArray<NSDictionary *> *)settingsPagesRows
@@ -24807,6 +24996,18 @@ void cyanide_present_contact(UIViewController *host)
                                action.UTF8String, ok);
                     }
                 });
+            }
+        } else if ([row[@"action"] hasPrefix:@"stset-"]) {
+            NSString *action = [row[@"action"] substringFromIndex:6];
+            if ([action isEqualToString:@"change-passcode"] ||
+                [action isEqualToString:@"clear-passcode"]) {
+                [self presentScreenTimePasscodePromptForAction:action];
+            } else if ([action isEqualToString:@"read"]) {
+                [self runScreenTimeSettingsAction:action
+                                     currentPin:nil newPin:nil];
+            } else {
+                [self confirmScreenTimeSettingsAction:action
+                                                title:row[@"title"]];
             }
         } else if ([row[@"action"] hasPrefix:@"screentime-"]) {
             NSString *action = row[@"action"];
