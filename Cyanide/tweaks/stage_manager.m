@@ -969,6 +969,22 @@ bool stage_manager_enable_in_session(void)
                           : "rollback incomplete, use Restore/respring");
         return false;
     }
+    {
+        uint64_t pipCls = r_class("SBPIPPegasusAdapter");
+        uint64_t switcherSettings = sm_call(sm_switcher(),
+                                            "switcherSettings");
+        printf("[STAGEMGR] multitask verdict: split=half-width-grid "
+               "slideOver=strip+dock pipAutoSupported=%llu "
+               "centerWindowSizing=0x%llx stripHidden=%llu "
+               "dockHidden=%llu\n",
+               (unsigned long long)(r_is_objc_ptr(pipCls)
+                   ? sm_call(pipCls, "_isAutoPictureInPictureSupported")
+                   : 0),
+               (unsigned long long)sm_call(switcherSettings,
+                                           "centerWindowSizingSettings"),
+               (unsigned long long)sm_default_get(asd, "chamoisHideStrips"),
+               (unsigned long long)sm_default_get(asd, "chamoisHideDock"));
+    }
     printf("[STAGEMGR] verdict: enable %s baseStyle=%llu flexible=%llu "
            "dock=%s\n", dockOk ? "ok" : "PARTIAL",
            (unsigned long long)baseStyle, (unsigned long long)flexible,
