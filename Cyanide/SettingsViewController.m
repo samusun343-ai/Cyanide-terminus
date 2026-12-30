@@ -928,18 +928,30 @@ static BOOL settings_gravity_motion_can_remote_call(uint64_t generation,
 // Tilt feed budget: at most ~12 updates/s, and only when the gravity vector
 // actually moved. Each update is a RemoteCall round trip into SpringBoard;
 // sending 20/s unconditionally is needless session/carrier load.
+static double g_gravity_last_sent_angle = 1e9;
+static double g_gravity_last_sent_magnitude = -1;
+static double g_gravity_last_sent_at = 0;
+
 static BOOL settings_gravity_motion_should_send(double angle, double magnitude)
 {
-    static double lastAngle = 1e9, lastMagnitude = -1, lastSent = 0;
+    double lastAngle = g_gravity_last_sent_angle;
+    double lastMagnitude = g_gravity_last_sent_magnitude;
+    double lastSent = g_gravity_last_sent_at;
     double now = NSDate.date.timeIntervalSince1970;
     double dAngle = fabs(angle - lastAngle);
     if (dAngle > M_PI) dAngle = 2 * M_PI - dAngle;
     BOOL moved = dAngle > 0.02 || fabs(magnitude - lastMagnitude) > magnitude * 0.05;
-    if (!moved && now - lastSent < 0.5) return NO;
+    // No heartbeat resend: UIGravityBehavior keeps the last angle/magnitude
+    // until changed, so re-sending an unchanged vector every 0.5 s was pure
+    // RemoteCall + SpringBoard main-thread load on a still device. The
+    // 1.5 s watchdog probe still verifies/repairs the physics state, and
+    // the first send after (re)start always goes out (lastAngle starts
+    // far away and settings_start_gravity_motion forces a probe).
+    if (!moved) return NO;
     if (now - lastSent < 0.08) return NO;
-    lastAngle = angle;
-    lastMagnitude = magnitude;
-    lastSent = now;
+    g_gravity_last_sent_angle = angle;
+    g_gravity_last_sent_magnitude = magnitude;
+    g_gravity_last_sent_at = now;
     return YES;
 }
 
@@ -1028,6 +1040,14 @@ static void settings_gravity_health_probe_if_due(uint64_t generation,
         }
     } else if (status == GL_HEALTH_OK || status == GL_HEALTH_REAPPLIED) {
         unsafeStreak = 0;
+        if (status == GL_HEALTH_REAPPLIED) {
+            // Fresh behaviors start at the default angle; force the next
+            // feed sample out even if the device has not moved since the
+            // last send (there is no heartbeat resend any more).
+            g_gravity_last_sent_angle = 1e9;
+            g_gravity_last_sent_magnitude = -1;
+            g_gravity_last_sent_at = 0;
+        }
     }
 }
 
@@ -1047,6 +1067,9 @@ static void settings_gravity_motion_apply_params(GravityLiteConfig config)
 static void settings_start_gravity_motion(GravityLiteConfig config)
 {
     settings_gravity_motion_apply_params(config);
+    g_gravity_last_sent_angle = 1e9;
+    g_gravity_last_sent_magnitude = -1;
+    g_gravity_last_sent_at = 0;
     if (g_gravity_motion_manager) {
         [g_gravity_motion_manager stopDeviceMotionUpdates];
         [g_gravity_motion_manager stopAccelerometerUpdates];
@@ -3508,12 +3531,18 @@ static void settings_log_perf_delta(const char *label, uint64_t t0Ns, const RPer
     uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     RPerfSnapshot p1;
     r_perf_snapshot(&p1);
-    log_user("      [TIME] %s: %.2fs, %llu remote calls, %llu main-thread (%.2fs blocked), %.2fs settle sleep\n",
+    log_user("      [PERF] %s: %.2fs, %llu remote calls, %llu main-thread (%.2fs blocked), "
+             "%.2fs settle sleep, cache hits name=%llu/%llu string=%llu responds=%llu inv=%llu\n",
              label, (double)(now - t0Ns) / 1e9,
              (unsigned long long)(p1.rcCalls - p0->rcCalls),
              (unsigned long long)(p1.mainCalls - p0->mainCalls),
              (double)(p1.mainWaitUS - p0->mainWaitUS) / 1e6,
-             (double)(p1.settleSleptUS - p0->settleSleptUS) / 1e6);
+             (double)(p1.settleSleptUS - p0->settleSleptUS) / 1e6,
+             (unsigned long long)(p1.nameCacheHits - p0->nameCacheHits),
+             (unsigned long long)(p1.nameCacheMisses - p0->nameCacheMisses),
+             (unsigned long long)(p1.stringCacheHits - p0->stringCacheHits),
+             (unsigned long long)(p1.respondsCacheHits - p0->respondsCacheHits),
+             (unsigned long long)(p1.invShortcutHits - p0->invShortcutHits));
 }
 
 static void settings_stage_close(void)
@@ -10125,7 +10154,44 @@ static void settings_repo_sources_enabled_changed(BOOL enabled)
     settings_notify_package_queue_changed_async();
 }
 
+static void settings_schedule_live_apply_for_key_internal(NSString *key);
+
+// Live-apply coalescing. Every toggle/slider event used to queue its own
+// full apply behind settings_rc_lock(); dragging a slider (or toggling a
+// few tweaks in a row) stacked redundant applies that each re-read the
+// latest defaults and re-ran the whole tweak, saturating SpringBoard's
+// main thread long after the user stopped touching anything -- the
+// "enable anything and it gets heavy/unresponsive" shape. Only SBC had a
+// debounce. Now every key coalesces for 120 ms and only the latest event
+// per key runs; it reads current defaults, so the final state is exactly
+// what the last event asked for. Suppressed events also no longer count
+// as circuit-breaker attempts (that check lives in the internal path).
 static void settings_schedule_live_apply_for_key(NSString *key)
+{
+    if (!key) return;
+    static NSMutableDictionary<NSString *, NSNumber *> *generations;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ generations = [NSMutableDictionary dictionary]; });
+    uint64_t generation;
+    @synchronized (generations) {
+        generation = [generations[key] unsignedLongLongValue] + 1;
+        generations[key] = @(generation);
+    }
+    NSString *capturedKey = [key copy];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_MSEC)),
+                   dispatch_get_global_queue(0, 0), ^{
+        @synchronized (generations) {
+            if ([generations[capturedKey] unsignedLongLongValue] != generation) {
+                printf("[PERF] live apply coalesced: %s superseded by a newer event\n",
+                       capturedKey.UTF8String);
+                return;
+            }
+        }
+        settings_schedule_live_apply_for_key_internal(capturedKey);
+    });
+}
+
+static void settings_schedule_live_apply_for_key_internal(NSString *key)
 {
     if (settings_safe_mode_active()) {
         printf("[SETTINGS] safe mode: automatic live apply held for %s "
