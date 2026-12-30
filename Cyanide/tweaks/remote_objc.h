@@ -86,9 +86,18 @@ typedef struct {
     uint64_t mainCalls;      // synchronous main-thread dispatches
     uint64_t mainWaitUS;     // time blocked in those dispatches
     uint64_t settleSleptUS;  // time slept in settles
+    uint64_t nameCacheHits;  // r_sel/r_class served without a round trip
+    uint64_t nameCacheMisses;
+    uint64_t stringCacheHits;
+    uint64_t respondsCacheHits;
+    uint64_t invShortcutHits;
 } RPerfSnapshot;
 void r_perf_snapshot(RPerfSnapshot *out);
 uint64_t r_perform_main(uint64_t obj, uint64_t sel, uint64_t object, bool wait);
+// Both return a +1 immutable string the caller releases as before, but the
+// string itself is cached per (process, generation, text): a repeat costs
+// one retain round trip instead of malloc+alloc+init+free (~4). Dictionary
+// key helpers were paying the full creation on every lookup.
 uint64_t r_cfstr(const char *s);
 uint64_t r_nsstr_retained(const char *s);
 bool     r_responds(uint64_t obj, const char *selName);

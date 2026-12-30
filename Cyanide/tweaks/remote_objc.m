@@ -51,6 +51,13 @@ static uint64_t gRoundTripCount = 0;
 // (round trip + SpringBoard main-queue wait + the selector itself).
 static uint64_t gMainCallCount = 0;
 static uint64_t gMainWaitUS = 0;
+// Cache effectiveness, reported with the periodic [R_OBJC] line and the
+// per-stage snapshot so an optimisation is measurable from the log alone.
+static uint64_t gNameCacheHits = 0;    // r_sel/r_class served from cache
+static uint64_t gNameCacheMisses = 0;
+static uint64_t gStringCacheHits = 0;  // r_nsstr_retained/r_cfstr from cache
+static uint64_t gRespondsCacheHits = 0;
+static uint64_t gInvShortcutHits = 0;  // cached-invocation setter skips
 
 // Sends a prepared invocation to SpringBoard's main thread and waits.
 static void r_invoke_on_main_wait(uint64_t inv, uint64_t performSel, uint64_t invokeSel)
@@ -62,7 +69,11 @@ static void r_invoke_on_main_wait(uint64_t inv, uint64_t performSel, uint64_t in
     __atomic_fetch_add(&gMainWaitUS, (t1 - t0) / 1000, __ATOMIC_RELAXED);
 }
 
-#define R_OBJC_CACHE_CAP 192
+// 743 distinct selector names appear in the tweak sources alone; at the old
+// cap of 192 the round-robin eviction thrashed and most r_sel/r_class calls
+// paid the full malloc+register+free (3 round trips) again. 2048 holds the
+// whole working set; the linear scan is local CPU only.
+#define R_OBJC_CACHE_CAP 2048
 #define R_OBJC_CACHE_NAME_MAX 96
 
 typedef struct {
@@ -94,6 +105,7 @@ static uint64_t r_cache_lookup(RemoteObjCCacheEntry *cache, int pid, uint64_t ge
         if (cache[i].pid == pid && cache[i].gen == gen && cache[i].value &&
             strcmp(cache[i].name, name) == 0) {
             value = cache[i].value;
+            __atomic_fetch_add(&gNameCacheHits, 1, __ATOMIC_RELAXED);
             break;
         }
     }
@@ -150,26 +162,38 @@ static void r_settle(void)
         if (!gSettleOwed) skip = true;
         else gSettleOwed = false;
     }
-    if (!skip) {
-        if (gSettleUS) {
-            sleepUS = gSettleUS;
-            gSettleCount++;
-            gSettleSleptUS += gSettleUS;
-        }
-        // Periodic cost report — a tweak that feels slow can be checked
-        // against this instead of guessed at.
-        if ((gRemoteMsgCount % 250) == 0) {
-            report = true;
-            settles = gSettleCount;
-            slept = gSettleSleptUS;
-        }
+    if (!skip && gSettleUS) {
+        sleepUS = gSettleUS;
+        gSettleCount++;
+        gSettleSleptUS += gSettleUS;
+    }
+    // Periodic cost report — a tweak that feels slow can be checked
+    // against this instead of guessed at. This used to sit inside the
+    // settle branch, so in the default async-only mode it never printed
+    // and loop frequency was invisible in the log.
+    if ((gRemoteMsgCount % 250) == 0) {
+        report = true;
+        settles = gSettleCount;
+        slept = gSettleSleptUS;
     }
     pthread_mutex_unlock(&gSettleLock);
 
     if (sleepUS) usleep(sleepUS);
     if (report) {
-        printf("[R_OBJC] %llu remote messages, %llu settles, %llu ms slept in settles\n",
-               msgs, settles, slept / 1000);
+        printf("[PERF] remote messages=%llu roundTrips=%llu mainCalls=%llu "
+               "mainBlocked=%llums settles=%llu settleSlept=%llums "
+               "nameCache hit/miss=%llu/%llu stringCacheHits=%llu "
+               "respondsCacheHits=%llu invShortcutHits=%llu\n",
+               (unsigned long long)msgs,
+               (unsigned long long)__atomic_load_n(&gRoundTripCount, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&gMainCallCount, __ATOMIC_RELAXED),
+               (unsigned long long)(__atomic_load_n(&gMainWaitUS, __ATOMIC_RELAXED) / 1000),
+               (unsigned long long)settles, (unsigned long long)(slept / 1000),
+               (unsigned long long)__atomic_load_n(&gNameCacheHits, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&gNameCacheMisses, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&gStringCacheHits, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&gRespondsCacheHits, __ATOMIC_RELAXED),
+               (unsigned long long)__atomic_load_n(&gInvShortcutHits, __ATOMIC_RELAXED));
     }
 }
 
@@ -281,6 +305,11 @@ void r_perf_snapshot(RPerfSnapshot *out)
     out->rcCalls = remote_call_total_calls();
     out->mainCalls = __atomic_load_n(&gMainCallCount, __ATOMIC_RELAXED);
     out->mainWaitUS = __atomic_load_n(&gMainWaitUS, __ATOMIC_RELAXED);
+    out->nameCacheHits = __atomic_load_n(&gNameCacheHits, __ATOMIC_RELAXED);
+    out->nameCacheMisses = __atomic_load_n(&gNameCacheMisses, __ATOMIC_RELAXED);
+    out->stringCacheHits = __atomic_load_n(&gStringCacheHits, __ATOMIC_RELAXED);
+    out->respondsCacheHits = __atomic_load_n(&gRespondsCacheHits, __ATOMIC_RELAXED);
+    out->invShortcutHits = __atomic_load_n(&gInvShortcutHits, __ATOMIC_RELAXED);
     pthread_mutex_lock(&gSettleLock);
     out->settleSleptUS = gSettleSleptUS;
     pthread_mutex_unlock(&gSettleLock);
@@ -364,6 +393,7 @@ uint64_t r_sel(const char *name)
     uint64_t gen = remote_call_current_process_generation();
     uint64_t cached = r_cache_lookup(gSelCache, pid, gen, name);
     if (cached) return cached;
+    __atomic_fetch_add(&gNameCacheMisses, 1, __ATOMIC_RELAXED);
 
     uint64_t s = r_alloc_str(name);
     if (!s) return 0;
@@ -379,6 +409,7 @@ uint64_t r_class(const char *name)
     uint64_t gen = remote_call_current_process_generation();
     uint64_t cached = r_cache_lookup(gClassCache, pid, gen, name);
     if (cached) return cached;
+    __atomic_fetch_add(&gNameCacheMisses, 1, __ATOMIC_RELAXED);
 
     uint64_t s = r_alloc_str(name);
     if (!s) return 0;
@@ -556,6 +587,16 @@ typedef struct {
     uint64_t retLen;
     bool retIsObject;    // return type '@': kept alive in gInvKeep
     uint64_t lastUse;
+    // Last target/arguments actually set on the invocation. Re-setting the
+    // same target or identical argument bytes is a round trip that changes
+    // nothing (retainArguments already holds them), and the hot loops --
+    // per-icon setters with the same value, tilt feed on the same behavior
+    // -- repeat exactly that. Skipping is safe: the invocation retains the
+    // target and object arguments, so a pointer that compares equal is
+    // still the same live object, never a reused address.
+    uint64_t lastTarget;
+    uint8_t lastArgBytes[4 * 64];
+    bool lastArgsValid[4];
 } RemoteInvocationEntry;
 
 static pthread_mutex_t gInvLock = PTHREAD_MUTEX_INITIALIZER;
@@ -568,6 +609,13 @@ static int gInvKeepPid = 0;
 static uint64_t gInvKeepGen = 0;
 static uint64_t gInvKeep[R_INV_KEEP_CAP];
 static int gInvKeepNext = 0;
+// The most recent (object, selector) served by the cached path. A repeat
+// skips object_getClass: the entry's invocation retains that target, so the
+// address cannot have been reused by another object while the entry lives.
+// Cleared whenever its entry is evicted or its process incarnation ends.
+static RemoteInvocationEntry *gInvLastEntry = NULL;
+static uint64_t gInvLastObj = 0;
+static uint64_t gInvLastSel = 0;
 
 // Release on SpringBoard's main thread, async: a release can be the last one,
 // and a UIView (or an array of them) must not be deallocated on our worker.
@@ -607,6 +655,7 @@ static RemoteInvocationEntry *r_inv_entry(int pid, uint64_t gen, uint64_t obj, u
     }
     // Evict (an invocation from a dead process is just dropped).
     if (victim->pid == pid && victim->gen == gen && victim->inv) r_release_on_main_async(victim->inv);
+    if (gInvLastEntry == victim) { gInvLastEntry = NULL; gInvLastObj = 0; gInvLastSel = 0; }
     memset(victim, 0, sizeof(*victim));
 
     uint64_t inv = 0, numUserArgs = 0, retLen = 0;
@@ -693,6 +742,9 @@ static RCachedResult r_msg_main_cached(uint64_t obj, uint64_t sel,
     // (or, after pid reuse, into an unrelated one): forget them locally.
     for (int i = 0; i < R_INV_CACHE_CAP; i++) {
         if (gInvCache[i].pid == pid && gInvCache[i].gen != gen) {
+            if (gInvLastEntry == &gInvCache[i]) {
+                gInvLastEntry = NULL; gInvLastObj = 0; gInvLastSel = 0;
+            }
             memset(&gInvCache[i], 0, sizeof(gInvCache[i]));
         }
     }
@@ -704,34 +756,72 @@ static RCachedResult r_msg_main_cached(uint64_t obj, uint64_t sel,
             gInvScratchGen = gInvScratch ? gen : 0;
             if (!gInvScratch) break;
         }
-        uint64_t cls = r_call_stable(R_TIMEOUT, "object_getClass", obj, 0, 0, 0, 0, 0, 0, 0);
-        if (!r_is_objc_ptr(cls)) break;
-        RemoteInvocationEntry *e = r_inv_entry(pid, gen, obj, cls, sel);
-        if (!e->inv) break;
+        RemoteInvocationEntry *e = NULL;
+        if (gInvLastEntry && gInvLastObj == obj && gInvLastSel == sel &&
+            gInvLastEntry->pid == pid && gInvLastEntry->gen == gen &&
+            gInvLastEntry->inv && gInvLastEntry->lastTarget == obj) {
+            e = gInvLastEntry;
+            e->lastUse = ++gInvClock;
+            __atomic_fetch_add(&gInvShortcutHits, 1, __ATOMIC_RELAXED);
+        } else {
+            uint64_t cls = r_call_stable(R_TIMEOUT, "object_getClass", obj, 0, 0, 0, 0, 0, 0, 0);
+            if (!r_is_objc_ptr(cls)) break;
+            e = r_inv_entry(pid, gen, obj, cls, sel);
+            if (!e->inv) break;
+        }
 
+        // Which arguments actually need setting: identical bytes are
+        // already copied into the invocation (and object arguments already
+        // retained by it), so re-setting them is pure round-trip waste.
+        bool argNeedsSet[4] = { false, false, false, false };
+        uint8_t local[4 * R_INV_ARG_SLOT];
+        memset(local, 0, sizeof(local));
+        for (uint64_t i = 0; i < e->numUserArgs; i++) {
+            if (args[i] && sizes[i]) memcpy(local + i * R_INV_ARG_SLOT, args[i], sizes[i]);
+            argNeedsSet[i] = !e->lastArgsValid[i] ||
+                memcmp(e->lastArgBytes + i * R_INV_ARG_SLOT,
+                       local + i * R_INV_ARG_SLOT, R_INV_ARG_SLOT) != 0;
+            if (!argNeedsSet[i])
+                __atomic_fetch_add(&gInvShortcutHits, 1, __ATOMIC_RELAXED);
+        }
         if (e->numUserArgs) {
-            uint8_t local[4 * R_INV_ARG_SLOT];
-            memset(local, 0, sizeof(local));
-            for (uint64_t i = 0; i < e->numUserArgs; i++) {
-                if (args[i] && sizes[i]) memcpy(local + i * R_INV_ARG_SLOT, args[i], sizes[i]);
-            }
-            if (!remote_write(gInvScratch, local, (size_t)(e->numUserArgs * R_INV_ARG_SLOT))) break;
+            bool anyNeedsSet = false;
+            for (uint64_t i = 0; i < e->numUserArgs; i++) anyNeedsSet |= argNeedsSet[i];
+            if (anyNeedsSet &&
+                !remote_write(gInvScratch, local, (size_t)(e->numUserArgs * R_INV_ARG_SLOT)))
+                break;
         }
         uint64_t retSlot = gInvScratch + 4 * R_INV_ARG_SLOT;
         if (e->retLen && !remote_write64(retSlot, 0)) break;
 
         // The invocation is reused: a target or argument that failed to set
         // would leave the previous call's in place, and invoking would hit
-        // the wrong object. Every setter must land before the invoke.
-        r_msg(e->inv, r_sel("setTarget:"), obj, 0, 0, 0);
-        if (!t_r_last_ok) break;
+        // the wrong object. Every setter that runs must land before the
+        // invoke; a skipped setter is one whose value is already in place
+        // from a verified earlier set on this same invocation.
+        if (e->lastTarget != obj) {
+            r_msg(e->inv, r_sel("setTarget:"), obj, 0, 0, 0);
+            if (!t_r_last_ok) break;
+            e->lastTarget = obj;
+        } else {
+            __atomic_fetch_add(&gInvShortcutHits, 1, __ATOMIC_RELAXED);
+        }
         uint64_t selSetArg = r_sel("setArgument:atIndex:");
         bool argsSet = true;
         for (uint64_t i = 0; i < e->numUserArgs && argsSet; i++) {
+            if (!argNeedsSet[i]) continue;
             r_msg(e->inv, selSetArg, gInvScratch + i * R_INV_ARG_SLOT, i + 2, 0, 0);
             argsSet = t_r_last_ok;
+            if (argsSet) {
+                memcpy(e->lastArgBytes + i * R_INV_ARG_SLOT,
+                       local + i * R_INV_ARG_SLOT, R_INV_ARG_SLOT);
+                e->lastArgsValid[i] = true;
+            }
         }
         if (!argsSet) break;
+        gInvLastEntry = e;
+        gInvLastObj = obj;
+        gInvLastSel = sel;
 
         uint64_t performSel = r_sel("performSelectorOnMainThread:withObject:waitUntilDone:");
         uint64_t invokeSel = r_sel("invoke");
@@ -1189,21 +1279,122 @@ uint64_t r_perform_main(uint64_t obj, uint64_t sel, uint64_t object, bool wait)
     return ret;
 }
 
+// Cached immutable strings. Dictionary-key helpers (gl_dict_get and its
+// cousins in most tweaks) built a fresh NSString for every lookup:
+// malloc + alloc + initWithUTF8String: + free, then objectForKey:, then
+// release -- ~6 round trips to read one dictionary entry, inside loops
+// that run every 1.5 s (Gravity watchdog) or per icon. The strings are
+// immutable and identical per text, so one retained copy per
+// (process, generation, text) is kept and each caller gets it with one
+// extra retain, exactly the +1 ownership both functions always returned.
+// Entries of a dead process incarnation are dropped locally, never messaged.
+#define R_STRING_CACHE_CAP 512
+#define R_STRING_CACHE_NAME_MAX 256
+
+typedef struct {
+    int pid;
+    uint64_t gen;
+    char name[R_STRING_CACHE_NAME_MAX];
+    uint64_t value;   // retained by the cache for the process incarnation
+} RemoteStringCacheEntry;
+
+static pthread_mutex_t gStringCacheLock = PTHREAD_MUTEX_INITIALIZER;
+static RemoteStringCacheEntry gNSStringCache[R_STRING_CACHE_CAP];
+static RemoteStringCacheEntry gCFStringCache[R_STRING_CACHE_CAP];
+static int gNSStringCacheNext = 0;
+static int gCFStringCacheNext = 0;
+
+static uint64_t r_string_cache_lookup(RemoteStringCacheEntry *cache,
+                                      int pid, uint64_t gen, const char *s)
+{
+    if (pid <= 0 || !gen || !s || strlen(s) >= R_STRING_CACHE_NAME_MAX) return 0;
+    uint64_t value = 0;
+    pthread_mutex_lock(&gStringCacheLock);
+    for (int i = 0; i < R_STRING_CACHE_CAP; i++) {
+        if (cache[i].pid == pid && cache[i].gen == gen && cache[i].value &&
+            strcmp(cache[i].name, s) == 0) {
+            value = cache[i].value;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&gStringCacheLock);
+    if (!value) return 0;
+    // One retain for the caller's +1. If the retain reply is lost the
+    // object may or may not have been retained; handing it out would risk
+    // the caller's release over-releasing the cache's copy, so fail.
+    r_msg(value, r_sel("retain"), 0, 0, 0, 0);
+    if (!r_last_call_ok()) return 0;
+    __atomic_fetch_add(&gStringCacheHits, 1, __ATOMIC_RELAXED);
+    return value;
+}
+
+static void r_string_cache_store(RemoteStringCacheEntry *cache, int *nextSlot,
+                                 int pid, uint64_t gen, const char *s,
+                                 uint64_t value)
+{
+    if (pid <= 0 || !gen || !value || !s ||
+        strlen(s) >= R_STRING_CACHE_NAME_MAX) return;
+    // The cache's own retain first, before the entry is visible: publishing
+    // first would let a concurrent lookup hand the string out and both
+    // callers release before this retain lands, freeing it under the cache.
+    r_msg(value, r_sel("retain"), 0, 0, 0, 0);
+    if (!r_last_call_ok()) return;
+    pthread_mutex_lock(&gStringCacheLock);
+    int slot = -1;
+    for (int i = 0; i < R_STRING_CACHE_CAP; i++) {
+        if (cache[i].pid == pid && cache[i].gen == gen &&
+            strcmp(cache[i].name, s) == 0) {
+            pthread_mutex_unlock(&gStringCacheLock);
+            r_msg(value, r_sel("release"), 0, 0, 0, 0);
+            return;   // another thread stored it first; ours stays caller's
+        }
+        if (slot < 0 && (cache[i].pid == 0 || cache[i].value == 0 ||
+                         (cache[i].pid == pid && cache[i].gen != gen)))
+            slot = i;
+    }
+    if (slot < 0) {
+        // Evicting a live entry would need a remote release of the cache's
+        // retain while another thread may be retaining it for a caller.
+        // The cap holds every key/label text the tweaks use; past it, new
+        // strings simply are not cached.
+        pthread_mutex_unlock(&gStringCacheLock);
+        r_msg(value, r_sel("release"), 0, 0, 0, 0);
+        return;
+    }
+    (void)nextSlot;
+    cache[slot].pid = pid;
+    cache[slot].gen = gen;
+    strncpy(cache[slot].name, s, sizeof(cache[slot].name) - 1);
+    cache[slot].name[sizeof(cache[slot].name) - 1] = '\0';
+    cache[slot].value = value;
+    pthread_mutex_unlock(&gStringCacheLock);
+}
+
 uint64_t r_cfstr(const char *s)
 {
     if (!s) return 0;
+    int pid = remote_call_current_pid();
+    uint64_t gen = remote_call_current_process_generation();
+    uint64_t cached = r_string_cache_lookup(gCFStringCache, pid, gen, s);
+    if (cached) return cached;
     uint64_t buf = r_alloc_str(s);
     if (!buf) return 0;
     // CFStringCreateWithCString(alloc=NULL, cstr, encoding=kCFStringEncodingUTF8=0x08000100)
     uint64_t cf = r_call_stable(R_TIMEOUT, "CFStringCreateWithCString",
                                 0, buf, 0x08000100, 0, 0, 0, 0, 0);
     r_free(buf);
+    if (r_is_objc_ptr(cf))
+        r_string_cache_store(gCFStringCache, &gCFStringCacheNext, pid, gen, s, cf);
     return cf;
 }
 
 uint64_t r_nsstr_retained(const char *s)
 {
     if (!s) return 0;
+    int pid = remote_call_current_pid();
+    uint64_t gen = remote_call_current_process_generation();
+    uint64_t cached = r_string_cache_lookup(gNSStringCache, pid, gen, s);
+    if (cached) return cached;
     uint64_t buf = r_alloc_str(s);
     if (!buf) return 0;
     uint64_t NSString = r_class("NSString");
@@ -1212,6 +1403,8 @@ uint64_t r_nsstr_retained(const char *s)
     if (!r_is_objc_ptr(allocated)) { r_free(buf); return 0; }
     uint64_t ns = r_msg2(allocated, "initWithUTF8String:", buf, 0, 0, 0);
     r_free(buf);
+    if (r_is_objc_ptr(ns))
+        r_string_cache_store(gNSStringCache, &gNSStringCacheNext, pid, gen, s, ns);
     return ns;
 }
 
@@ -1227,6 +1420,71 @@ bool r_responds(uint64_t obj, const char *selName)
     return (r & 0xff) != 0;
 }
 
+// Positive respondsToSelector: answers, cached per (process, generation,
+// class, selector). The per-setter helpers (gl_set_double and cousins) ask
+// this on SpringBoard's main thread before every single setter -- the tilt
+// feed alone paid 4 main-thread dispatches per send just re-asking whether
+// UIGravityBehavior has setAngle:/setMagnitude:. A positive answer cannot
+// turn negative (methods are added, never removed), so only positives are
+// cached; a negative is re-asked every time, which keeps class_addMethod
+// users (themer/stagestrip neutralization) correct. The class is read with
+// one worker-thread object_getClass, so a hit costs 1 round trip and no
+// main-thread dispatch instead of a synchronous main-thread hop.
+#define R_RESPONDS_CACHE_CAP 1024
+typedef struct {
+    int pid;
+    uint64_t gen;
+    uint64_t cls;
+    uint64_t sel;
+} RemoteRespondsCacheEntry;
+static pthread_mutex_t gRespondsCacheLock = PTHREAD_MUTEX_INITIALIZER;
+static RemoteRespondsCacheEntry gRespondsCache[R_RESPONDS_CACHE_CAP];
+static int gRespondsCacheNext = 0;
+
+static bool r_responds_cache_contains(int pid, uint64_t gen,
+                                      uint64_t cls, uint64_t sel)
+{
+    bool found = false;
+    pthread_mutex_lock(&gRespondsCacheLock);
+    for (int i = 0; i < R_RESPONDS_CACHE_CAP; i++) {
+        if (gRespondsCache[i].pid == pid && gRespondsCache[i].gen == gen &&
+            gRespondsCache[i].cls == cls && gRespondsCache[i].sel == sel) {
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&gRespondsCacheLock);
+    return found;
+}
+
+static void r_responds_cache_store(int pid, uint64_t gen,
+                                   uint64_t cls, uint64_t sel)
+{
+    if (pid <= 0 || !gen || !cls || !sel) return;
+    pthread_mutex_lock(&gRespondsCacheLock);
+    int slot = -1;
+    for (int i = 0; i < R_RESPONDS_CACHE_CAP; i++) {
+        if (gRespondsCache[i].pid == pid && gRespondsCache[i].gen == gen &&
+            gRespondsCache[i].cls == cls && gRespondsCache[i].sel == sel) {
+            pthread_mutex_unlock(&gRespondsCacheLock);
+            return;
+        }
+        if (slot < 0 && (gRespondsCache[i].pid == 0 ||
+                         (gRespondsCache[i].pid == pid &&
+                          gRespondsCache[i].gen != gen)))
+            slot = i;
+    }
+    if (slot < 0) {
+        slot = gRespondsCacheNext;
+        gRespondsCacheNext = (gRespondsCacheNext + 1) % R_RESPONDS_CACHE_CAP;
+    }
+    gRespondsCache[slot].pid = pid;
+    gRespondsCache[slot].gen = gen;
+    gRespondsCache[slot].cls = cls;
+    gRespondsCache[slot].sel = sel;
+    pthread_mutex_unlock(&gRespondsCacheLock);
+}
+
 bool r_responds_main(uint64_t obj, const char *selName)
 {
     if (!r_is_objc_ptr(obj)) return false;
@@ -1235,8 +1493,20 @@ bool r_responds_main(uint64_t obj, const char *selName)
     uint64_t respondsSel = r_sel("respondsToSelector:");
     if (!respondsSel) return false;
     r_settle_query();  // pure query: nothing to settle
+    int pid = remote_call_current_pid();
+    uint64_t gen = remote_call_current_process_generation();
+    uint64_t cls = (pid > 0 && gen)
+        ? r_call_stable(R_TIMEOUT, "object_getClass", obj, 0, 0, 0, 0, 0, 0, 0)
+        : 0;
+    if (r_is_objc_ptr(cls) && r_responds_cache_contains(pid, gen, cls, sel)) {
+        __atomic_fetch_add(&gRespondsCacheHits, 1, __ATOMIC_RELAXED);
+        return true;
+    }
     uint64_t r = r_msg_main(obj, respondsSel, sel, 0, 0, 0);
-    return (r & 0xff) != 0;
+    bool responds = (r & 0xff) != 0;
+    if (responds && r_is_objc_ptr(cls))
+        r_responds_cache_store(pid, gen, cls, sel);
+    return responds;
 }
 
 uint64_t r_ivar_value(uint64_t obj, const char *ivarName)
