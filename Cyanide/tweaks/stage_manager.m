@@ -17,13 +17,26 @@
 //  FloatingDock's factory re-checks idiom/device class separately
 //  and is NOT bypassed here; that missing piece is logged, not
 //  silently substituted.
-//  Stock form (2026-12-30 symptoms audit): a real iPad defaults
-//  chamoisWindowingEnabled=NO; lighting Chamois AND Flexible took
-//  a non-stock _generateWindowManagementContext branch and is the
-//  prime suspect for heaviness, hard app opening and missing
-//  window controls. Enable now lights Flexible only and forces
-//  the Chamois storage/default to their stock off values
-//  (originals saved, restored on disable).
+//  Stock form (24A446 IMP-verified 2026-12-30): a real iPad has
+//  chamoisWindowingEnabled=NO but the Chamois feature storage byte
+//  is NOT off: _ChamoisWindowingUIDefaultValueFunction is only
+//  os_feature_enabled(ChamoisWindowingUI/LivingOn/...) with no
+//  device-class check, while _FlexibleWindowingUIDefaultValue-
+//  Function additionally requires EffectiveDeviceClass==2. So the
+//  only non-stock writes are caps=2, Flexible storage=1 and
+//  medusaMultitaskingEnabled=YES; chamoisWindowingEnabled=NO is
+//  the stock preference and the Chamois storage byte is left
+//  untouched. (4a22f6d forced that byte to 2=false, which is not
+//  a stock state; the next measurement was total unresponsiveness.
+//  _generateWindowManagementContext itself only consults
+//  SBFIsFlexibleWindowingUIAvailable for baseStyle, so the byte
+//  was never needed for Flexible.) Enable/disable are staged so
+//  intermediate states stay SingleApp, regeneration happens at
+//  most once and only if the context is not already in the target
+//  state (defaults setters may fire _multitaskingEnablement-
+//  Observer synchronously), every write is read back, and a
+//  failed verification rolls back to the saved originals instead
+//  of leaving a half-applied state.
 //
 
 #import "stage_manager.h"
@@ -213,7 +226,9 @@ static void sm_diag_decoration(const char *when)
         windowing = sm_call(settings, "windowingSettings");
     printf("[STAGEMGR] decoration %s: automaticStage=%llu restores=%llu "
            "personality=%s switcherCornerRadius=%.1f "
-           "threeDotsOffset=%.1f,%.1f hideStrips=%llu hideDock=%llu\n",
+           "threeDotsOffset=%.1f,%.1f hideStrips=%llu hideDock=%llu "
+           "hideStripsExt=%llu hideDockExt=%llu autoStageExt=%llu "
+           "manualRestore=%llu bgNethermost=%llu manyForeground=%llu\n",
            when,
            (unsigned long long)sm_call(context, "isAutomaticStageCreationEnabled"),
            (unsigned long long)sm_call(context, "restoresPreviouslyOpenWindows"),
@@ -222,7 +237,13 @@ static void sm_diag_decoration(const char *when)
            sm_double(windowing, "threeDotsTopAffordanceLeadingEdgeOffset"),
            sm_double(windowing, "threeDotsTopAffordanceTopEdgeOffset"),
            (unsigned long long)sm_call(asd, "chamoisHideStrips"),
-           (unsigned long long)sm_call(asd, "chamoisHideDock"));
+           (unsigned long long)sm_call(asd, "chamoisHideDock"),
+           (unsigned long long)sm_call(asd, "chamoisHideStripsExternal"),
+           (unsigned long long)sm_call(asd, "chamoisHideDockExternal"),
+           (unsigned long long)sm_call(asd, "flexibleWindowingAutomaticStageCreationEnabledExternal"),
+           (unsigned long long)sm_call(asd, "flexibleWindowingManualStageCreationShouldRestorePreviousOpenWindows"),
+           (unsigned long long)sm_call(asd, "backgroundNethermostWindows"),
+           (unsigned long long)sm_call(asd, "wantsManyForegroundWindows"));
 }
 
 static void sm_diag_gates(const char *when)
@@ -239,7 +260,7 @@ static void sm_diag_gates(const char *when)
            "G3 flexStorage=%u chamoisStorage=%u "
            "G4 medusaDefault=%llu chamoisDefault=%llu "
            "G5 baseStyle=%llu flexible=%llu isChamoisEnabled=%llu "
-           "G6 floatingDockSupported=%llu "
+           "G6 floatingDockSupported=%llu floatingDockController=0x%llx "
            "G7 switcherIsMedusaCapable=%llu\n", when,
            (unsigned long long)sm_call(pc, "medusaCapabilities"),
            (unsigned long long)sm_call(pc, "isMedusaCapable"),
@@ -253,8 +274,157 @@ static void sm_diag_gates(const char *when)
            (unsigned long long)sm_call(switcher, "isChamoisMultitaskingEnabled"),
            (unsigned long long)(r_is_objc_ptr(dockCls)
                ? sm_call(dockCls, "isFloatingDockSupported") : 0),
+           (unsigned long long)sm_call(windowScene, "floatingDockController"),
            (unsigned long long)sm_call(switcher, "isMedusaCapable"));
     sm_diag_decoration(when);
+}
+
+// --- staged enable / restore -------------------------------------
+// Order is chosen so every intermediate state is SingleApp:
+// enable writes defaults and the Flexible storage byte while caps
+// is still 0 (supportsMultitasking false, so any observer-fired
+// regeneration yields SingleApp), then caps, then at most one
+// explicit regeneration. Restore drops caps first for the mirror
+// reason. A defaults setter that already regenerated the context
+// into the target state makes the explicit call a no-op skip,
+// which the diag lines make visible.
+
+static uint64_t sm_switcher(void)
+{
+    return sm_call(sm_app(), "_switcherController");
+}
+
+static void sm_context_values(uint64_t *baseStyle, uint64_t *flexible)
+{
+    uint64_t context = sm_call(sm_switcher(), "windowManagementContext");
+    *baseStyle = sm_call(context, "baseStyle");
+    *flexible = sm_call(context, "isFlexibleWindowingEnabled");
+}
+
+static uint64_t sm_default_get(uint64_t asd, const char *name)
+{
+    return sm_call(asd, name);
+}
+
+// Writes only when the value differs; returns whether it changed.
+static bool sm_default_set(uint64_t asd, const char *name, uint64_t value)
+{
+    if (!r_is_objc_ptr(asd)) return false;
+    uint64_t before = sm_default_get(asd, name);
+    if ((before != 0) == (value != 0)) {
+        printf("[STAGEMGR] stage: defaults %s already %llu, no write\n",
+               name, (unsigned long long)before);
+        return false;
+    }
+    char setter[128];
+    snprintf(setter, sizeof(setter), "set%c%s:",
+             name[0] - 'a' + 'A', name + 1);
+    if (r_responds(asd, setter))
+        r_msg2_main(asd, setter, value, 0, 0, 0);
+    uint64_t after = sm_default_get(asd, name);
+    printf("[STAGEMGR] stage: defaults %s %llu -> %llu\n", name,
+           (unsigned long long)before, (unsigned long long)after);
+    return true;
+}
+
+static bool sm_write_byte(const char *symbol, unsigned char value,
+                          unsigned char *beforeOut)
+{
+    uint64_t addr = sm_symbol(symbol);
+    unsigned char before = 0xFF, after = 0xFF;
+    if (addr) remote_read(addr, &before, 1);
+    if (beforeOut) *beforeOut = before;
+    bool wrote = addr && before != value && remote_write(addr, &value, 1);
+    if (addr) remote_read(addr, &after, 1);
+    printf("[STAGEMGR] stage: %s addr=0x%llx %u -> %u (write=%d)\n",
+           symbol, (unsigned long long)addr, before, after, wrote);
+    return addr && after == value;
+}
+
+static bool sm_write_caps(uint64_t pc, uint64_t value)
+{
+    uint64_t before = sm_call(pc, "medusaCapabilities");
+    bool wrote = before != value && remote_write64(pc + 0x28, value);
+    uint64_t after = sm_call(pc, "medusaCapabilities");
+    printf("[STAGEMGR] stage: caps %llu -> %llu (write=%d)\n",
+           (unsigned long long)before, (unsigned long long)after, wrote);
+    return after == value;
+}
+
+// Regenerate only if the context is not already in the target
+// state; the "about to" line is printed first so a hang during
+// regeneration is identifiable from the log alone.
+static void sm_regenerate_if_needed(bool wantFlexible, const char *why)
+{
+    uint64_t baseStyle = 0, flexible = 0;
+    sm_context_values(&baseStyle, &flexible);
+    bool isFlexible = baseStyle == 1 && flexible != 0;
+    if (isFlexible == wantFlexible) {
+        printf("[STAGEMGR] stage: context already %s "
+               "(baseStyle=%llu flexible=%llu), regeneration skipped (%s)\n",
+               wantFlexible ? "Flexible" : "SingleApp",
+               (unsigned long long)baseStyle,
+               (unsigned long long)flexible, why);
+        return;
+    }
+    printf("[STAGEMGR] stage: about to regenerate context (%s), "
+           "baseStyle=%llu flexible=%llu\n", why,
+           (unsigned long long)baseStyle, (unsigned long long)flexible);
+    sm_regenerate_context();
+    sm_context_values(&baseStyle, &flexible);
+    printf("[STAGEMGR] stage: after regeneration baseStyle=%llu "
+           "flexible=%llu\n", (unsigned long long)baseStyle,
+           (unsigned long long)flexible);
+}
+
+// Restore saved originals (state != 0) or stock-off values
+// (state == 0: caps 0 per the deviceClass!=2 init crush, storage
+// byte 0 = uninitialized so the next availability check recomputes
+// the stock default, both defaults NO). The stock-off path makes
+// Restore work even after a respring lost the saved state while
+// the persisted defaults stayed on, and undoes the Chamois byte
+// 4a22f6d forced. Returns true when the context is SingleApp.
+static bool sm_restore(uint64_t app, uint64_t pc, uint64_t state)
+{
+    bool found = false;
+    uint64_t caps = r_is_objc_ptr(state)
+        ? sm_dict_get_num(state, "caps", &found) : 0;
+    if (!found) caps = 0;
+    // 1. caps first: supportsMultitasking drops immediately.
+    sm_write_caps(pc, caps);
+    // 2. defaults (observer-fired regeneration now yields SingleApp).
+    uint64_t asd = sm_app_switcher_defaults();
+    const char *boolKeys[] = {"medusaMultitaskingEnabled",
+                              "chamoisWindowingEnabled", NULL};
+    for (int i = 0; boolKeys[i]; i++) {
+        char saveKey[112];
+        snprintf(saveKey, sizeof(saveKey), "defaults:%s", boolKeys[i]);
+        uint64_t saved = r_is_objc_ptr(state)
+            ? sm_dict_get_num(state, saveKey, &found) : 0;
+        sm_default_set(asd, boolKeys[i], found ? saved : 0);
+    }
+    // 3. storage bytes, exact saved byte (0 recomputes stock).
+    const char *storages[] = {"___FlexibleWindowingUIStorage",
+                              "___ChamoisWindowingUIStorage", NULL};
+    const char *storageKeys[] = {"flexStorage", "chamoisStorage", NULL};
+    for (int i = 0; storages[i]; i++) {
+        uint64_t saved = r_is_objc_ptr(state)
+            ? sm_dict_get_num(state, storageKeys[i], &found) : 0;
+        sm_write_byte(storages[i],
+                      (unsigned char)(found ? saved : 0), NULL);
+    }
+    // 4. one regeneration if still Flexible.
+    sm_regenerate_if_needed(false, "restore");
+    uint64_t baseStyle = 0, flexible = 0;
+    sm_context_values(&baseStyle, &flexible);
+    bool restored = baseStyle == 0 && flexible == 0;
+    printf("[STAGEMGR] verdict: restore %s baseStyle=%llu flexible=%llu "
+           "savedState=%d\n", restored ? "ok" : "INCOMPLETE",
+           (unsigned long long)baseStyle, (unsigned long long)flexible,
+           r_is_objc_ptr(state) != 0);
+    if (restored && r_is_objc_ptr(state))
+        sm_assoc_set(app, "cyanideStageManagerState", 0);
+    return restored;
 }
 
 bool stage_manager_enable_in_session(void)
@@ -278,72 +448,62 @@ bool stage_manager_enable_in_session(void)
             r_msg2_main(state, "release", 0, 0, 0, 0);
         }
     }
+    if (!r_is_objc_ptr(state)) {
+        log_user("[STAGEMGR] Could not save originals; nothing changed.\n");
+        return false;
+    }
     sm_diag_context("before enable");
     sm_diag_gates("before enable");
 
-    // 1. caps ivar (+0x28 in 24A446; verified by readback through
-    //    -medusaCapabilities, rolled back if it does not take).
-    uint64_t capsBefore = r_responds(pc, "medusaCapabilities")
-        ? r_msg2_main(pc, "medusaCapabilities", 0, 0, 0, 0) : 0;
-    if (!already) sm_dict_set_num(state, "caps", capsBefore);
-    uint64_t capsAddr = pc + 0x28;
-    uint64_t capsValue = 2; // floating
-    bool capsWritten = remote_write64(capsAddr, capsValue);
-    uint64_t capsAfter = r_responds(pc, "medusaCapabilities")
-        ? r_msg2_main(pc, "medusaCapabilities", 0, 0, 0, 0) : 0;
-    printf("[STAGEMGR] diag: caps %llu -> %llu (write=%d)\n",
-           (unsigned long long)capsBefore, (unsigned long long)capsAfter,
-           capsWritten);
-    if (capsAfter != 2) {
-        log_user("[STAGEMGR] medusaCapabilities did not take (now %llu); "
-                 "rolling back.\n", (unsigned long long)capsAfter);
-        remote_write64(capsAddr, capsBefore);
+    // Save originals before any write (kept across re-enables).
+    uint64_t asd = sm_app_switcher_defaults();
+    if (!already) {
+        sm_dict_set_num(state, "caps", sm_call(pc, "medusaCapabilities"));
+        sm_dict_set_num(state, "flexStorage",
+                        sm_byte("___FlexibleWindowingUIStorage"));
+        sm_dict_set_num(state, "chamoisStorage",
+                        sm_byte("___ChamoisWindowingUIStorage"));
+        sm_dict_set_num(state, "defaults:medusaMultitaskingEnabled",
+                        sm_default_get(asd, "medusaMultitaskingEnabled"));
+        sm_dict_set_num(state, "defaults:chamoisWindowingEnabled",
+                        sm_default_get(asd, "chamoisWindowingEnabled"));
+        printf("[STAGEMGR] stage: originals saved\n");
+    } else {
+        printf("[STAGEMGR] stage: re-enable, keeping first originals\n");
+    }
+
+    // Stage 1: defaults while caps is still off. Stock iPad values:
+    // medusa YES, chamois NO.
+    sm_default_set(asd, "medusaMultitaskingEnabled", 1);
+    sm_default_set(asd, "chamoisWindowingEnabled", 0);
+    sm_diag_context("after defaults stage");
+    // Stage 2: Flexible storage byte only. The Chamois byte is a
+    // stock feature-availability value (no device-class gate) and
+    // is deliberately not written.
+    printf("[STAGEMGR] stage: chamoisStorage=%u left untouched (stock)\n",
+           sm_byte("___ChamoisWindowingUIStorage"));
+    bool ok = sm_write_byte("___FlexibleWindowingUIStorage", 1, NULL);
+    // Stage 3: caps last.
+    if (ok) ok = sm_write_caps(pc, 2);
+    // Stage 4: at most one regeneration.
+    if (ok) sm_regenerate_if_needed(true, "enable");
+
+    uint64_t baseStyle = 0, flexible = 0;
+    sm_context_values(&baseStyle, &flexible);
+    sm_diag_gates("after enable");
+    if (!ok || baseStyle != 1 || flexible == 0) {
+        printf("[STAGEMGR] verdict: enable FAILED (writes ok=%d "
+               "baseStyle=%llu flexible=%llu); rolling back to "
+               "originals\n", ok, (unsigned long long)baseStyle,
+               (unsigned long long)flexible);
+        bool restored = sm_restore(app, pc, state);
+        log_user("[STAGEMGR] Stage Manager enable did not take; %s.\n",
+                 restored ? "original state restored"
+                          : "rollback incomplete, use Restore/respring");
         return false;
     }
-
-    // 2. Feature storage bytes: Flexible on, Chamois off (stock).
-    const char *storages[] = {"___FlexibleWindowingUIStorage",
-                              "___ChamoisWindowingUIStorage", NULL};
-    const char *storageKeys[] = {"flexStorage", "chamoisStorage", NULL};
-    const unsigned char storageValues[] = {1, 2};
-    for (int i = 0; storages[i]; i++) {
-        uint64_t addr = sm_symbol(storages[i]);
-        unsigned char before = 0xFF, one = storageValues[i], after = 0xFF;
-        if (addr) remote_read(addr, &before, 1);
-        if (!already) sm_dict_set_num(state, storageKeys[i], before);
-        bool wrote = addr && remote_write(addr, &one, 1);
-        if (addr) remote_read(addr, &after, 1);
-        printf("[STAGEMGR] diag: %s addr=0x%llx %u -> %u (write=%d)\n",
-               storages[i], (unsigned long long)addr, before, after, wrote);
-    }
-
-    // 3. Defaults.
-    uint64_t asd = sm_app_switcher_defaults();
-    const char *boolKeys[] = {"medusaMultitaskingEnabled",
-                              "chamoisWindowingEnabled", NULL};
-    const uint64_t boolValues[] = {1, 0}; // stock: medusa on, chamois off
-    for (int i = 0; boolKeys[i]; i++) {
-        char getter[96], setter[112], saveKey[112];
-        snprintf(getter, sizeof(getter), "%s", boolKeys[i]);
-        snprintf(setter, sizeof(setter), "set%c%s:",
-                 boolKeys[i][0] - 'a' + 'A', boolKeys[i] + 1);
-        snprintf(saveKey, sizeof(saveKey), "defaults:%s", boolKeys[i]);
-        uint64_t before = r_is_objc_ptr(asd) && r_responds(asd, getter)
-            ? r_msg2_main(asd, getter, 0, 0, 0, 0) : 0;
-        if (!already) sm_dict_set_num(state, saveKey, before);
-        if (r_is_objc_ptr(asd) && r_responds(asd, setter))
-            r_msg2_main(asd, setter, boolValues[i], 0, 0, 0);
-        uint64_t after = r_is_objc_ptr(asd) && r_responds(asd, getter)
-            ? r_msg2_main(asd, getter, 0, 0, 0, 0) : 0;
-        printf("[STAGEMGR] diag: defaults %s %llu -> %llu\n",
-               boolKeys[i], (unsigned long long)before,
-               (unsigned long long)after);
-    }
-
-    // 4. Regenerate the window management context.
-    sm_regenerate_context();
-    sm_diag_context("after enable");
-    sm_diag_gates("after enable");
+    printf("[STAGEMGR] verdict: enable ok baseStyle=%llu flexible=%llu\n",
+           (unsigned long long)baseStyle, (unsigned long long)flexible);
     log_user("[STAGEMGR] Stage Manager gates enabled in SpringBoard "
              "only; device class/idiom untouched. FloatingDock's own "
              "factory gate is not bypassed. Disable to restore.\n");
@@ -354,48 +514,20 @@ bool stage_manager_disable_in_session(void)
 {
     uint64_t app = sm_app();
     uint64_t pc = sm_platform_controller();
-    uint64_t state = r_is_objc_ptr(app)
-        ? sm_assoc_get(app, "cyanideStageManagerState") : 0;
-    if (!r_is_objc_ptr(state)) {
-        log_user("[STAGEMGR] No saved state; nothing to restore "
-                 "(a respring also clears everything).\n");
+    if (!r_is_objc_ptr(app) || !r_is_objc_ptr(pc)) {
+        log_user("[STAGEMGR] SBPlatformController missing; "
+                 "a respring also clears everything.\n");
         return false;
     }
-    bool found = false;
-    uint64_t caps = sm_dict_get_num(state, "caps", &found);
-    if (found && r_is_objc_ptr(pc)) {
-        remote_write64(pc + 0x28, caps);
-        printf("[STAGEMGR] diag: caps restored to %llu\n",
-               (unsigned long long)caps);
-    }
-    const char *storages[] = {"___FlexibleWindowingUIStorage",
-                              "___ChamoisWindowingUIStorage", NULL};
-    const char *storageKeys[] = {"flexStorage", "chamoisStorage", NULL};
-    for (int i = 0; storages[i]; i++) {
-        uint64_t saved = sm_dict_get_num(state, storageKeys[i], &found);
-        uint64_t addr = sm_symbol(storages[i]);
-        if (!found || !addr) continue;
-        // 0 meant uninitialized; 2 (false) is the restore equivalent.
-        unsigned char byte = saved == 0 ? 2 : (unsigned char)saved;
-        remote_write(addr, &byte, 1);
-        printf("[STAGEMGR] diag: %s restored byte=%u\n", storages[i], byte);
-    }
-    uint64_t asd = sm_app_switcher_defaults();
-    const char *boolKeys[] = {"medusaMultitaskingEnabled",
-                              "chamoisWindowingEnabled", NULL};
-    for (int i = 0; boolKeys[i]; i++) {
-        char setter[112], saveKey[112];
-        snprintf(setter, sizeof(setter), "set%c%s:",
-                 boolKeys[i][0] - 'a' + 'A', boolKeys[i] + 1);
-        snprintf(saveKey, sizeof(saveKey), "defaults:%s", boolKeys[i]);
-        uint64_t saved = sm_dict_get_num(state, saveKey, &found);
-        if (found && r_is_objc_ptr(asd) && r_responds(asd, setter))
-            r_msg2_main(asd, setter, saved, 0, 0, 0);
-    }
-    sm_regenerate_context();
-    sm_diag_context("after disable");
+    uint64_t state = sm_assoc_get(app, "cyanideStageManagerState");
+    sm_diag_gates("before disable");
+    if (!r_is_objc_ptr(state))
+        printf("[STAGEMGR] stage: no saved state; restoring "
+               "stock-off values\n");
+    bool restored = sm_restore(app, pc, state);
     sm_diag_gates("after disable");
-    sm_assoc_set(app, "cyanideStageManagerState", 0);
-    log_user("[STAGEMGR] Stage Manager gates restored to originals.\n");
-    return true;
+    log_user("[STAGEMGR] Stage Manager %s.\n",
+             restored ? "gates restored to originals"
+                      : "restore incomplete; retry Restore or respring");
+    return restored;
 }
