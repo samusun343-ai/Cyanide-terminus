@@ -60,6 +60,7 @@
 #import "tweaks/shylabels.h"
 #import "tweaks/cozybadges.h"
 #import "tweaks/sb_internal_settings.h"
+#import "tweaks/stage_manager.h"
 #import "tweaks/mascot.h"
 #import "tweak_webapp.h"
 #import "tweaks/appswitchergrid.h"
@@ -18486,6 +18487,10 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"button", @"title": @"Probe Screen Time Agent Connection", @"action": @"screentime-probe" },
         @{ @"kind": @"button", @"title": @"Block Test Apps (SB Override)", @"action": @"screentime-block" },
         @{ @"kind": @"button", @"title": @"Unblock Test Apps", @"action": @"screentime-unblock" },
+        @{ @"kind": @"info", @"title": @"Stage Manager (iPhone ratio)",
+           @"subtitle": @"Enables Flexible windowing gates inside SpringBoard only, without the MobileGestalt device-class rewrite that turns every app into Pad idiom. Originals are saved and restored on disable. FloatingDock's own gate is not bypassed. Run tweaks first so the SpringBoard session exists." },
+        @{ @"kind": @"button", @"title": @"Enable Stage Manager", @"action": @"stagemgr-enable" },
+        @{ @"kind": @"button", @"title": @"Disable Stage Manager (Restore)", @"action": @"stagemgr-disable" },
     ];
 }
 
@@ -24411,6 +24416,31 @@ void cyanide_present_contact(UIViewController *host)
                                           label:@"Internal Settings"];
         } else if ([row[@"action"] isEqualToString:@"settings-page-picker"]) {
             [self presentSettingsPagePicker];
+        } else if ([row[@"action"] hasPrefix:@"stagemgr-"]) {
+            NSString *action = row[@"action"];
+            printf("[STAGEMGR] %s requested from section button (rcReady=%d)\n",
+                   action.UTF8String, g_springboard_rc_ready);
+            if (!g_springboard_rc_ready) {
+                UIAlertController *ac = [UIAlertController
+                    alertControllerWithTitle:@"Stage Manager"
+                                     message:@"No SpringBoard session yet. Run tweaks first, then try again. Nothing was changed."
+                              preferredStyle:UIAlertControllerStyleAlert];
+                [ac addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                        style:UIAlertActionStyleDefault
+                                                      handler:nil]];
+                [self presentViewController:ac animated:YES completion:nil];
+            } else {
+                dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                    @synchronized (settings_rc_lock()) {
+                        if (!g_springboard_rc_ready) return;
+                        bool ok = [action isEqualToString:@"stagemgr-enable"]
+                            ? stage_manager_enable_in_session()
+                            : stage_manager_disable_in_session();
+                        printf("[STAGEMGR] %s result=%d\n",
+                               action.UTF8String, ok);
+                    }
+                });
+            }
         } else if ([row[@"action"] hasPrefix:@"screentime-"]) {
             NSString *action = row[@"action"];
             printf("[SCREENTIME] %s requested from section button (rcReady=%d)\n",
