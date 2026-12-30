@@ -68,6 +68,7 @@
 #import "tweaks/control_center.h"
 #import "tweaks/camera_hidden.h"
 #import "tweaks/hidden_probe.h"
+#import "tweaks/keyboard_custom.h"
 #import "tweaks/mascot.h"
 #import "tweak_webapp.h"
 #import "tweaks/appswitchergrid.h"
@@ -663,6 +664,7 @@ static NSString *g_st_pending_current_pin = nil;
 static NSString *g_st_pending_new_pin = nil;
 static NSString * const kSettingsScreenTimeSummary = @"ScreenTimeSettingsSummary";
 static NSString * const kSettingsScreenTimeDetail = @"ScreenTimeSettingsDetail";
+static NSString * const kSettingsScreenTimeActivity = @"ScreenTimeActivityResult";
 // Verify / stored-passcode results: memory only, never defaults, and
 // never logged or written to a file unless the user explicitly taps
 // the export button and picks a destination (Documents/pas.txt or the
@@ -763,6 +765,26 @@ static bool settings_st_export_stored(NSString *destination)
     return false;
 }
 
+// Activity-log backup: written only on the explicit Read / Delete
+// taps, to Documents/screen-time-activity-backup.txt (0600, overwritten
+// each time). It is a record of what was read; there is no API to
+// re-import it into the daemon, so it cannot undo a deletion.
+static void settings_st_activity_backup(NSString *result, NSString *note)
+{
+    NSString *path = settings_st_documents_path(
+        @"screen-time-activity-backup.txt");
+    if (!path.length) return;
+    NSString *content = [NSString stringWithFormat:
+        @"Screen Time activity log (this device)\n"
+        @"Saved: %@\nNote: %@\nResult: %@\n",
+        settings_st_timestamp([NSDate date]), note, result];
+    if ([content writeToFile:path atomically:YES
+                    encoding:NSUTF8StringEncoding error:nil])
+        [NSFileManager.defaultManager
+            setAttributes:@{ NSFilePosixPermissions: @0600 }
+             ofItemAtPath:path error:nil];
+}
+
 static bool settings_screentime_run_pending(void)
 {
     NSString *action = g_st_pending_action;
@@ -826,13 +848,38 @@ static bool settings_screentime_run_pending(void)
     } else if ([action hasPrefix:@"commsafety-"]) {
         ok = sb_screentime_set_communication_safety_in_session(
             [action hasSuffix:@"on"], error, sizeof(error));
+    } else if ([action isEqualToString:@"activity-read"]) {
+        char result[2400] = {0};
+        ok = sb_screentime_activity_read_in_session(result, sizeof(result));
+        NSString *text = [NSString stringWithUTF8String:result];
+        NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+        [d setObject:text forKey:kSettingsScreenTimeActivity];
+        [d synchronize];
+        settings_st_activity_backup(text, @"explicit activity-log read");
+    } else if ([action isEqualToString:@"activity-delete-web"]) {
+        // Back up what is readable first, then delete, in one scoped
+        // run so the backup always precedes the irreversible step.
+        char before[2400] = {0};
+        (void)sb_screentime_activity_read_in_session(before, sizeof(before));
+        settings_st_activity_backup(
+            [NSString stringWithUTF8String:before],
+            @"before web/media history deletion (com.apple.mobilesafari)");
+        char result[1200] = {0};
+        ok = sb_screentime_activity_delete_web_history_in_session(
+            result, sizeof(result));
+        NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+        [d setObject:[NSString stringWithUTF8String:result]
+              forKey:kSettingsScreenTimeActivity];
+        [d synchronize];
     }
     if (!ok && error[0])
         log_user("[SCREENTIME] %s failed: %s\n", action.UTF8String, error);
     // Refresh the displayed current values after any change attempt.
     if (action && ![action isEqualToString:@"read"] &&
         ![action isEqualToString:@"verify-passcode"] &&
-        ![action isEqualToString:@"stored-passcode"]) {
+        ![action isEqualToString:@"stored-passcode"] &&
+        ![action isEqualToString:@"activity-read"] &&
+        ![action isEqualToString:@"activity-delete-web"]) {
         ScreenTimeSettingsState state;
         if (sb_screentime_read_state_in_session(&state) && state.summary[0]) {
             NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -18934,6 +18981,14 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"button", @"title": @"Share Across Devices Off", @"action": @"stset-share-off" },
         @{ @"kind": @"button", @"title": @"Communication Safety On", @"action": @"stset-commsafety-on" },
         @{ @"kind": @"button", @"title": @"Communication Safety Off", @"action": @"stset-commsafety-off" },
+        @{ @"kind": @"info", @"title": @"Activity log (usage history)",
+           @"subtitle": @"Usage events live in Biome/CoreDuet under UsageTrackingAgent; there is no editable log file, and the CoreData aggregate is recomputed by the daemon. Reading below tries three synchronous routes and shows each route's verdict (SpringBoard lacks the private usage-tracking entitlement, so a refusal is shown as-is). Web/media history can be deleted through ScreenTimeAgent. App-usage history cannot be deleted or rewritten from here: the daemon reset needs a reply block plus that missing entitlement, no API rewrites usage numbers, and SpringBoard's Biome writer entitlement does not cover AppUsage. That part is not faked." },
+        @{ @"kind": @"button", @"title": @"Read Activity Log (Last 24 Hours)", @"action": @"stset-activity-read" },
+        @{ @"kind": @"info", @"title": @"Activity log result / backup",
+           @"subtitle": [NSUserDefaults.standardUserDefaults stringForKey:kSettingsScreenTimeActivity].length
+               ? [NSUserDefaults.standardUserDefaults stringForKey:kSettingsScreenTimeActivity]
+               : @"Not read yet. Reading saves a backup to Documents/screen-time-activity-backup.txt (Files > On My iPhone > Cyanide), overwritten each read. The backup is a record only; it cannot be re-imported." },
+        @{ @"kind": @"button", @"title": @"Delete Web Activity History (Safari)\u2026", @"action": @"stset-activity-delete-web" },
         @{ @"kind": @"button", @"title": @"Downtime / App Limits / Communication / Content & Privacy (Settings)", @"action": @"settings-open-screentime" },
         @{ @"kind": @"info", @"title": @"SpringBoard test override (not real Screen Time)",
            @"subtitle": @"The block buttons use SpringBoard's own test override: apps look blocked with the lockout UI, but real Screen Time state is unchanged and a respring clears it." },
@@ -19093,6 +19148,24 @@ static const NSInteger kPasscodePreviewRow = 1;
         handler:^(UIAlertAction *_) { choose(@"log"); }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
         style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)confirmScreenTimeActivityDeleteWeb
+{
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"Delete Web Activity History?"
+        message:@"Target: web/media usage history for com.apple.mobilesafari on this device, deleted through ScreenTimeAgent. App-usage history is not deleted (no reachable route; see the Activity log note). Before deleting, the current readable activity log is saved to Documents/screen-time-activity-backup.txt. Deletion cannot be undone and the backup cannot be re-imported."
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak __typeof__(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Back Up and Delete"
+        style:UIAlertActionStyleDestructive
+        handler:^(UIAlertAction *_) {
+            [weakSelf runScreenTimeSettingsAction:@"activity-delete-web"
+                                     currentPin:nil newPin:nil];
+        }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -19266,6 +19339,38 @@ static const NSInteger kPasscodePreviewRow = 1;
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
+- (NSArray<NSDictionary *> *)xpcProbeRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Daemon XPC reachability",
+           @"subtitle": @"Other processes cannot be given a session on iOS 27, but SpringBoard itself can connect to daemon XPC services, and whether each daemon accepts SpringBoard's audit token decides a whole class of tweaks (widgets/Control Center data, notification settings, runningboard assertions, backboardd, location simulation, sysdiagnose, power metrics). This probe connects to 33 real 24A446 mach services from inside SpringBoard, sends no message, and judges each by the daemon process appearing. A connection is transport only: services that check entitlement on the first message stay undecided. Two controls bracket the table (prototyped must stay absent, ScreenTimeAgent must connect)." },
+        @{ @"kind": @"button", @"title": @"Probe Daemon XPC Services (Read-Only)", @"action": @"xpc-probe" },
+    ];
+}
+
+- (NSArray<NSDictionary *> *)controlCenterRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Control Center",
+           @"subtitle": @"The Control Center UI lives inside SpringBoard (SBControlCenterController per window scene), so it can be presented and dismissed directly. Adding modules is not claimed: no module registry exists in 24A446 ControlCenterUIKit, and the data side is chronod, whose reachability the Daemon XPC Probe decides. Notification Center internal settings are in SB Internal Settings (NCUNUIKitPrototypeDomain)." },
+        @{ @"kind": @"button", @"title": @"Present Control Center", @"action": @"cc-present" },
+        @{ @"kind": @"button", @"title": @"Dismiss Control Center", @"action": @"cc-dismiss" },
+    ];
+}
+
+- (NSArray<NSDictionary *> *)developerModeRows
+{
+    return @[
+        @{ @"kind": @"info", @"title": @"Developer Mode & diagnostics",
+           @"subtitle": @"Five daemons only load in Developer Mode (axAudit, gputools, instruments, sysmond, swiftuitraced). This probe connects to their real mach services from SpringBoard: if they answer, Developer Mode is already on here; if none appear, it is off. Enabling Developer Mode itself is not claimed -- no enablement route exists in the extracted 24A446 material and the stock route needs a restart. Diagnostics daemons (sysdiagnose, diagnosticservicesd, enhancedloggingd) are covered by the Daemon XPC Probe." },
+        @{ @"kind": @"button", @"title": @"Probe Developer Mode Daemons (Read-Only)", @"action": @"devmode-probe" },
+    ];
+}
+
+- (void)openSettingsPageWithURLString:(NSString *)urlString label:(NSString *)label
+{
+    NSURL *url = [NSURL URLWithString:urlString];
+
 - (NSArray<NSDictionary *> *)trashGhostRows
 {
     return @[
@@ -19298,6 +19403,27 @@ static const NSInteger kPasscodePreviewRow = 1;
            @"subtitle": @"Feature flags do not hold anything back here: all 4,550 flags in the 24A446 FeatureFlags plists (619 domains, including CameraCapture Video4K120/SmartCrop and IntelligenceFlow/Campo) are default-on. Hidden features are gated by capability, eligibility, internal install and entitlement instead. This read-only probe reads the SpringBoard-side gate values (internal install, Camera Control hardware/feature, always-on support) in one run so one test shows which gate is closed. It changes nothing and never uses the iPad device-class route that breaks the phone ratio." },
         @{ @"kind": @"button", @"title": @"Probe Hidden-Mode Gates (Read-Only)", @"action": @"hidden-probe" },
     ];
+}
+
+- (NSArray<NSDictionary *> *)keyboardCustomRows
+{
+    NSMutableArray *rows = [NSMutableArray array];
+    [rows addObject:@{ @"kind": @"info", @"title": @"Keyboard custom",
+        @"subtitle": @"Classic keyboard tweaks (Laetus/NudeKeys themes, Barmoji emoji bar, extra keys, SwipeSelection gestures) hook the keyboard UI itself. On iOS 27 that UI is a remote keyboard hosted outside the app and SpringBoard (InputUI / KeyboardArbiter), which no Cyanide session reaches, so themes, extra keys and keyboard gestures cannot be done here and are not substituted. What can be written is the real backing store TIPreferencesController reads (165 configured keys in 24A446 TextInput): these 50 bool keys across 5 preference domains, with originals saved, the domain's real Darwin change notification posted, and readback in the log. Internal-domain keys may still be gated by internal install in the keyboard process. Haptic/audio shaping lives in SB Internal Settings (_UIKBFeedbackGeneratorDomain). Enabled keyboards (AppleKeyboards) are only reported by the probe, never rewritten." }];
+    [rows addObject:@{ @"kind": @"button", @"title": @"Probe Keyboard Values (Read-Only)",
+        @"action": @"kb-probe" }];
+    [rows addObject:@{ @"kind": @"button", @"title": @"Open Keyboard Settings",
+        @"action": @"kb-open-settings" }];
+    for (const KBKey *k = kb_keys(); k->title; k++) {
+        [rows addObject:@{ @"kind": @"button",
+            @"title": [NSString stringWithFormat:@"Toggle %s", k->title],
+            @"subtitle": [NSString stringWithFormat:@"%s/%s (default %s) \u2014 %s",
+                          k->domain, k->key, k->defaultOn ? "on" : "off", k->note],
+            @"action": [NSString stringWithFormat:@"kb-%s/%s", k->domain, k->key] }];
+    }
+    [rows addObject:@{ @"kind": @"button", @"title": @"Restore Keyboard Custom",
+        @"action": @"kb-restore" }];
+    return rows;
 }
 
 - (NSArray<NSDictionary *> *)controlCenterRows
@@ -19770,6 +19896,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionDeveloperMode: return self.developerModeRows;
         case SectionCameraHidden: return self.cameraHiddenRows;
         case SectionHiddenProbe: return self.hiddenProbeRows;
+        case SectionKeyboardCustom: return self.keyboardCustomRows;
         case SectionQuickLoader: return self.quickLoaderRows;
         case SectionRepoTweaks: return self.repoTweaksRows;
         default: return @[];
@@ -19814,6 +19941,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"Developer Mode",     @"icon": @"hammer.fill",                         @"color": [UIColor systemIndigoColor], @"section": @(SectionDeveloperMode) },
         @{ @"title": @"Camera Hidden Settings", @"icon": @"camera.fill",                    @"color": [UIColor systemOrangeColor], @"section": @(SectionCameraHidden) },
         @{ @"title": @"Hidden Modes Probe", @"icon": @"eye.slash.fill",                      @"color": [UIColor systemPurpleColor], @"section": @(SectionHiddenProbe) },
+        @{ @"title": @"Keyboard Custom",    @"icon": @"keyboard.fill",                       @"color": [UIColor systemIndigoColor], @"section": @(SectionKeyboardCustom) },
         @{ @"title": @"ShyLabels",            @"icon": @"eye.slash.fill",                      @"color": [UIColor systemIndigoColor], @"section": @(SectionShyLabels) },
         @{ @"title": @"CozyBadges",           @"icon": @"app.badge.fill",                      @"color": [UIColor systemPinkColor],   @"section": @(SectionCozyBadges) },
         @{ @"title": @"Mascot",             @"icon": @"pawprint.fill",                       @"color": [UIColor systemTealColor],   @"section": @(SectionMascot) },
@@ -25301,7 +25429,8 @@ void cyanide_present_contact(UIViewController *host)
         } else if ([row[@"action"] isEqualToString:@"xpc-probe"]) {
             printf("[XPCPROBE] probe requested (rcReady=%d)\n",
         indexPath.section == SectionCameraHidden ||
-        indexPath.section == SectionHiddenProbe) {
+        indexPath.section == SectionHiddenProbe ||
+        indexPath.section == SectionKeyboardCustom) {
         NSDictionary *row = [self rowsForSection:indexPath.section][indexPath.row];
         if (![row[@"kind"] isEqualToString:@"button"]) return;
         if ([row[@"action"] isEqualToString:@"hidden-probe"]) {
@@ -25324,6 +25453,28 @@ void cyanide_present_contact(UIViewController *host)
                     [weakSelf reloadSectionOrAll:SectionCameraHidden];
                 });
             });
+        } else if ([row[@"action"] hasPrefix:@"kb-"]) {
+            NSString *action = row[@"action"];
+            if ([action isEqualToString:@"kb-open-settings"]) {
+                [self openSettingsPageWithURLString:@"prefs:root=General&path=Keyboard"
+                                              label:@"Keyboard Settings"];
+            } else {
+                __weak typeof(self) weakSelf = self;
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    if ([action isEqualToString:@"kb-probe"]) {
+                        kb_probe();
+                    } else if ([action isEqualToString:@"kb-restore"]) {
+                        (void)kb_restore_all();
+                    } else {
+                        NSString *domainKey = [action substringFromIndex:@"kb-".length];
+                        NSDictionary *now = kb_read();
+                        if (now) (void)kb_set(domainKey, ![now[domainKey] boolValue]);
+                    }
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [weakSelf reloadSectionOrAll:SectionKeyboardCustom];
+                    });
+                });
+            }
         } else if ([row[@"action"] isEqualToString:@"trashghost-probe"]) {
             printf("[TRASHGHOST] probe requested (rcReady=%d)\n",
                    g_springboard_rc_ready);
@@ -25403,9 +25554,12 @@ void cyanide_present_contact(UIViewController *host)
                 g_st_pending_export = nil;
                 g_st_pending_export_at = nil;
                 [self reloadSectionOrAll:SectionScreenTime];
-            } else if ([action isEqualToString:@"read"]) {
+            } else if ([action isEqualToString:@"read"] ||
+                       [action isEqualToString:@"activity-read"]) {
                 [self runScreenTimeSettingsAction:action
                                      currentPin:nil newPin:nil];
+            } else if ([action isEqualToString:@"activity-delete-web"]) {
+                [self confirmScreenTimeActivityDeleteWeb];
             } else {
                 [self confirmScreenTimeSettingsAction:action
                                                 title:row[@"title"]];
@@ -25600,38 +25754,6 @@ void cyanide_present_contact(UIViewController *host)
         }
     }
 }
-
-- (NSArray<NSDictionary *> *)xpcProbeRows
-{
-    return @[
-        @{ @"kind": @"info", @"title": @"Daemon XPC reachability",
-           @"subtitle": @"Other processes cannot be given a session on iOS 27, but SpringBoard itself can connect to daemon XPC services, and whether each daemon accepts SpringBoard's audit token decides a whole class of tweaks (widgets/Control Center data, notification settings, runningboard assertions, backboardd, location simulation, sysdiagnose, power metrics). This probe connects to 33 real 24A446 mach services from inside SpringBoard, sends no message, and judges each by the daemon process appearing. A connection is transport only: services that check entitlement on the first message stay undecided. Two controls bracket the table (prototyped must stay absent, ScreenTimeAgent must connect)." },
-        @{ @"kind": @"button", @"title": @"Probe Daemon XPC Services (Read-Only)", @"action": @"xpc-probe" },
-    ];
-}
-
-- (NSArray<NSDictionary *> *)controlCenterRows
-{
-    return @[
-        @{ @"kind": @"info", @"title": @"Control Center",
-           @"subtitle": @"The Control Center UI lives inside SpringBoard (SBControlCenterController per window scene), so it can be presented and dismissed directly. Adding modules is not claimed: no module registry exists in 24A446 ControlCenterUIKit, and the data side is chronod, whose reachability the Daemon XPC Probe decides. Notification Center internal settings are in SB Internal Settings (NCUNUIKitPrototypeDomain)." },
-        @{ @"kind": @"button", @"title": @"Present Control Center", @"action": @"cc-present" },
-        @{ @"kind": @"button", @"title": @"Dismiss Control Center", @"action": @"cc-dismiss" },
-    ];
-}
-
-- (NSArray<NSDictionary *> *)developerModeRows
-{
-    return @[
-        @{ @"kind": @"info", @"title": @"Developer Mode & diagnostics",
-           @"subtitle": @"Five daemons only load in Developer Mode (axAudit, gputools, instruments, sysmond, swiftuitraced). This probe connects to their real mach services from SpringBoard: if they answer, Developer Mode is already on here; if none appear, it is off. Enabling Developer Mode itself is not claimed -- no enablement route exists in the extracted 24A446 material and the stock route needs a restart. Diagnostics daemons (sysdiagnose, diagnosticservicesd, enhancedloggingd) are covered by the Daemon XPC Probe." },
-        @{ @"kind": @"button", @"title": @"Probe Developer Mode Daemons (Read-Only)", @"action": @"devmode-probe" },
-    ];
-}
-
-- (void)openSettingsPageWithURLString:(NSString *)urlString label:(NSString *)label
-{
-    NSURL *url = [NSURL URLWithString:urlString];
 
 - (NSArray<NSDictionary *> *)repoTweaksRows {
     return @[
