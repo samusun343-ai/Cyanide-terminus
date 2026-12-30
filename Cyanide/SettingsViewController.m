@@ -638,6 +638,17 @@ NSString * const kSettingsLockGlyphEnabled = @"LockGlyphEnabled";
 NSString * const kSettingsShyLabelsEnabled = @"ShyLabelsEnabled";
 NSString * const kSettingsCozyBadgesEnabled = @"CozyBadgesEnabled";
 NSString * const kSettingsSBInternalSettingsEnabled = @"SBInternalSettingsEnabled";
+// One-shot section-button actions that need a SpringBoard session. Like
+// CarPlay Without Siri, these are not defaults bools: the key is present
+// only in a run scoped to that action (settings_run_pending_actions_for_keys),
+// so the button establishes a session through the normal run pipeline
+// instead of telling the user to run tweaks first.
+static NSString * const kSettingsStageManagerEnableAction = @"StageManagerEnableAction";
+static NSString * const kSettingsStageManagerDisableAction = @"StageManagerDisableAction";
+static NSString * const kSettingsScreenTimeProbeAction = @"ScreenTimeProbeAction";
+static NSString * const kSettingsScreenTimeBlockAction = @"ScreenTimeBlockAction";
+static NSString * const kSettingsScreenTimeUnblockAction = @"ScreenTimeUnblockAction";
+static NSString * const kSettingsSBInternalHideAction = @"SBInternalHideAction";
 NSString * const kSettingsMascotEnabled = @"MascotEnabled";
 static NSString * const kSettingsMascotModel = @"MascotModel";
 static NSString * const kSettingsMascotSize = @"MascotSize";
@@ -11272,6 +11283,13 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runAutoClose = settings_enabled_tweak_should_run(d, kSettingsSwitcherAutoCloseEnabled, springBoardPendingOnly);
             BOOL runLockGlyph = settings_enabled_tweak_should_run(d, kSettingsLockGlyphEnabled, springBoardPendingOnly);
             BOOL runSBInternal = settings_enabled_tweak_should_run(d, kSettingsSBInternalSettingsEnabled, springBoardPendingOnly);
+            NSSet<NSString *> *scopedActionKeys = pendingOnly ? settings_run_only_keys() : nil;
+            BOOL runStageManagerEnable = [scopedActionKeys containsObject:kSettingsStageManagerEnableAction];
+            BOOL runStageManagerDisable = [scopedActionKeys containsObject:kSettingsStageManagerDisableAction];
+            BOOL runScreenTimeProbe = [scopedActionKeys containsObject:kSettingsScreenTimeProbeAction];
+            BOOL runScreenTimeBlock = [scopedActionKeys containsObject:kSettingsScreenTimeBlockAction];
+            BOOL runScreenTimeUnblock = [scopedActionKeys containsObject:kSettingsScreenTimeUnblockAction];
+            BOOL runSBInternalHide = [scopedActionKeys containsObject:kSettingsSBInternalHideAction];
             BOOL runMascot = settings_enabled_tweak_should_run(d, kSettingsMascotEnabled, springBoardPendingOnly);
             BOOL runShyLabels = settings_enabled_tweak_should_run(d, kSettingsShyLabelsEnabled, springBoardPendingOnly);
             BOOL runCozyBadges = settings_enabled_tweak_should_run(d, kSettingsCozyBadgesEnabled, springBoardPendingOnly);
@@ -11305,7 +11323,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL cleanupDisabledSpringBoardTweaks = settings_disabled_applied_springboard_cleanup_needed(d);
             NSSet<NSString *> *scopedKeys = pendingOnly ? settings_run_only_keys() : nil;
             BOOL undoDarkTweaks = settings_dark_tweaks_undo_needed(d, scopedKeys);
-            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
+            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runSBInternalHide || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
             BOOL needsSpringBoard = needsSpringBoardWork || forceSpringBoardRefresh;
 
             BOOL hasRunWork = patchSandboxExt || runPowercuff || resetPowercuff || runCarPlaySiri || needsSpringBoard || terminusSelfTest;
@@ -11343,6 +11361,9 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runRepoTweaks) total++;
             if (runLockGlyph) total++;
             if (runSBInternal) total++;
+            if (runStageManagerEnable || runStageManagerDisable) total++;
+            if (runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock) total++;
+            if (runSBInternalHide) total++;
             if (runMascot) total++;
             if (runShyLabels) total++;
             if (runCozyBadges) total++;
@@ -11378,6 +11399,12 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runRepoTweaks) [enabledTweaks addObject:@"repotweaks"];
             if (runLockGlyph) [enabledTweaks addObject:@"lockglyph"];
             if (runSBInternal) [enabledTweaks addObject:@"sb-internal-settings"];
+            if (runStageManagerEnable) [enabledTweaks addObject:@"stage-manager-enable"];
+            if (runStageManagerDisable) [enabledTweaks addObject:@"stage-manager-restore"];
+            if (runScreenTimeProbe) [enabledTweaks addObject:@"screentime-probe"];
+            if (runScreenTimeBlock) [enabledTweaks addObject:@"screentime-block"];
+            if (runScreenTimeUnblock) [enabledTweaks addObject:@"screentime-unblock"];
+            if (runSBInternalHide) [enabledTweaks addObject:@"sb-internal-hide"];
             if (runMascot) [enabledTweaks addObject:@"mascot"];
             if (runShyLabels) [enabledTweaks addObject:@"shylabels"];
             if (runCozyBadges) [enabledTweaks addObject:@"cozybadges"];
@@ -12289,6 +12316,42 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                         settings_mark_tweak_applied(kSettingsSBInternalSettingsEnabled,
                                                     ok && [d boolForKey:kSettingsSBInternalSettingsEnabled]);
                         printf("[SETTINGS] SB Internal Settings result=%d\n", ok);
+                        if (!ok) [runWarnings addObject:@"SB Internal Settings"];
+                    }
+
+                    if (runStageManagerEnable || runStageManagerDisable) {
+                        settings_progress(&step, total, runStageManagerEnable
+                            ? "Enabling Stage Manager" : "Restoring Stage Manager gates");
+                        bool ok = runStageManagerEnable
+                            ? stage_manager_enable_in_session()
+                            : stage_manager_disable_in_session();
+                        printf("[STAGEMGR] scoped %s result=%d\n",
+                               runStageManagerEnable ? "enable" : "disable", ok);
+                        log_user("%s Stage Manager %s.\n",
+                                 ok ? "[OK]" : "[WARN]",
+                                 runStageManagerEnable
+                                     ? (ok ? "enabled" : "did not enable cleanly")
+                                     : (ok ? "restored" : "did not restore cleanly"));
+                        if (!ok) [runWarnings addObject:@"Stage Manager"];
+                    }
+
+                    if (runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock) {
+                        settings_progress(&step, total, runScreenTimeProbe
+                            ? "Probing Screen Time agent" : "Updating Screen Time test-app block");
+                        bool ok = runScreenTimeProbe
+                            ? sb_screentime_probe_in_session()
+                            : sb_screentime_block_test_apps_in_session(runScreenTimeBlock);
+                        printf("[SCREENTIME] scoped %s result=%d\n",
+                               runScreenTimeProbe ? "probe"
+                                   : (runScreenTimeBlock ? "block" : "unblock"), ok);
+                        if (!ok) [runWarnings addObject:@"Screen Time"];
+                    }
+
+                    if (runSBInternalHide) {
+                        settings_progress(&step, total, "Closing SpringBoard internal settings");
+                        bool ok = sb_internal_settings_hide_in_session();
+                        settings_mark_tweak_applied(kSettingsSBInternalSettingsEnabled, NO);
+                        printf("[SBINTERNAL] scoped hide result=%d\n", ok);
                         if (!ok) [runWarnings addObject:@"SB Internal Settings"];
                     }
 
@@ -24502,14 +24565,14 @@ void cyanide_present_contact(UIViewController *host)
             printf("[STAGEMGR] %s requested from section button (rcReady=%d)\n",
                    action.UTF8String, g_springboard_rc_ready);
             if (!g_springboard_rc_ready) {
-                UIAlertController *ac = [UIAlertController
-                    alertControllerWithTitle:@"Stage Manager"
-                                     message:@"No SpringBoard session yet. Run tweaks first, then try again. Nothing was changed."
-                              preferredStyle:UIAlertControllerStyleAlert];
-                [ac addAction:[UIAlertAction actionWithTitle:@"OK"
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:nil]];
-                [self presentViewController:ac animated:YES completion:nil];
+                // No session yet: establish one through the normal run
+                // pipeline scoped to this action (same form as the
+                // SB Internal Open button).
+                printf("[STAGEMGR] no session; starting scoped run\n");
+                settings_run_pending_actions_for_keys([NSSet setWithObject:
+                    [action isEqualToString:@"stagemgr-enable"]
+                        ? kSettingsStageManagerEnableAction
+                        : kSettingsStageManagerDisableAction]);
             } else {
                 dispatch_async(dispatch_get_global_queue(0, 0), ^{
                     @synchronized (settings_rc_lock()) {
@@ -24527,14 +24590,13 @@ void cyanide_present_contact(UIViewController *host)
             printf("[SCREENTIME] %s requested from section button (rcReady=%d)\n",
                    action.UTF8String, g_springboard_rc_ready);
             if (!g_springboard_rc_ready) {
-                UIAlertController *ac = [UIAlertController
-                    alertControllerWithTitle:@"Screen Time"
-                                     message:@"No SpringBoard session yet. Run tweaks first, then try again. Nothing was changed."
-                              preferredStyle:UIAlertControllerStyleAlert];
-                [ac addAction:[UIAlertAction actionWithTitle:@"OK"
-                                                        style:UIAlertActionStyleDefault
-                                                      handler:nil]];
-                [self presentViewController:ac animated:YES completion:nil];
+                printf("[SCREENTIME] no session; starting scoped run\n");
+                settings_run_pending_actions_for_keys([NSSet setWithObject:
+                    [action isEqualToString:@"screentime-probe"]
+                        ? kSettingsScreenTimeProbeAction
+                        : ([action isEqualToString:@"screentime-block"]
+                               ? kSettingsScreenTimeBlockAction
+                               : kSettingsScreenTimeUnblockAction)]);
             } else {
                 dispatch_async(dispatch_get_global_queue(0, 0), ^{
                     @synchronized (settings_rc_lock()) {
@@ -24558,13 +24620,16 @@ void cyanide_present_contact(UIViewController *host)
             [d synchronize];
             printf("[SBINTERNAL] %s requested from section button (rcReady=%d)\n",
                    show ? "show" : "hide", g_springboard_rc_ready);
-            if (show && !g_springboard_rc_ready) {
+            if (!g_springboard_rc_ready) {
                 // No session yet: establish one through the normal run
-                // pipeline scoped to this tweak, instead of asking the
-                // user to run tweaks separately.
-                printf("[SBINTERNAL] no session; starting scoped run to open\n");
-                settings_run_pending_actions_for_keys(
-                    [NSSet setWithObject:kSettingsSBInternalSettingsEnabled]);
+                // pipeline scoped to this action, instead of asking the
+                // user to run tweaks separately. Close needs it too: the
+                // overlay can outlive the session that showed it.
+                printf("[SBINTERNAL] no session; starting scoped run to %s\n",
+                       show ? "open" : "close");
+                settings_run_pending_actions_for_keys([NSSet setWithObject:
+                    show ? kSettingsSBInternalSettingsEnabled
+                         : kSettingsSBInternalHideAction]);
             } else {
                 settings_schedule_live_apply_for_key(kSettingsSBInternalSettingsEnabled);
             }
