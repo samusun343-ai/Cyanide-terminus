@@ -14,6 +14,7 @@
 #import "CleanerViewController.h"
 #import "LaraViewController.h"
 #import "tweaks/daemon_catalog.h"
+#import <objc/message.h>
 #import <dirent.h>
 #import <dlfcn.h>
 #import <fcntl.h>
