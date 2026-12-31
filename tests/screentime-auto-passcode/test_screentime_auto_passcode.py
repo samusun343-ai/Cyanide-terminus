@@ -82,4 +82,35 @@ assert "sqlite3_open_v2" in ST
 assert "dataWithContentsOfMappedFile:" in ST
 assert "store file %s size=%llu " in ST
 
+# Arg-count audit (CI 4ce3dcc failed with "too many arguments,
+# expected 10, have 11" on two sqlite3_prepare_v2 calls):
+# every r_dlsym_call / st_call_addr site takes exactly 10 args.
+import re as _re
+def _argcount(src, start):
+    depth = commas = i = 0
+    instr = esc = False
+    i = start
+    while i < len(src):
+        c = src[i]
+        if instr:
+            if esc: esc = False
+            elif c == "\\": esc = True
+            elif c == '"': instr = False
+        else:
+            if c == '"': instr = True
+            elif c == "(": depth += 1
+            elif c == ")":
+                depth -= 1
+                if depth == 0: break
+            elif c == "," and depth == 1: commas += 1
+        i += 1
+    return commas + 1
+for _fn in ("st_call_addr", "r_dlsym_call"):
+    for _m in _re.finditer(_re.escape(_fn) + r"\s*\(", ST):
+        _ls = ST.rfind("\n", 0, _m.start()) + 1
+        _line = ST[_ls:_m.start()]
+        if "static" in _line or _line.strip().startswith("//"):
+            continue
+        assert _argcount(ST, ST.index("(", _m.start())) == 10, _fn
+
 print("screentime auto passcode ok")

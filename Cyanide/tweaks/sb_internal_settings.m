@@ -3186,7 +3186,7 @@ static void st_coredata_schema_probe(const char *dbPath)
             char cn[96] = {0};
             uint64_t np = st_call_addr(s_colname, "sqlite3_column_name",
                                        stmt, (uint64_t)(uint32_t)ci,
-                                       0, 0, 0, 0, 0);
+                                       0, 0, 0, 0, 0, 0);
             if (np) st_remote_cstr(np, cn, sizeof(cn));
             printf(" %s", cn);
         }
@@ -3200,10 +3200,10 @@ static void st_coredata_schema_probe(const char *dbPath)
             for (int ci = 0; ci < cols && ci < 32; ci++) {
                 int ctype = (int)(int32_t)st_call_addr(s_coltype,
                     "sqlite3_column_type", stmt, (uint64_t)(uint32_t)ci,
-                    0, 0, 0, 0, 0);
+                    0, 0, 0, 0, 0, 0);
                 int cbytes = (int)(int32_t)st_call_addr(s_colbytes,
                     "sqlite3_column_bytes", stmt, (uint64_t)(uint32_t)ci,
-                    0, 0, 0, 0, 0);
+                    0, 0, 0, 0, 0, 0);
                 printf(" [t%d len%d", ctype, cbytes);
                 if (ctype == 3) { // TEXT: short prefix only
                     char tv[96] = {0};
