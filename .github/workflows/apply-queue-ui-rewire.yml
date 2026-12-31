@@ -1,0 +1,29 @@
+name: apply-queue-ui-rewire
+on:
+  push:
+    branches: [queue-ui-rewire]
+    paths: ['.queue-ui-rewire/**']
+permissions:
+  contents: write
+concurrency: apply-queue-ui-rewire
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: queue-ui-rewire
+          fetch-depth: 0
+      - name: Apply patches
+        run: |
+          set -e
+          git config user.name 'Cyanide (Muse)'
+          git config user.email 'noreply@users.noreply.github.com'
+          if [ ! -f .queue-ui-rewire/0001.patch ]; then echo 'no patches yet'; exit 0; fi
+          if git apply --reverse --check .queue-ui-rewire/0001.patch 2>/dev/null; then echo 'already applied'; exit 0; fi
+          git apply .queue-ui-rewire/0001.patch
+          git apply .queue-ui-rewire/0002.patch
+          rm -rf .queue-ui-rewire .github/workflows/apply-queue-ui-rewire.yml
+          git add -A
+          git commit -m 'queue: Terminus queue-first, custom tweaks as packages, DirectTools'
+          git push origin HEAD:queue-ui-rewire
