@@ -1861,10 +1861,15 @@ static uint64_t st_read_obj_retry(const char *className, const char *sel,
     return 0;
 }
 
+static void st_coredata_probe_log(void);
+
 bool sb_screentime_read_state_in_session(ScreenTimeSettingsState *out)
 {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
+    // Dynamic store-location resolution (once per process):
+    // logs the ScreenTimeSettings store path/magic/schema.
+    st_coredata_probe_log();
     out->enabled = out->passcodeSet = out->needsPasscode = -1;
     out->appWebsiteActivity = out->newPasscodeConfigured = -1;
     out->communicationSafety = out->contentPrivacy = -1;
@@ -2889,21 +2894,73 @@ static int st_attempts_clean_known(void)
 }
 
 // --- Read-only CoreData store probe (diag log only) ---
-static void st_probe_dir(const char *dir, char *sqliteOut,
-                         size_t sqliteOutLen)
+static uint64_t st_list_dir(uint64_t fm, const char *dir)
 {
-    uint64_t fmCls = r_class("NSFileManager");
-    if (!r_is_objc_ptr(fmCls)) return;
-    uint64_t fm = r_msg2_main(fmCls, "defaultManager", 0, 0, 0, 0);
-    if (!r_is_objc_ptr(fm)) return;
+    if (!r_is_objc_ptr(fm)) return 0;
     uint64_t path = r_nsstr_retained(dir);
-    if (!r_is_objc_ptr(path)) return;
+    if (!r_is_objc_ptr(path)) return 0;
     uint64_t slot = st_err_slot();
     uint64_t arr = r_msg2_main(fm, "contentsOfDirectoryAtPath:error:",
                                path, slot, 0, 0);
     st_err_free(slot);
     r_msg2(path, "release", 0, 0, 0, 0);
-    if (!r_is_objc_ptr(arr)) {
+    return r_is_objc_ptr(arr) ? arr : 0;
+}
+
+static uint64_t st_default_fm(void)
+{
+    uint64_t fmCls = r_class("NSFileManager");
+    if (!r_is_objc_ptr(fmCls)) return 0;
+    uint64_t fm = r_msg2_main(fmCls, "defaultManager", 0, 0, 0, 0);
+    return r_is_objc_ptr(fm) ? fm : 0;
+}
+
+// Record the first ScreenTimeSettings*.sqlite path found and log
+// size + header magic (plain SQLite vs encrypted store).
+static void st_record_store_file(const char *fullPath, char *sqliteOut,
+                                 size_t sqliteOutLen)
+{
+    if (!sqliteOut || !sqliteOutLen || sqliteOut[0]) return;
+    snprintf(sqliteOut, sqliteOutLen, "%s", fullPath);
+    uint64_t dataCls = r_class("NSData");
+    uint64_t p = r_nsstr_retained(fullPath);
+    uint64_t fdata = (r_is_objc_ptr(dataCls) && r_is_objc_ptr(p))
+        ? r_msg2_main(dataCls, "dataWithContentsOfMappedFile:", p, 0, 0, 0)
+        : 0;
+    if (r_is_objc_ptr(p)) r_msg2(p, "release", 0, 0, 0, 0);
+    if (r_is_objc_ptr(fdata) && r_responds(fdata, "length") &&
+        r_responds(fdata, "bytes")) {
+        uint64_t flen = r_msg2_main(fdata, "length", 0, 0, 0, 0);
+        uint64_t fbytes = r_msg2_main(fdata, "bytes", 0, 0, 0, 0);
+        unsigned char hdr[32] = {0};
+        size_t hn = flen < sizeof(hdr) ? (size_t)flen : sizeof(hdr);
+        if (fbytes && hn && remote_read(fbytes, hdr, hn)) {
+            char hex[80] = {0};
+            for (size_t hi = 0; hi < hn; hi++)
+                snprintf(hex + hi * 2, sizeof(hex) - hi * 2, "%02x", hdr[hi]);
+            hdr[sizeof(hdr) - 1] = '\0';
+            printf("[SCREENTIME] diag: store file %s size=%llu "
+                   "magic=%.31s hex=%s\n",
+                   fullPath, (unsigned long long)flen, (char *)hdr, hex);
+        }
+    }
+}
+
+static bool st_name_is_settings_store(const char *name)
+{
+    return strstr(name, "ScreenTimeSettings") != NULL &&
+           strstr(name, ".sqlite") != NULL &&
+           strstr(name, "-wal") == NULL &&
+           strstr(name, "-shm") == NULL;
+}
+
+static void st_probe_dir(const char *dir, char *sqliteOut,
+                         size_t sqliteOutLen)
+{
+    uint64_t fm = st_default_fm();
+    if (!fm) return;
+    uint64_t arr = st_list_dir(fm, dir);
+    if (!arr) {
         printf("[SCREENTIME] diag: store probe: %s unreadable/absent\n",
                dir);
         return;
@@ -2923,40 +2980,68 @@ static void st_probe_dir(const char *dir, char *sqliteOut,
             strstr(name, "-shm") != NULL;
         if (!interesting) continue;
         printf("[SCREENTIME] diag: store probe: %s/%s\n", dir, name);
-        if (sqliteOut && sqliteOutLen &&
-            strstr(name, "ScreenTimeSettings") != NULL &&
-            strstr(name, ".sqlite") != NULL &&
-            strstr(name, "-wal") == NULL &&
-            strstr(name, "-shm") == NULL && !sqliteOut[0]) {
-            snprintf(sqliteOut, sqliteOutLen, "%s/%s", dir, name);
-            // Size + header magic: distinguishes plain SQLite
-            // ("SQLite format 3") from an encrypted store file.
-            uint64_t dataCls = r_class("NSData");
-            uint64_t pth = r_nsstr_retained(sqliteOut);
-            uint64_t fdata = (r_is_objc_ptr(dataCls) && r_is_objc_ptr(pth))
-                ? r_msg2_main(dataCls, "dataWithContentsOfMappedFile:",
-                              pth, 0, 0, 0) : 0;
-            if (r_is_objc_ptr(pth)) r_msg2(pth, "release", 0, 0, 0, 0);
-            if (r_is_objc_ptr(fdata) && r_responds(fdata, "length") &&
-                r_responds(fdata, "bytes")) {
-                uint64_t flen = r_msg2_main(fdata, "length", 0, 0, 0, 0);
-                uint64_t fbytes = r_msg2_main(fdata, "bytes", 0, 0, 0, 0);
-                unsigned char hdr[32] = {0};
-                size_t hn = flen < sizeof(hdr) ? (size_t)flen
-                                               : sizeof(hdr);
-                if (fbytes && hn && remote_read(fbytes, hdr, hn)) {
-                    char hex[80] = {0};
-                    for (size_t hi = 0; hi < hn; hi++)
-                        snprintf(hex + hi * 2, sizeof(hex) - hi * 2,
-                                 "%02x", hdr[hi]);
-                    hdr[sizeof(hdr) - 1] = '\0';
-                    printf("[SCREENTIME] diag: store file %s size=%llu "
-                           "magic=%.31s hex=%s\n",
-                           sqliteOut, (unsigned long long)flen,
-                           (char *)hdr, hex);
-                }
-            }
+        if (st_name_is_settings_store(name)) {
+            char full[640];
+            snprintf(full, sizeof(full), "%s/%s", dir, name);
+            st_record_store_file(full, sqliteOut, sqliteOutLen);
         }
+    }
+}
+
+static bool st_fm_is_dir(uint64_t fm, const char *path)
+{
+    if (!r_is_objc_ptr(fm)) return false;
+    uint64_t p = r_nsstr_retained(path);
+    if (!r_is_objc_ptr(p)) return false;
+    uint64_t slot = r_dlsym_call(R_TIMEOUT, "calloc", 1, 8,
+                                 0, 0, 0, 0, 0, 0);
+    bool isDir = false;
+    if (slot) {
+        r_msg2_main(fm, "fileExistsAtPath:isDirectory:", p, slot, 0, 0);
+        isDir = r_last_main_ok() && (remote_read64(slot) & 1) != 0;
+        r_dlsym_call(R_TIMEOUT, "free", slot, 0, 0, 0, 0, 0, 0, 0);
+    }
+    r_msg2(p, "release", 0, 0, 0, 0);
+    return isDir;
+}
+
+// Bounded recursive search for ScreenTimeSettings*.sqlite under a
+// root. *budget counts directory listings across the whole probe;
+// per-directory scans are capped to bound RemoteCall time.
+static void st_probe_recursive(const char *dir, int depth,
+                               bool screenTimeOnly,
+                               char *sqliteOut, size_t sqliteOutLen,
+                               int *budget)
+{
+    if (*budget <= 0 || depth < 0) return;
+    uint64_t fm = st_default_fm();
+    if (!fm) return;
+    uint64_t arr = st_list_dir(fm, dir);
+    if (!arr) return;
+    (*budget)--;
+    uint64_t n = sbis_count_of(arr, "count");
+    if (n > 160) n = 160;
+    for (uint64_t i = 0; i < n; i++) {
+        if (*budget <= 0) return;
+        uint64_t nameObj = r_msg2_main(arr, "objectAtIndex:", i, 0, 0, 0);
+        if (!r_is_objc_ptr(nameObj)) continue;
+        char name[256] = {0};
+        r_read_nsstring(nameObj, name, sizeof(name));
+        char full[640];
+        snprintf(full, sizeof(full), "%s/%s", dir, name);
+        if (st_name_is_settings_store(name)) {
+            printf("[SCREENTIME] diag: store probe (recursive): %s\n",
+                   full);
+            st_record_store_file(full, sqliteOut, sqliteOutLen);
+            continue;
+        }
+        if (depth == 0) continue;
+        if (screenTimeOnly && !st_contains_ci(name, "screentime") &&
+            !st_contains_ci(name, "screen-time"))
+            continue;
+        if (st_fm_is_dir(fm, full))
+            st_probe_recursive(full, depth - 1, screenTimeOnly,
+                               sqliteOut, sqliteOutLen, budget);
     }
 }
 
@@ -3228,7 +3313,17 @@ static void st_coredata_schema_probe(const char *dbPath)
 
 static void st_coredata_probe_log(void)
 {
-    char sqlitePath[512] = {0};
+    // Dynamic resolution, once per process: locate the settings
+    // store on THIS device (candidate dirs, recursive search under
+    // Application Support, app-group containers) and log its path,
+    // size and header magic, then dump its schema read-only. The
+    // daemon builds the directory dynamically (no literal in the
+    // binary), so runtime enumeration is the reliable route.
+    static bool probed = false;
+    if (probed) return;
+    probed = true;
+    char sqlitePath[640] = {0};
+    int budget = 150;
     const char *dirs[] = {
         "/var/mobile/Library/Application Support/com.apple.ScreenTimeSettingsAgent",
         "/var/mobile/Library/Application Support/com.apple.ScreenTimeSettingsFoundation",
@@ -3239,13 +3334,15 @@ static void st_coredata_probe_log(void)
     };
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
         st_probe_dir(dirs[i], sqlitePath, sizeof(sqlitePath));
-    // App-group container for group.com.apple.ScreenTime, if the
-    // FileManager bridges it to us.
-    uint64_t fmCls = r_class("NSFileManager");
-    if (r_is_objc_ptr(fmCls)) {
-        uint64_t fm = r_msg2_main(fmCls, "defaultManager", 0, 0, 0, 0);
+    if (!sqlitePath[0])
+        st_probe_recursive(
+            "/var/mobile/Library/Application Support", 3, false,
+            sqlitePath, sizeof(sqlitePath), &budget);
+    // App-group container via the FileManager bridge, if entitled.
+    uint64_t fm = st_default_fm();
+    if (r_is_objc_ptr(fm)) {
         uint64_t grp = r_nsstr_retained("group.com.apple.ScreenTime");
-        if (r_is_objc_ptr(fm) && r_is_objc_ptr(grp)) {
+        if (r_is_objc_ptr(grp)) {
             uint64_t url = r_msg2_main(fm,
                 "containerURLForSecurityApplicationGroupIdentifier:",
                 grp, 0, 0, 0);
@@ -3255,17 +3352,62 @@ static void st_coredata_probe_log(void)
                 if (r_is_objc_ptr(p))
                     r_read_nsstring(p, gpath, sizeof(gpath));
                 if (gpath[0]) {
-                    char sub[600];
+                    char sub[640];
                     printf("[SCREENTIME] diag: store probe: app group "
                            "container=%s\n", gpath);
-                    st_probe_dir(gpath, sqlitePath, sizeof(sqlitePath));
-                    snprintf(sub, sizeof(sub),
-                             "%s/Library/Application Support", gpath);
-                    st_probe_dir(sub, sqlitePath, sizeof(sqlitePath));
+                    if (!sqlitePath[0]) {
+                        snprintf(sub, sizeof(sub),
+                                 "%s/Library/Application Support", gpath);
+                        st_probe_recursive(sub, 3, false, sqlitePath,
+                                           sizeof(sqlitePath), &budget);
+                    }
+                }
+            }
+            r_msg2(grp, "release", 0, 0, 0, 0);
+        }
+    }
+    // Enumerate every app-group container dir directly (works even
+    // when the bridge above refuses): look for a ScreenTime-named
+    // subdir under Library/Application Support holding the store.
+    if (!sqlitePath[0] && r_is_objc_ptr(fm)) {
+        const char *agRoot = "/var/mobile/Containers/Shared/AppGroup";
+        uint64_t arr = st_list_dir(fm, agRoot);
+        if (arr) {
+            uint64_t n = sbis_count_of(arr, "count");
+            printf("[SCREENTIME] diag: store probe: AppGroup "
+                   "containers=%llu\n", (unsigned long long)n);
+            uint64_t checked = 0;
+            for (uint64_t i = 0; i < n && !sqlitePath[0] && checked < 512;
+                 i++) {
+                uint64_t nameObj = r_msg2_main(arr, "objectAtIndex:", i,
+                                               0, 0, 0);
+                if (!r_is_objc_ptr(nameObj)) continue;
+                char child[128] = {0};
+                r_read_nsstring(nameObj, child, sizeof(child));
+                char base[640];
+                snprintf(base, sizeof(base),
+                         "%s/%s/Library/Application Support", agRoot,
+                         child);
+                uint64_t sub = st_list_dir(fm, base);
+                if (!sub) continue;
+                checked++;
+                uint64_t sn = sbis_count_of(sub, "count");
+                for (uint64_t j = 0; j < sn && !sqlitePath[0]; j++) {
+                    uint64_t so = r_msg2_main(sub, "objectAtIndex:", j,
+                                              0, 0, 0);
+                    if (!r_is_objc_ptr(so)) continue;
+                    char sname[256] = {0};
+                    r_read_nsstring(so, sname, sizeof(sname));
+                    if (!st_contains_ci(sname, "screentime")) continue;
+                    char full[768];
+                    snprintf(full, sizeof(full), "%s/%s", base, sname);
+                    printf("[SCREENTIME] diag: store probe: AppGroup "
+                           "candidate %s\n", full);
+                    st_probe_recursive(full, 2, false, sqlitePath,
+                                       sizeof(sqlitePath), &budget);
                 }
             }
         }
-        if (r_is_objc_ptr(grp)) r_msg2(grp, "release", 0, 0, 0, 0);
     }
     if (sqlitePath[0]) {
         printf("[SCREENTIME] diag: store probe: found settings store "

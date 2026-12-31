@@ -113,4 +113,16 @@ for _fn in ("st_call_addr", "r_dlsym_call"):
             continue
         assert _argcount(ST, ST.index("(", _m.start())) == 10, _fn
 
+# Dynamic store resolution: the probe runs once per process from
+# the state read (not only on change/clear), recurses under
+# Application Support, and enumerates AppGroup containers dir by
+# dir. The recorded full path + magic line is the device answer.
+assert "st_probe_recursive" in ST
+assert "st_record_store_file" in ST
+assert "/var/mobile/Containers/Shared/AppGroup" in ST
+read_state = ST[ST.index("bool sb_screentime_read_state_in_session"):]
+read_state = read_state[:read_state.index("st_dlopen_core();")]
+assert "st_coredata_probe_log();" in read_state
+assert "static bool probed = false;" in ST
+
 print("screentime auto passcode ok")
