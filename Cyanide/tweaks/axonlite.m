@@ -2687,6 +2687,13 @@ static int gAxonModelCanGetSections = -1;
 #define kAxonMaxToggledGroups 256
 static uint64_t gAxonToggledGroups[kAxonMaxToggledGroups];
 static int gAxonToggledGroupCount = 0;
+// Groups WE actually ungrouped (setGrouped:0), retained so stop can
+// safely send setGrouped:1 back. Deliberately separate from
+// gAxonToggledGroups, which also records groups merely visited
+// (!isGrouped or count<=1) to skip re-checking them: restoring those
+// would group notifications stock SpringBoard left ungrouped.
+static uint64_t gAxonUngroupedGroups[kAxonMaxToggledGroups];
+static int gAxonUngroupedGroupCount = 0;
 #define kAxonMaxDynGroupingSections 32
 static uint64_t gAxonDynGroupingDisabled[kAxonMaxDynGroupingSections];
 static int gAxonDynGroupingDisabledCount = 0;
@@ -2703,6 +2710,48 @@ static void axn_group_mark_toggled(uint64_t group)
 {
     if (gAxonToggledGroupCount >= kAxonMaxToggledGroups) return;
     gAxonToggledGroups[gAxonToggledGroupCount++] = group;
+}
+
+// Retain + track a group we are about to ungroup. Returns false when it
+// cannot be tracked (list full, retain unconfirmed): the caller must
+// then leave the group grouped, since an untracked ungroup could not be
+// restored on stop.
+static bool axn_group_track_ungrouped(uint64_t group)
+{
+    if (gAxonUngroupedGroupCount >= kAxonMaxToggledGroups) return false;
+    uint64_t retained = r_msg2_main(group, "retain", 0, 0, 0, 0);
+    if (!r_last_main_ok() || retained != group) return false;
+    gAxonUngroupedGroups[gAxonUngroupedGroupCount++] = group;
+    return true;
+}
+
+// Stop-path restore: setGrouped:1 animated:0 for exactly the tracked
+// groups above -- nothing else is re-grouped. Restored groups are
+// released and dropped; a group whose restore call does not complete
+// stays tracked (and retained) so a later stop can retry, mirroring
+// the hidden-request registry. Returns groups still unrestored.
+static int axn_restore_ungrouped_groups(void)
+{
+    int restored = 0, kept = 0;
+    for (int i = 0; i < gAxonUngroupedGroupCount; i++) {
+        uint64_t group = gAxonUngroupedGroups[i];
+        AXN_TAG("group=0x%llx setGrouped:1 animated:0 (restore)",
+                (unsigned long long)group);
+        r_msg2_main(group, "setGrouped:animated:", 1, 0, 0, 0);
+        if (r_last_main_ok()) {
+            axn_release_remote_obj(group);
+            restored++;
+        } else {
+            gAxonUngroupedGroups[kept++] = group;
+        }
+    }
+    if (kept < gAxonUngroupedGroupCount)
+        memset(gAxonUngroupedGroups + kept, 0,
+               (gAxonUngroupedGroupCount - kept) * sizeof(gAxonUngroupedGroups[0]));
+    gAxonUngroupedGroupCount = kept;
+    if (restored || kept)
+        printf("[AXONLITE] group restore: regrouped=%d kept=%d\n", restored, kept);
+    return kept;
 }
 
 static uint64_t gAxonNCHeader = 0;
@@ -2787,6 +2836,16 @@ static void axn_expand_coalesced_groups(uint64_t listModel)
             AXN_TAG("group=0x%llx count", (unsigned long long)group);
             uint64_t cellCount = r_msg2_main(group, "count", 0, 0, 0, 0);
             if (cellCount <= 1) { axn_group_mark_toggled(group); continue; }
+            // Track (retained) before dispatching: the group is
+            // verifiably grouped with count>1 here, so even if this
+            // call's reply is lost, stop's setGrouped:1 restores the
+            // original state. Untrackable groups stay grouped.
+            if (!axn_group_track_ungrouped(group)) {
+                printf("[AXONLITE] group=0x%llx not ungrouped: cannot track for restore\n",
+                       (unsigned long long)group);
+                axn_group_mark_toggled(group);
+                continue;
+            }
             AXN_TAG("group=0x%llx setGrouped:0 animated:0", (unsigned long long)group);
             r_msg2_main(group, "setGrouped:animated:", 0, 0, 0, 0);
             axn_group_mark_toggled(group);
@@ -3127,6 +3186,10 @@ bool axonlite_stop_in_session(void)
         r_msg2_main(model, "_notificationListDidChangeContent", 0, 0, 0, 0);
     }
 
+    // Re-group exactly the groups the expand walk ungrouped. Failures
+    // stay tracked below (not memset away) for a later stop retry.
+    int groupsKept = axn_restore_ungrouped_groups();
+
     if (r_is_objc_ptr(gAxonDisplayStyleAssertion)) {
         r_msg2_main(gAxonDisplayStyleAssertion, "invalidate", 0, 0, 0, 0);
         axn_release_remote_obj(gAxonDisplayStyleAssertion);
@@ -3218,14 +3281,17 @@ bool axonlite_stop_in_session(void)
     gAxonSegmentSignature[0] = '\0';
     gAxonBadgeSignature[0] = '\0';
     gAxonLoggedControllerMiss = false;
-    printf("[AXONLITE] stopped clvc=0x%llx restored=%d skipped=%d unconfirmed=%d kept=%d\n",
-           clvc, restored, restoreSkipped, restoreUnconfirmed, gAxonRequestCount);
+    printf("[AXONLITE] stopped clvc=0x%llx restored=%d skipped=%d unconfirmed=%d kept=%d groupsKept=%d\n",
+           clvc, restored, restoreSkipped, restoreUnconfirmed, gAxonRequestCount,
+           groupsKept);
     if (gAxonRequestCount > 0)
         printf("[AXONLITE] %d hidden notification(s) could not be restored; "
                "they stay registered and will be restored when Axon runs again "
                "(a respring also brings them back)\n", gAxonRequestCount);
     r_settle_us(oldSettleUS);
-    return gAxonRequestCount == 0;   // false: restoration incomplete, retry state kept
+    // false: restoration incomplete (hidden requests and/or ungrouped
+    // groups), retry state kept for a later stop.
+    return gAxonRequestCount == 0 && groupsKept == 0;
 }
 
 bool axonlite_stop_in_session_fast(void)
@@ -3261,6 +3327,10 @@ void axonlite_forget_remote_state(void)
     memset(gAxonSels, 0, sizeof(gAxonSels));
     memset(gAxonIvars, 0, sizeof(gAxonIvars));
     memset(gAxonToggledGroups, 0, sizeof(gAxonToggledGroups));
+    // No setGrouped:/release here: forget runs after SpringBoard death
+    // (or on the fast stop), so these pointers are stale and SB reloads
+    // grouping from the bulletin service anyway.
+    memset(gAxonUngroupedGroups, 0, sizeof(gAxonUngroupedGroups));
 
     gAxonRequestCount = 0;
     gAxonIconCacheCount = 0;
@@ -3308,6 +3378,7 @@ void axonlite_forget_remote_state(void)
     gAxonListInsetApplied = false;
     gAxonModelCanGetSections = -1;
     gAxonToggledGroupCount = 0;
+    gAxonUngroupedGroupCount = 0;
     gAxonDynGroupingDisabledCount = 0;
     gAxonSetHiddenSel = 0;
     gAxonScanCursor = 0;

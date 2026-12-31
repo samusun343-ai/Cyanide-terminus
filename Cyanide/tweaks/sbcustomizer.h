@@ -15,6 +15,19 @@ bool sbcustomizer_apply_in_session(int dockIcons, int hsCols, int hsRows, bool h
                                    bool arrangePages, int firstPageIcons, int otherPageIcons,
                                    bool autoDockApp, const char *dockAppBundleID);
 
+// Overall restore for disable. The first apply captures the stock
+// originals (dock/home gridSize, layout-config portrait/landscape
+// columns+rows, root+folder showsLabels, per-list
+// automaticallyAdjustsLayoutMetricsToFit, root-folder listGridSize)
+// into own defaults SBCustomizerOriginals before writing anything;
+// this writes exactly those captured values back (values whose getter
+// was absent are neither captured nor restored -- nothing is invented)
+// and undoes the _shouldShowLabel hook. Icon arrangement moves are not
+// undone. Returns true only when every captured value was restored
+// verified; on partial failure the record is kept for a retry.
+// Session must be open.
+bool sbcustomizer_restore_in_session(void);
+
 // Hide home-screen icon labels per SBIconView (setLabelHidden:+_updateLabel).
 // iOS 17 has no config-level label toggle, so this is applied as the last
 // home-screen step. Returns the number of icon views hidden. Session must be open.

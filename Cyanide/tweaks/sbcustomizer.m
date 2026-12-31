@@ -52,6 +52,132 @@ static uint64_t list_view_model(uint64_t listView)
     return model;
 }
 
+
+// ---------------------------------------------------------------------------
+// Overall restore (overnight item 5). Apply used to leave the dock/home
+// grid, layout-config columns/rows, showsLabels, per-list autofit and the
+// root folder's listGridSize patched until a respring. Capture the
+// originals ONCE, before the first write, into Cyanide's own defaults;
+// sbcustomizer_restore_in_session() (below patch_homescreen_grid) writes
+// exactly those captured values back through the same setters apply uses.
+// A value whose getter is absent/unreadable is simply not captured and
+// therefore never restored -- no stock value is invented. Re-apply must
+// not recapture (it would record our own patched values as "originals");
+// a successful restore clears the record so the next apply captures fresh.
+// Icon arrangement (arrangePages/autoDockApp moves) is not undone here.
+static NSString * const kSBCOriginals = @"SBCustomizerOriginals";
+
+static uint64_t sbc_cfg_for_location(uint64_t provider, const char *locName)
+{
+    if (!r_is_objc_ptr(provider) || !locName) return 0;
+    uint64_t loc = r_cfstr(locName);
+    if (!loc || !r_responds(provider, "layoutForIconLocation:")) return 0;
+    uint64_t layout = r_msg2(provider, "layoutForIconLocation:", loc, 0, 0, 0);
+    return try_msg0(layout, "layoutConfiguration");
+}
+
+// Capture one integer/bool/grid original. kind: 'd' dimension (1..32),
+// 'b' bool, 'g' packed gridSize (both halves 1..32).
+static void sbc_capture_value(NSMutableDictionary *orig, NSString *key,
+                              uint64_t obj, const char *getter, char kind)
+{
+    if (!r_is_objc_ptr(obj) || !r_responds(obj, getter)) return;
+    uint64_t v = r_msg2(obj, getter, 0, 0, 0, 0);
+    if (!r_last_call_ok()) return;
+    if (kind == 'd' && (v < 1 || v > 32)) return;
+    if (kind == 'g') {
+        v &= 0xffffffffULL;
+        uint64_t lo = v & 0xffffULL, hi = (v >> 16) & 0xffffULL;
+        if (lo < 1 || lo > 32 || hi < 1 || hi > 32) return;
+    }
+    if (kind == 'b') v = v ? 1 : 0;
+    orig[key] = @(v);
+}
+
+static void sbc_capture_cfg(NSMutableDictionary *orig, NSString *prefix,
+                            uint64_t cfg, bool dimensions, bool labels)
+{
+    if (dimensions) {
+        sbc_capture_value(orig, [prefix stringByAppendingString:@"PortraitColumns"],
+                          cfg, "numberOfPortraitColumns", 'd');
+        sbc_capture_value(orig, [prefix stringByAppendingString:@"PortraitRows"],
+                          cfg, "numberOfPortraitRows", 'd');
+        sbc_capture_value(orig, [prefix stringByAppendingString:@"LandscapeColumns"],
+                          cfg, "numberOfLandscapeColumns", 'd');
+        sbc_capture_value(orig, [prefix stringByAppendingString:@"LandscapeRows"],
+                          cfg, "numberOfLandscapeRows", 'd');
+    }
+    if (labels)
+        sbc_capture_value(orig, [prefix stringByAppendingString:@"ShowsLabels"],
+                          cfg, "showsLabels", 'b');
+}
+
+static void sbc_capture_originals_if_needed(uint64_t iconCtrl)
+{
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    if ([d dictionaryForKey:kSBCOriginals].count) return;  // first apply only
+    uint64_t mgr = try_msg0(iconCtrl, "iconManager");
+    if (!r_is_objc_ptr(mgr)) return;
+    NSMutableDictionary *orig = [NSMutableDictionary dictionary];
+
+    uint64_t dock = try_msg0(mgr, "dockListView");
+    if (!dock) dock = try_msg0(iconCtrl, "dockListView");
+    if (r_is_objc_ptr(dock)) {
+        sbc_capture_value(orig, @"dockGridSize", list_view_model(dock), "gridSize", 'g');
+        sbc_capture_value(orig, @"dockAutoFit", dock,
+                          "automaticallyAdjustsLayoutMetricsToFit", 'b');
+        uint64_t dockCfg = try_msg0(try_msg0(dock, "layout"), "layoutConfiguration");
+        // patch_dock writes only the dock columns, never its rows/labels.
+        sbc_capture_value(orig, @"dockPortraitColumns", dockCfg,
+                          "numberOfPortraitColumns", 'd');
+        sbc_capture_value(orig, @"dockLandscapeColumns", dockCfg,
+                          "numberOfLandscapeColumns", 'd');
+    }
+
+    uint64_t provider = try_msg0(mgr, "listLayoutProvider");
+    sbc_capture_cfg(orig, @"root", sbc_cfg_for_location(provider, "SBIconLocationRoot"),
+                    true, true);
+    // Folders: apply writes only showsLabels there.
+    sbc_capture_cfg(orig, @"folder", sbc_cfg_for_location(provider, "SBIconLocationFolder"),
+                    false, true);
+
+    uint64_t rootFolder = try_msg0(mgr, "rootFolderController");
+    NSMutableArray *pageGrids = [NSMutableArray array];
+    NSMutableArray *pageAutoFits = [NSMutableArray array];
+    if (r_is_objc_ptr(rootFolder) && r_responds(rootFolder, "iconListViewCount") &&
+        r_responds(rootFolder, "iconListViewAtIndex:")) {
+        uint64_t count = r_msg2(rootFolder, "iconListViewCount", 0, 0, 0, 0);
+        uint64_t limit = (r_last_call_ok() && count < 64) ? count : 64;
+        for (uint64_t i = 0; i < limit; i++) {
+            uint64_t listView = r_msg2(rootFolder, "iconListViewAtIndex:", i, 0, 0, 0);
+            NSMutableDictionary *one = [NSMutableDictionary dictionary];
+            if (r_is_objc_ptr(listView)) {
+                sbc_capture_value(one, @"g", list_view_model(listView), "gridSize", 'g');
+                sbc_capture_value(one, @"a", listView,
+                                  "automaticallyAdjustsLayoutMetricsToFit", 'b');
+            }
+            [pageGrids addObject:one[@"g"] ?: @0];       // 0 = not captured
+            [pageAutoFits addObject:one[@"a"] ?: @(-1)]; // -1 = not captured
+        }
+    }
+    if (pageGrids.count) {
+        orig[@"pageGridSizes"] = pageGrids;
+        orig[@"pageAutoFits"] = pageAutoFits;
+    }
+
+    uint64_t folder = try_msg0(mgr, "rootFolder");
+    if (!folder) folder = try_msg0(rootFolder, "folder");
+    sbc_capture_value(orig, @"listGridSize", folder, "listGridSize", 'g');
+
+    if (!orig.count) {
+        printf("[SBC] restore: no originals readable; nothing captured\n");
+        return;
+    }
+    [d setObject:orig forKey:kSBCOriginals];
+    printf("[SBC] restore: captured %lu original(s) before first apply\n",
+           (unsigned long)orig.count);
+}
+
 static bool patch_list_model_grid(uint64_t listView, const char *tag, int cols, int rows)
 {
     if (!r_is_objc_ptr(listView)) return false;
@@ -966,6 +1092,8 @@ static void patch_widget_page_layout(uint64_t provider, int cols, int rows, bool
 // iOS 26+: a page SpringBoard adds later gets its capacity from the root
 // folder's listGridSize, which has no setter. Write the field itself, but only
 // if it holds exactly what the getter returns: that proves the offset.
+static bool sbc_write_list_grid_size(uint64_t folder, uint32_t wanted);
+
 static void patch_new_page_grid(uint64_t mgr, int cols, int rows)
 {
     uint64_t folder = try_msg0(mgr, "rootFolder");
@@ -974,10 +1102,20 @@ static void patch_new_page_grid(uint64_t mgr, int cols, int rows)
         printf("[SBC] new pages: no listGridSize; they keep the stock grid\n");
         return;
     }
-    uint32_t current = (uint32_t)r_msg2(folder, "listGridSize", 0, 0, 0, 0);
-    if (!r_last_call_ok()) return;
     uint32_t wanted = ((uint32_t)rows << 16) | (uint32_t)cols;
-    if (current == wanted) return;
+    (void)sbc_write_list_grid_size(folder, wanted);
+}
+
+// Shared by apply (patch_new_page_grid) and overall restore: write the
+// root folder's listGridSize field, but only once the ivar offset is
+// confirmed by the field holding exactly what the getter returns.
+// Returns true only when the read-back matches the wanted value.
+static bool sbc_write_list_grid_size(uint64_t folder, uint32_t wanted)
+{
+    if (!r_is_objc_ptr(folder) || !r_responds(folder, "listGridSize")) return false;
+    uint32_t current = (uint32_t)r_msg2(folder, "listGridSize", 0, 0, 0, 0);
+    if (!r_last_call_ok()) return false;
+    if (current == wanted) return true;
 
     uint64_t cls = r_dlsym_call(R_TIMEOUT, "object_getClass", folder, 0, 0, 0, 0, 0, 0, 0);
     uint64_t name = cls ? r_alloc_str("listGridSize") : 0;
@@ -988,13 +1126,15 @@ static void patch_new_page_grid(uint64_t mgr, int cols, int rows)
     uint32_t field = 0;
     if (offset < 8 || offset > 0x1000 || (offset & 1) ||
         !remote_read(folder + offset, &field, sizeof(field)) || field != current) {
-        printf("[SBC] new pages: listGridSize field not confirmed (offset=0x%llx); not written\n", offset);
-        return;
+        printf("[SBC] listGridSize field not confirmed (offset=0x%llx); not written\n", offset);
+        return false;
     }
     bool ok = remote_write(folder + offset, &wanted, sizeof(wanted));
     uint32_t after = (uint32_t)r_msg2(folder, "listGridSize", 0, 0, 0, 0);
-    printf("[SBC] new pages: listGridSize 0x%x -> 0x%x%s\n", current, after,
-           ok && after == wanted ? "" : " (NOT verified)");
+    bool verified = ok && r_last_call_ok() && after == wanted;
+    printf("[SBC] listGridSize 0x%x -> 0x%x%s\n", current, after,
+           verified ? "" : " (NOT verified)");
+    return verified;
 }
 
 // True when at least one lever took the grid: the layout configuration
@@ -1059,6 +1199,177 @@ static bool patch_homescreen_grid(uint64_t iconCtrl, int cols, int rows, bool hi
         patch_new_page_grid(mgr, cols, rows);
     if (!providerOK && pages == 0) printf("[SBC] hs: no lever took the new grid\n");
     return providerOK || pages > 0;
+}
+
+
+// Write one captured original back. Absent key = never captured = not
+// written (and not a failure). A captured value whose object/setter is
+// gone, whose call does not complete, or whose read-back disagrees is a
+// failure: the originals record is kept so disable can be retried.
+static void sbc_restore_value(NSDictionary *orig, NSString *key, uint64_t obj,
+                              const char *setter, const char *getter, char kind,
+                              int *restored, int *failed)
+{
+    NSNumber *num = orig[key];
+    if (!num) return;
+    uint64_t want = num.unsignedLongLongValue;
+    if (!r_is_objc_ptr(obj) || !r_responds(obj, setter)) {
+        printf("[SBC] restore: %s object/setter missing\n", key.UTF8String);
+        (*failed)++;
+        return;
+    }
+    r_msg2(obj, setter, want, 0, 0, 0);
+    if (!r_last_call_ok()) { (*failed)++; return; }
+    if (getter && r_responds(obj, getter)) {
+        uint64_t after = r_msg2(obj, getter, 0, 0, 0, 0);
+        if (!r_last_call_ok()) { (*failed)++; return; }
+        if (kind == 'g') after &= 0xffffffffULL;
+        if (kind == 'b') after = after ? 1 : 0;
+        if (after != want) {
+            printf("[SBC] restore: %s read-back 0x%llx != 0x%llx\n",
+                   key.UTF8String, after, want);
+            (*failed)++;
+            return;
+        }
+    }
+    (*restored)++;
+}
+
+static void sbc_restore_cfg(NSDictionary *orig, NSString *prefix, uint64_t cfg,
+                            bool dimensions, bool labels, int *restored, int *failed)
+{
+    if (dimensions) {
+        sbc_restore_value(orig, [prefix stringByAppendingString:@"PortraitColumns"], cfg,
+                          "setNumberOfPortraitColumns:", "numberOfPortraitColumns", 'd',
+                          restored, failed);
+        sbc_restore_value(orig, [prefix stringByAppendingString:@"PortraitRows"], cfg,
+                          "setNumberOfPortraitRows:", "numberOfPortraitRows", 'd',
+                          restored, failed);
+        sbc_restore_value(orig, [prefix stringByAppendingString:@"LandscapeColumns"], cfg,
+                          "setNumberOfLandscapeColumns:", "numberOfLandscapeColumns", 'd',
+                          restored, failed);
+        sbc_restore_value(orig, [prefix stringByAppendingString:@"LandscapeRows"], cfg,
+                          "setNumberOfLandscapeRows:", "numberOfLandscapeRows", 'd',
+                          restored, failed);
+    }
+    if (labels)
+        sbc_restore_value(orig, [prefix stringByAppendingString:@"ShowsLabels"], cfg,
+                          "setShowsLabels:", "showsLabels", 'b', restored, failed);
+}
+
+// Overall restore for disable: put back every original captured before
+// the first apply (dock/home gridSize, layout-config columns/rows,
+// root+folder showsLabels, per-list autofit, root-folder listGridSize)
+// and undo the _shouldShowLabel IMP hook. Pages added while patched have
+// no captured grid of their own; they get the captured listGridSize
+// original (the stock grid they would have been created with). Returns
+// true only when every captured value was written back verified; the
+// record is cleared only then, so a partial restore can be retried and
+// a later apply recaptures. Session must be open.
+bool sbcustomizer_restore_in_session(void)
+{
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    NSDictionary *orig = [d dictionaryForKey:kSBCOriginals];
+    // The label IMP is session state, not part of the captured record;
+    // undo it either way (no-op when our hook is not installed).
+    sbcustomizer_restore_home_labels();
+    if (!orig.count) {
+        printf("[SBC] restore: no captured originals; grid left as-is\n");
+        return false;
+    }
+    uint64_t cls = r_class("SBIconController");
+    uint64_t iconCtrl = cls ? r_msg2(cls, "sharedInstance", 0, 0, 0, 0) : 0;
+    uint64_t mgr = try_msg0(iconCtrl, "iconManager");
+    if (!r_is_objc_ptr(mgr)) {
+        printf("[SBC] restore: no iconManager; originals kept for retry\n");
+        return false;
+    }
+    int restored = 0, failed = 0;
+
+    uint64_t dock = try_msg0(mgr, "dockListView");
+    if (!dock) dock = try_msg0(iconCtrl, "dockListView");
+    uint64_t dockCfg = try_msg0(try_msg0(dock, "layout"), "layoutConfiguration");
+    sbc_restore_value(orig, @"dockGridSize", list_view_model(dock),
+                      "setGridSize:", "gridSize", 'g', &restored, &failed);
+    sbc_restore_value(orig, @"dockAutoFit", dock,
+                      "setAutomaticallyAdjustsLayoutMetricsToFit:",
+                      "automaticallyAdjustsLayoutMetricsToFit", 'b', &restored, &failed);
+    sbc_restore_value(orig, @"dockPortraitColumns", dockCfg,
+                      "setNumberOfPortraitColumns:", "numberOfPortraitColumns", 'd',
+                      &restored, &failed);
+    sbc_restore_value(orig, @"dockLandscapeColumns", dockCfg,
+                      "setNumberOfLandscapeColumns:", "numberOfLandscapeColumns", 'd',
+                      &restored, &failed);
+    if (r_is_objc_ptr(dock) && r_responds(dock, "setNeedsLayout"))
+        r_perform_main(dock, r_sel("setNeedsLayout"), 0, false);
+
+    uint64_t provider = try_msg0(mgr, "listLayoutProvider");
+    sbc_restore_cfg(orig, @"root", sbc_cfg_for_location(provider, "SBIconLocationRoot"),
+                    true, true, &restored, &failed);
+    sbc_restore_cfg(orig, @"folder", sbc_cfg_for_location(provider, "SBIconLocationFolder"),
+                    false, true, &restored, &failed);
+
+    uint64_t rootFolder = try_msg0(mgr, "rootFolderController");
+    NSArray *pageGrids = [orig[@"pageGridSizes"] isKindOfClass:[NSArray class]]
+        ? orig[@"pageGridSizes"] : nil;
+    NSArray *pageAutoFits = [orig[@"pageAutoFits"] isKindOfClass:[NSArray class]]
+        ? orig[@"pageAutoFits"] : nil;
+    if (r_is_objc_ptr(rootFolder) && r_responds(rootFolder, "iconListViewCount") &&
+        r_responds(rootFolder, "iconListViewAtIndex:")) {
+        uint64_t count = r_msg2(rootFolder, "iconListViewCount", 0, 0, 0, 0);
+        uint64_t limit = (r_last_call_ok() && count < 64) ? count : 64;
+        for (uint64_t i = 0; i < limit; i++) {
+            uint64_t listView = r_msg2(rootFolder, "iconListViewAtIndex:", i, 0, 0, 0);
+            if (!r_is_objc_ptr(listView)) continue;
+            NSMutableDictionary *one = [NSMutableDictionary dictionary];
+            if (i < pageGrids.count && [pageGrids[i] unsignedLongLongValue])
+                one[@"g"] = pageGrids[i];
+            else if (orig[@"listGridSize"])
+                // Page added while patched, or its grid was unreadable at
+                // capture: the captured stock listGridSize is its original.
+                one[@"g"] = orig[@"listGridSize"];
+            if (i < pageAutoFits.count && [pageAutoFits[i] longLongValue] >= 0)
+                one[@"a"] = pageAutoFits[i];
+            uint64_t pageModel = list_view_model(listView);
+            if (one[@"g"] && r_is_objc_ptr(pageModel) &&
+                !r_responds(pageModel, "setGridSize:") &&
+                r_responds(pageModel, "changeGridSize:options:")) {
+                // Same fallback lever patch_list_model_grid applies with.
+                uint64_t want = [one[@"g"] unsignedLongLongValue];
+                r_msg2(pageModel, "changeGridSize:options:", want, 0, 0, 0);
+                uint64_t after = r_last_call_ok() && r_responds(pageModel, "gridSize")
+                    ? r_msg2(pageModel, "gridSize", 0, 0, 0, 0) & 0xffffffffULL : 0;
+                if (r_last_call_ok() && after == want) restored++; else failed++;
+            } else {
+                sbc_restore_value(one, @"g", pageModel,
+                                  "setGridSize:", "gridSize", 'g', &restored, &failed);
+            }
+            sbc_restore_value(one, @"a", listView,
+                              "setAutomaticallyAdjustsLayoutMetricsToFit:",
+                              "automaticallyAdjustsLayoutMetricsToFit", 'b',
+                              &restored, &failed);
+            if (r_responds(listView, "setNeedsLayout"))
+                r_perform_main(listView, r_sel("setNeedsLayout"), 0, false);
+        }
+    } else if (pageGrids.count) {
+        printf("[SBC] restore: page list unavailable; originals kept\n");
+        failed++;
+    }
+
+    if (orig[@"listGridSize"]) {
+        uint64_t folder = try_msg0(mgr, "rootFolder");
+        if (!folder) folder = try_msg0(rootFolder, "folder");
+        if (sbc_write_list_grid_size(folder,
+                (uint32_t)[orig[@"listGridSize"] unsignedLongLongValue]))
+            restored++;
+        else
+            failed++;
+    }
+
+    printf("[SBC] restore: restored=%d failed=%d\n", restored, failed);
+    if (failed) return false;  // keep the record; disable can retry
+    [d removeObjectForKey:kSBCOriginals];
+    return true;
 }
 
 // 1 = capacity confirmed; 0 = this page can't take it (no model, or the
@@ -2236,6 +2547,8 @@ bool sbcustomizer_apply_in_session(int dockIcons, int hsCols, int hsRows, bool h
         if (!iconCtrl) { printf("[SBC] +sharedInstance nil\n"); break; }
         printf("[SBC] iconCtrl=0x%llx\n", iconCtrl);
 
+        // Before any write: capture stock originals for overall restore.
+        sbc_capture_originals_if_needed(iconCtrl);
         bool dockOK = patch_dock(iconCtrl, dockIcons);
         bool dockAppOK = true;
         if (autoDockApp && dockIcons > 4) {

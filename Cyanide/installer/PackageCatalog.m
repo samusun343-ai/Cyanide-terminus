@@ -52,6 +52,48 @@ static NSString *catalog_ios27_reason(Package *pkg)
     return ios27_unavailable_key(pkg.enabledKey) ?: ios27_unavailable_section(pkg.settingsSection);
 }
 
+// Packaged but blocked on iOS 27: say so in the descriptions themselves, not
+// only in the install-disabled banner, so the Installer list/detail never
+// presents a dead switch as live. The reason comes from the same
+// ios27_availability table that disables the install, so the label appears
+// and disappears with the block. Descriptions are readonly after
+// construction, hence labelling at construction time.
+static NSString *catalog_blocked_short(NSString *description, NSString *reason)
+{
+    if (!reason) return description;
+    return description.length
+        ? [NSString stringWithFormat:@"Unavailable on iOS 27 \u2014 %@", description]
+        : @"Unavailable on iOS 27";
+}
+
+static NSString *catalog_blocked_long(NSString *description, NSString *reason)
+{
+    if (!reason) return description;
+    return description.length
+        ? [NSString stringWithFormat:@"Unavailable on iOS 27. %@\n\n%@", reason, description]
+        : [NSString stringWithFormat:@"Unavailable on iOS 27. %@", reason];
+}
+
+// Powercuff is stronger than blocked: its only apply path looks up
+// CPMSHelper in thermalmonitord (powercuff.m), and that class was not found
+// in the iOS 27.0.1 (24A446) shared cache, so applying fails on that build.
+// Deprecate-label it on iOS 27 instead of hiding it: it stays listed (in a
+// Deprecated section, install disabled) so an existing install can still be
+// removed and the reason stays visible. No selector guessing; a real fix
+// needs thermalmonitord API research first.
+static NSString * const kPowercuffDeprecatedReason =
+    @"Deprecated on iOS 27: Powercuff's CPMSHelper target class was not "
+    @"found in the iOS 27.0.1 (24A446) shared cache, so it cannot apply "
+    @"there and stays disabled on iOS 27. It is listed only so an existing "
+    @"install can be removed; there is no replacement yet.";
+
+static NSString *catalog_deprecated_short(NSString *description)
+{
+    return description.length
+        ? [NSString stringWithFormat:@"Deprecated on iOS 27 \u2014 %@", description]
+        : @"Deprecated on iOS 27 \u2014 no CPMSHelper target class in 24A446";
+}
+
 + (NSArray<Package *> *)repoPackages
 {
     if (!repotweaks_sources_enabled()) return @[];
@@ -79,9 +121,19 @@ static NSString *catalog_ios27_reason(Package *pkg)
             if (tweakID.length == 0 || name.length == 0 || scriptURL.length == 0) continue;
 
             NSString *identifier = [NSString stringWithFormat:@"repo.%@", repotweaks_storage_key(url, tweakID)];
+            NSString *nativeKey = repotweaks_native_enabled_key(url, tweakID);
+            NSString *ios27Reason = ios27_unavailable_key(nativeKey ?: kSettingsQuickLoaderEnabled);
+            BOOL deprecatedPowercuff = ios27Reason &&
+                [nativeKey isEqualToString:kSettingsPowercuffEnabled];
+            NSString *repoShort = catalog_string_or_empty(tweak[@"description"]);
+            if (deprecatedPowercuff) {
+                repoShort = catalog_deprecated_short(repoShort);
+            } else if (ios27Reason) {
+                repoShort = catalog_blocked_short(repoShort, ios27Reason);
+            }
             Package *pkg = [[Package alloc] initRepoTweakWithIdentifier:identifier
                                                                    name:name
-                                                       shortDescription:catalog_string_or_empty(tweak[@"description"])
+                                                       shortDescription:repoShort
                                                                 version:catalog_string_or_empty(tweak[@"version"])
                                                                  author:author
                                                                repoName:repoName
@@ -94,7 +146,7 @@ static NSString *catalog_ios27_reason(Package *pkg)
             if (tweakAuthor.length > 0) pkg.author = tweakAuthor;
             NSString *rawScript = [d stringForKey:repotweaks_script_defaults_key(url, tweakID)];
             NSString *unsupportedReason = repotweaks_unsupported_reason(tweak) ?:
-                ios27_unavailable_key(pkg.repoNativeEnabledKey ?: kSettingsQuickLoaderEnabled);
+                (deprecatedPowercuff ? kPowercuffDeprecatedReason : ios27Reason);
             if (unsupportedReason.length > 0) {
                 pkg.installDisabledReason = unsupportedReason;
                 pkg.unstableWarning = unsupportedReason;
@@ -144,6 +196,7 @@ static const NSInteger kSecStageManager     = SectionStageManager;
 static const NSInteger kSecNetwork          = SectionNetwork;
 static const NSInteger kSecScreenTime       = SectionScreenTime;
 static const NSInteger kSecControlCenter    = SectionControlCenter;
+static const NSInteger kSecGravityLite      = SectionGravityLite;
 
 + (NSArray<Package *> *)allPackages
 {
@@ -168,8 +221,8 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
         NSString *version = @"1.0";
         Package *statBar = [[Package alloc] initWithIdentifier:@"com.darksword.statbar"
                                            name:@"StatBar"
-                               shortDescription:@"Battery temperature + free RAM overlay"
-                                longDescription:@"Installs an overlay window in SpringBoard that shows live battery temperature and free RAM next to the system status bar. Refresh timing is adjustable so you can trade live updates for battery life.\n\nConfigure units, visible metrics, and refresh speed in the Settings tab."
+                               shortDescription:catalog_blocked_short(@"Battery temperature + free RAM overlay", ios27_unavailable_key(kSettingsStatBarEnabled))
+                                longDescription:catalog_blocked_long(@"Installs an overlay window in SpringBoard that shows live battery temperature and free RAM next to the system status bar. Refresh timing is adjustable so you can trade live updates for battery life.\n\nConfigure units, visible metrics, and refresh speed in the Settings tab.", ios27_unavailable_key(kSettingsStatBarEnabled))
                                         version:version
                                          author:@"zeroxjf"
                                        category:@"Status Bar"
@@ -181,8 +234,8 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
 
         Package *nsBar = [[Package alloc] initWithIdentifier:@"com.darksword.nsbar"
                                            name:@"NSBar"
-                               shortDescription:@"Network speed overlay in the status bar"
-                                longDescription:@"Displays real-time download and upload speed in a compact SpringBoard status-bar overlay. Pick its corner or center position in Settings.\n\nPorted from d1y/cyanide-ios."
+                               shortDescription:catalog_blocked_short(@"Network speed overlay in the status bar", ios27_unavailable_key(kSettingsNSBarEnabled))
+                                longDescription:catalog_blocked_long(@"Displays real-time download and upload speed in a compact SpringBoard status-bar overlay. Pick its corner or center position in Settings.\n\nPorted from d1y/cyanide-ios.", ios27_unavailable_key(kSettingsNSBarEnabled))
                                         version:version
                                          author:@"d1y"
                                        category:@"Status Bar"
@@ -194,8 +247,8 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
 
         Package *niceBarLite = [[Package alloc] initWithIdentifier:@"com.darksword.nicebarlite"
                                            name:@"NiceBar Lite"
-                               shortDescription:@"NiceBar-style status labels"
-                                longDescription:@"Adds configurable text labels around the status bar. Slots can show custom text, date/time formats, and system values such as battery, memory, network speed, uptime, IP address, disk space, thermal state, and traffic counters.\n\nPorted from d1y/cyanide-ios."
+                               shortDescription:catalog_blocked_short(@"NiceBar-style status labels", ios27_unavailable_key(kSettingsNiceBarLiteEnabled))
+                                longDescription:catalog_blocked_long(@"Adds configurable text labels around the status bar. Slots can show custom text, date/time formats, and system values such as battery, memory, network speed, uptime, IP address, disk space, thermal state, and traffic counters.\n\nPorted from d1y/cyanide-ios.", ios27_unavailable_key(kSettingsNiceBarLiteEnabled))
                                         version:version
                                          author:@"d1y"
                                        category:@"Status Bar"
@@ -223,11 +276,17 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
 
         Package *powercuff = [[Package alloc] initWithIdentifier:@"com.darksword.powercuff"
                                            name:@"Powercuff"
-                               shortDescription:@"Underclock the CPU/GPU thermal pressure"
-                                longDescription:@"Drives thermalmonitord with synthetic thermal pressure to underclock the CPU and GPU. Useful for cooling-sensitive workloads or extending runtime under load. Effects persist until reboot.\n\nNominal is the daily-use default. Light, Moderate, and Heavy intentionally underclock the CPU more, so lag and slower app launches mean it is working as intended. Those levels can be too slow for comfortable day-to-day use, especially on older devices.\n\nPick a level in the Settings tab."
+                               shortDescription:ios27_unavailable_key(kSettingsPowercuffEnabled)
+                                   ? catalog_deprecated_short(nil)
+                                   : @"Underclock the CPU/GPU thermal pressure"
+                                longDescription:ios27_unavailable_key(kSettingsPowercuffEnabled)
+                                   ? [NSString stringWithFormat:@"%@\n\nOn iOS versions where it still works:\n%@",
+                                        kPowercuffDeprecatedReason, @"Drives thermalmonitord with synthetic thermal pressure to underclock the CPU and GPU. Useful for cooling-sensitive workloads or extending runtime under load. Effects persist until reboot.\n\nNominal is the daily-use default. Light, Moderate, and Heavy intentionally underclock the CPU more, so lag and slower app launches mean it is working as intended. Those levels can be too slow for comfortable day-to-day use, especially on older devices.\n\nPick a level in the Settings tab."]
+                                   : @"Drives thermalmonitord with synthetic thermal pressure to underclock the CPU and GPU. Useful for cooling-sensitive workloads or extending runtime under load. Effects persist until reboot.\n\nNominal is the daily-use default. Light, Moderate, and Heavy intentionally underclock the CPU more, so lag and slower app launches mean it is working as intended. Those levels can be too slow for comfortable day-to-day use, especially on older devices.\n\nPick a level in the Settings tab."
                                         version:version
                                          author:@"rpetrich"
-                                       category:@"System"
+                                       category:ios27_unavailable_key(kSettingsPowercuffEnabled)
+                                           ? @"Deprecated" : @"System"
                                      symbolName:@"bolt.slash.fill"
                                            kind:PackageInstallKindToggle
                                      enabledKey:kSettingsPowercuffEnabled
@@ -239,8 +298,8 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
         // the lift is a one-time action per connection.
         Package *carPlayWithoutSiri = [[Package alloc] initWithIdentifier:@"com.darksword.carplay-without-siri"
                                            name:@"CarPlay without Siri"
-                               shortDescription:@"Use CarPlay while Siri is turned off"
-                                longDescription:@"Since iOS 18, CarPlay shows \"CarPlay Not Available — To use CarPlay, enable Siri\" while Siri is off. That screen is drawn by the iPhone itself; this lifts it, and Siri stays off.\n\nThis is a manual tool, not a queued package. CarPlay restarts with every connection, so the lift is done once per connection, while the car is connected: tap Lift CarPlay Lock-out under Open Controls, use the \"CarPlay\" Control Center button, the \"CarPlay without Siri\" Shortcuts action (e.g. in a \"When CarPlay connects\" automation, set to run immediately), or a cyanide://carplay link. It needs kernel access from an earlier Run; without a car connected it does nothing.\n\nThe car's voice button does nothing while Siri is off. Not tested in many cars yet: if it doesn't work, send the Log right after applying."
+                               shortDescription:catalog_blocked_short(@"Use CarPlay while Siri is turned off", ios27_unavailable_section(kSecCarPlay))
+                                longDescription:catalog_blocked_long(@"Since iOS 18, CarPlay shows \"CarPlay Not Available — To use CarPlay, enable Siri\" while Siri is off. That screen is drawn by the iPhone itself; this lifts it, and Siri stays off.\n\nThis is a manual tool, not a queued package. CarPlay restarts with every connection, so the lift is done once per connection, while the car is connected: tap Lift CarPlay Lock-out under Open Controls, use the \"CarPlay\" Control Center button, the \"CarPlay without Siri\" Shortcuts action (e.g. in a \"When CarPlay connects\" automation, set to run immediately), or a cyanide://carplay link. It needs kernel access from an earlier Run; without a car connected it does nothing.\n\nThe car's voice button does nothing while Siri is off. Not tested in many cars yet: if it doesn't work, send the Log right after applying.", ios27_unavailable_section(kSecCarPlay))
                                         version:version
                                          author:@"kolbicz"
                                        category:@"System"
@@ -252,8 +311,8 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
 
         Package *axon = [[Package alloc] initWithIdentifier:@"com.darksword.axonlite"
                                            name:@"Axon Lite"
-                               shortDescription:@"Group Notification Center requests by app"
-                                longDescription:@"Groups visible Notification Center requests by app in a SpringBoard overlay and filters duplicates while Cyanide keeps the RemoteCall session alive.\n\nNo extra configuration."
+                               shortDescription:catalog_blocked_short(@"Group Notification Center requests by app", ios27_unavailable_key(kSettingsAxonLiteEnabled))
+                                longDescription:catalog_blocked_long(@"Groups visible Notification Center requests by app in a SpringBoard overlay and filters duplicates while Cyanide keeps the RemoteCall session alive.\n\nNo extra configuration.", ios27_unavailable_key(kSettingsAxonLiteEnabled))
                                         version:version
                                          author:@"zeroxjf"
                                        category:@"SpringBoard"
@@ -263,15 +322,36 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
                                           isNew:NO];
         axon.unstableWarning = @"⚠️ Experimental: work-in-progress. Expect SpringBoard crashes, dropped notifications, layout glitches, and breakage between Cyanide builds. Don't rely on it for anything important.";
 
+        // Gravity Lite had a Settings section, an enabled key, apply in the
+        // run actions and a cleanup/stop entry, but no Installer package:
+        // it could only be activated from its Settings page and never
+        // entered the queue. Package parity with Axon Lite; queue commit
+        // flips GravityLiteEnabled and the scoped run applies/stops it
+        // through the existing wiring. Not iOS27-blocked (no entry in
+        // ios27_availability), so no unavailable label.
+        Package *gravityLite = [[Package alloc] initWithIdentifier:@"com.darksword.gravitylite"
+                                           name:@"Gravity Lite"
+                               shortDescription:@"Home-screen icons fall with physics"
+                                longDescription:@"Applies UIDynamicAnimator physics to home-screen and dock icons: gravity, collisions, bounce and friction, steered by tilting the device, with shake pulses and an explosion button.\n\nConfigure strength, bounce, friction, resistance, Dock/widget inclusion and shake in the tweak's settings. Deactivate here or on its Settings page; use Restore Icon Layout there if icons stay displaced after deactivating.\n\nCore port of Julio Verne's classic Gravity tweak."
+                                        version:version
+                                         author:@"Julio Verne (concept) / Cyanide"
+                                       category:@"Beta"
+                                     symbolName:@"arrow.down.to.line"
+                                           kind:PackageInstallKindToggle
+                                     enabledKey:kSettingsGravityLiteEnabled
+                                          isNew:YES];
+        gravityLite.settingsSection = kSecGravityLite;
+        gravityLite.unstableWarning = @"Beta: physics runs while Cyanide keeps the SpringBoard session alive. If icons stay displaced after deactivating, use Restore Icon Layout in the tweak's settings.";
+
 #if CYANIDE_EXPERIMENTAL_TWEAKS_AVAILABLE
 
 
 
         Package *stageStrip = [[Package alloc] initWithIdentifier:@"com.darksword.stagestrip"
                                            name:@"Dynamic Stage Lite"
-                               shortDescription:@"Two floating app windows, iPad-style"
+                               shortDescription:catalog_blocked_short(@"Two floating app windows, iPad-style", ios27_unavailable_key(kSettingsStageStripEnabled))
                                 longDescription:
-            @"Run two apps as floating, resizable windows on top of SpringBoard.\n\n"
+            catalog_blocked_long(@"Run two apps as floating, resizable windows on top of SpringBoard.\n\n"
             @"Based on Dynamic Stage by tomt000 — the original Stage Manager-for-iPhone tweak. Dynamic Stage Lite is an independent, RemoteCall-only re-implementation of the split-view + scene-hosting design; no original tweak code or assets are reused. Go check out tomt000's full version on Havoc.\n\n"
             @"How to use:\n"
             @"• Tap the dot in the bottom-right corner of the screen to open the picker.\n"
@@ -283,7 +363,7 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
             @"Rough edges:\n"
             @"• Touch routing into hosted apps isn't wired — windows are for viewing/switching, not scrolling or typing.\n"
             @"• Auto-close on full-screen launch is not yet hooked up; close manually with the X.\n"
-            @"• Gestures may stutter while the App Library is still filling in."
+            @"• Gestures may stutter while the App Library is still filling in.", ios27_unavailable_key(kSettingsStageStripEnabled))
                                         version:version
                                          author:@"zeroxjf"
                                        category:@"Beta"
@@ -296,8 +376,8 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
 
         Package *locationSim = [[Package alloc] initWithIdentifier:@"com.darksword.locationsim"
                                            name:@"Location Simulator"
-                               shortDescription:@"CoreLocation static point simulation"
-                                longDescription:@"Spoofs the device's GPS location via Apple's CLSimulationManager. Requires Apple Maps installed and set up — Maps is the RemoteCall host process that drives the simulation.\n\nThis is a manual tool, not an installable package. Open Controls, choose a target, then use Simulate Current Target or Restore Real Location. Each run opens the activity log and marks completion when the request returns. Reset may take a few minutes and may require a reboot plus extra wait time.\n\nSettings exposes the current target plus altitude and accuracy. v1 is static-point only; route playback and alternate daemon hosts are next.\n\nNot all apps respect the simulated location. Apps that use their own location validation or additional signals may ignore it.\n\nCredits: kolbicz provided the GPS spoofer RemoteCall/CLSimulationManager prototype this is based on. ezzuldinSt's LSpoof provided the app-side CLLocationManager spoofing, picker, bookmarks, and route-simulation reference.\n\nSystem-behavior warning: simulated locations can affect more than maps. Features tied to location, including time zone, date/time behavior, weather, automation, reminders, and service checks, may behave unexpectedly. Only use this if you know what you're doing.\n\nLegal and service-use note: simulated locations may violate app terms, platform rules, game rules, ride-share or delivery policies, or local law depending on how they are used. Use only where you have permission. You are responsible for your use and apply or restore this tweak at your own risk."
+                               shortDescription:catalog_blocked_short(@"CoreLocation static point simulation", ios27_unavailable_section(kSecLocationSim))
+                                longDescription:catalog_blocked_long(@"Spoofs the device's GPS location via Apple's CLSimulationManager. Requires Apple Maps installed and set up — Maps is the RemoteCall host process that drives the simulation.\n\nThis is a manual tool, not an installable package. Open Controls, choose a target, then use Simulate Current Target or Restore Real Location. Each run opens the activity log and marks completion when the request returns. Reset may take a few minutes and may require a reboot plus extra wait time.\n\nSettings exposes the current target plus altitude and accuracy. v1 is static-point only; route playback and alternate daemon hosts are next.\n\nNot all apps respect the simulated location. Apps that use their own location validation or additional signals may ignore it.\n\nCredits: kolbicz provided the GPS spoofer RemoteCall/CLSimulationManager prototype this is based on. ezzuldinSt's LSpoof provided the app-side CLLocationManager spoofing, picker, bookmarks, and route-simulation reference.\n\nSystem-behavior warning: simulated locations can affect more than maps. Features tied to location, including time zone, date/time behavior, weather, automation, reminders, and service checks, may behave unexpectedly. Only use this if you know what you're doing.\n\nLegal and service-use note: simulated locations may violate app terms, platform rules, game rules, ride-share or delivery policies, or local law depending on how they are used. Use only where you have permission. You are responsible for your use and apply or restore this tweak at your own risk.", ios27_unavailable_section(kSecLocationSim))
                                         version:version
                                          author:@"zeroxjf, kolbicz, ezzuldinSt"
                                        category:@"System"
@@ -559,8 +639,8 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
 
         Package *quickLoader = [[Package alloc] initWithIdentifier:@"com.darksword.quickloader"
                                            name:@"QuickLoader"
-                               shortDescription:@"Executes custom .js code"
-                                longDescription:@"Select a local JavaScript file from Files, configure any declared parameters, and run it through Cyanide's SpringBoard RemoteCall bridge.\n\nOnly run scripts you trust. JavaScript tweaks can send private SpringBoard messages and destabilize the device if the script is buggy."
+                               shortDescription:catalog_blocked_short(@"Executes custom .js code", ios27_unavailable_key(kSettingsQuickLoaderEnabled))
+                                longDescription:catalog_blocked_long(@"Select a local JavaScript file from Files, configure any declared parameters, and run it through Cyanide's SpringBoard RemoteCall bridge.\n\nOnly run scripts you trust. JavaScript tweaks can send private SpringBoard messages and destabilize the device if the script is buggy.", ios27_unavailable_key(kSettingsQuickLoaderEnabled))
                                         version:@"1.0"
                                          author:@"Iggy05"
                                        category:@"SpringBoard"
@@ -627,8 +707,8 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
 
             [[Package alloc] initWithIdentifier:@"com.lara.springboard-tools"
                                            name:@"SpringBoard Tools"
-                               shortDescription:iosMajor >= 27 ? @"Not adapted to iOS 27 yet" : @"Your dock, folder and Control Center look"
-                                longDescription:@"Applies the look set in Settings → Lara → SpringBoard Tools (dock, folders, Control Center, notifications, app switcher) together with the other tweaks, so it comes back with Apply Tweaks after a respring."
+                               shortDescription:catalog_blocked_short(@"Your dock, folder and Control Center look", ios27_unavailable_key(kSettingsSBToolsWithTweaks))
+                                longDescription:catalog_blocked_long(@"Applies the look set in Settings → Lara → SpringBoard Tools (dock, folders, Control Center, notifications, app switcher) together with the other tweaks, so it comes back with Apply Tweaks after a respring.", ios27_unavailable_key(kSettingsSBToolsWithTweaks))
                                         version:version
                                          author:@"kolbicz"
                                        category:@"SpringBoard"
@@ -730,6 +810,7 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
 #if CYANIDE_EXPERIMENTAL_TWEAKS_AVAILABLE
 #endif
             axon,
+            gravityLite,
 #if CYANIDE_EXPERIMENTAL_TWEAKS_AVAILABLE
             stageStrip,
             fastLockXLite,
@@ -757,8 +838,16 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
         for (Package *pkg in list) {
             NSString *reason = catalog_ios27_reason(pkg);
             if (!reason) continue;
+            if ([pkg.identifier isEqualToString:@"com.darksword.powercuff"]) {
+                reason = kPowercuffDeprecatedReason;
+            }
             pkg.installDisabledReason = reason;
-            pkg.unstableWarning = reason;   // the banner on the package page
+            // Banner on the package page; keep any beta/experimental
+            // warning the package already carried instead of replacing it.
+            pkg.unstableWarning = pkg.unstableWarning.length &&
+                    ![pkg.unstableWarning isEqualToString:reason]
+                ? [NSString stringWithFormat:@"%@\n\n%@", reason, pkg.unstableWarning]
+                : reason;
         }
     });
     NSArray<Package *> *repoPackages = [self repoPackages];
