@@ -70,13 +70,26 @@ typedef struct {
 } ScreenTimeSettingsState;
 bool sb_screentime_read_state_in_session(ScreenTimeSettingsState *out);
 bool sb_screentime_probe_in_session(void);
-// currentPin may be NULL only when no passcode is set. newPin is the
-// user's own new Screen Time passcode for this device.
+// Change/clear auto search (no entered current passcode): when
+// currentPin is NULL/empty and a passcode is set, the change/clear
+// path itself tries 0000-9999 against verifyPIN: until one matches,
+// then performs the change/clear it was asked for. This is NOT the
+// verify-only action. foundPinOut (either may be NULL) receives the
+// matched current passcode for explicit caller-side result display;
+// it stays empty when no passcode is set or none matched. Wrong
+// candidates are never logged; the search stops on lockout /
+// timeout / unknown daemon answers instead of continuing to burn
+// attempts. With an entered currentPin the old single-check
+// behaviour is kept and foundPinOut receives that PIN on success.
 bool sb_screentime_change_passcode_in_session(const char *currentPin,
                                               const char *newPin,
+                                              char *foundPinOut,
+                                              size_t foundPinLen,
                                               char *errorOut,
                                               size_t errorOutLen);
 bool sb_screentime_clear_passcode_in_session(const char *currentPin,
+                                             char *foundPinOut,
+                                             size_t foundPinLen,
                                              char *errorOut,
                                              size_t errorOutLen);
 bool sb_screentime_set_enabled_in_session(bool enabled, char *errorOut,

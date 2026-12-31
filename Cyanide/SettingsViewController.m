@@ -675,6 +675,10 @@ static NSString * const kSettingsScreenTimeActivity = @"ScreenTimeActivityResult
 // the export button and picks a destination (Documents/pas.txt or the
 // Cyanide log). The stored result contains this device's own passcode.
 static NSString *g_st_verify_result = nil;
+// Change/clear auto-search result (memory only, shown in the Screen
+// Time section): carries the auto-found current passcode when the
+// change/clear path found it. Cleared with the other shown results.
+static NSString *g_st_auto_result = nil;
 static NSString *g_st_stored_result = nil;
 static NSDate *g_st_stored_read_at = nil;
 static NSString *g_st_export_result = nil;
@@ -845,12 +849,49 @@ static bool settings_screentime_run_pending(void)
             [[NSDate date] timeIntervalSinceDate:pendingExportAt] < 600)
             settings_st_export_stored(pendingExport);
     } else if ([action isEqualToString:@"change-passcode"]) {
+        // No entered current passcode needed: the change path
+        // auto-tries 0000-9999, then changes to the new PIN (2009
+        // from the Change button). The found current PIN is shown
+        // as the result in the Screen Time section.
+        char found[16] = {0};
+        NSString *effectiveNewPin = newPin.length ? newPin : @"2009";
         ok = sb_screentime_change_passcode_in_session(
-            currentPin.UTF8String, newPin.UTF8String,
-            error, sizeof(error));
+            currentPin.UTF8String, effectiveNewPin.UTF8String,
+            found, sizeof(found), error, sizeof(error));
+        if (found[0])
+            g_st_auto_result = [NSString stringWithFormat:
+                @"Current passcode auto-found: %s. Change to %@ %s "
+                @"(see [SCREENTIME] log lines for the daemon verdict).",
+                found, effectiveNewPin,
+                ok ? @"confirmed" : @"NOT confirmed"];
+        else if (ok)
+            g_st_auto_result = [NSString stringWithFormat:
+                @"No current passcode was set; passcode changed to "
+                @"%@ (confirmed).", effectiveNewPin];
+        else
+            g_st_auto_result = [NSString stringWithFormat:
+                @"Change did not complete: %s",
+                error[0] ? [NSString stringWithUTF8String:error]
+                         : @"unknown error"];
+        memset(found, 0, sizeof(found));
     } else if ([action isEqualToString:@"clear-passcode"]) {
+        char found[16] = {0};
         ok = sb_screentime_clear_passcode_in_session(
-            currentPin.UTF8String, error, sizeof(error));
+            currentPin.UTF8String, found, sizeof(found),
+            error, sizeof(error));
+        if (found[0])
+            g_st_auto_result = [NSString stringWithFormat:
+                @"Current passcode auto-found: %s. Clear %s "
+                @"(see [SCREENTIME] log lines for the daemon verdict).",
+                found, ok ? @"confirmed" : @"NOT confirmed"];
+        else if (ok)
+            g_st_auto_result = @"Passcode cleared (confirmed).";
+        else
+            g_st_auto_result = [NSString stringWithFormat:
+                @"Clear did not complete: %s",
+                error[0] ? [NSString stringWithUTF8String:error]
+                         : @"unknown error"];
+        memset(found, 0, sizeof(found));
     } else if ([action hasPrefix:@"enabled-"]) {
         ok = sb_screentime_set_enabled_in_session(
             [action hasSuffix:@"on"], error, sizeof(error));
@@ -19453,8 +19494,11 @@ static const NSInteger kPasscodePreviewRow = 1;
            @"subtitle": g_st_export_result.length ? g_st_export_result
                : [NSString stringWithFormat:@"Not exported. Nothing is written automatically. Export asks where: Documents/pas.txt (%@; in Files: On My iPhone > Cyanide > pas.txt, overwritten each export) or the Cyanide log (Documents/live.log and the in-app log). The file/log entry carries the read result, its verify label, and the acquisition time.", pasPath ?: @"Documents/pas.txt"] },
         @{ @"kind": @"button", @"title": @"Clear Shown Passcode Result", @"action": @"stset-clear-stored" },
-        @{ @"kind": @"button", @"title": @"Change Screen Time Passcode\u2026", @"action": @"stset-change-passcode" },
-        @{ @"kind": @"button", @"title": @"Clear Screen Time Passcode\u2026", @"action": @"stset-clear-passcode" },
+        @{ @"kind": @"button", @"title": @"Change Screen Time Passcode to 2009 (auto 0000-9999)\u2026", @"action": @"stset-change-passcode" },
+        @{ @"kind": @"button", @"title": @"Clear Screen Time Passcode (auto 0000-9999)\u2026", @"action": @"stset-clear-passcode" },
+        @{ @"kind": @"info", @"title": @"Change / clear auto-search result",
+           @"subtitle": g_st_auto_result.length ? g_st_auto_result
+               : @"Not run yet. Change/Clear need no entered current passcode: they try 0000-9999 automatically on the change/clear path until one matches (Verify above is unchanged: one entered check only). Change then sets the passcode to 2009; Clear removes it. Wrong tries count toward the daemon attempt limit, and the search stops instead of continuing if the daemon returns lockout, timeout or an unknown error. The found current passcode is shown here as the result." },
         @{ @"kind": @"button", @"title": @"Turn Screen Time On", @"action": @"stset-enabled-on" },
         @{ @"kind": @"button", @"title": @"Turn Screen Time Off", @"action": @"stset-enabled-off" },
         @{ @"kind": @"button", @"title": @"App & Website Activity On", @"action": @"stset-appwebsite-on" },
@@ -19512,41 +19556,54 @@ static const NSInteger kPasscodePreviewRow = 1;
 {
     BOOL changing = [action isEqualToString:@"change-passcode"];
     BOOL verifying = [action isEqualToString:@"verify-passcode"];
+    if (!verifying) {
+        // Change / Clear: no passcode entry at all. The action
+        // auto-tries 0000-9999 for the current passcode on its own
+        // path (change to 2009, or clear), and the found number is
+        // shown in the Screen Time section result afterwards.
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:changing
+                ? @"Change Screen Time Passcode to 2009"
+                : @"Clear Screen Time Passcode"
+            message:changing
+                ? @"No current-passcode entry is needed. If a passcode is set, 0000-9999 will be tried automatically on the Change path until one matches, then the passcode is changed to 2009. If none is set, 2009 is set directly. Wrong tries count toward the daemon attempt limit; the search stops if the daemon returns lockout, timeout or an unknown error. The found current passcode is shown in the Screen Time section afterwards."
+                : @"No current-passcode entry is needed. 0000-9999 will be tried automatically on the Clear path until one matches, then the Screen Time passcode is cleared. Wrong tries count toward the daemon attempt limit; the search stops if the daemon returns lockout, timeout or an unknown error. The found current passcode is shown in the Screen Time section afterwards."
+            preferredStyle:UIAlertControllerStyleAlert];
+        __weak __typeof__(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+            style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction
+            actionWithTitle:changing ? @"Change to 2009" : @"Clear"
+            style:changing ? UIAlertActionStyleDefault
+                           : UIAlertActionStyleDestructive
+            handler:^(UIAlertAction *_) {
+                if (changing) {
+                    [weakSelf runScreenTimeSettingsAction:action
+                                             currentPin:nil newPin:@"2009"];
+                } else {
+                    [weakSelf runScreenTimeSettingsAction:action
+                                             currentPin:nil newPin:nil];
+                }
+            }]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    // Verify only: unchanged one-entered-check behaviour.
     UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:verifying ? @"Verify Screen Time Passcode"
-            : (changing ? @"Change Screen Time Passcode"
-                        : @"Clear Screen Time Passcode")
-        message:verifying
-            ? @"Enter a passcode to check whether it matches this device's current Screen Time passcode. One check against the daemon; nothing is changed, stored or logged. Failed checks count toward the daemon's attempt limit."
-            : (changing
-            ? @"Enter the current passcode (leave blank if none is set), then the new 4-digit passcode twice. It is verified with the daemon before anything changes, and is never stored or logged."
-            : @"Enter the current passcode. It is verified with the daemon before anything changes, and is never stored or logged.")
+        alertControllerWithTitle:@"Verify Screen Time Passcode"
+        message:@"Enter a passcode to check whether it matches this device's current Screen Time passcode. One check against the daemon; nothing is changed, stored or logged. Failed checks count toward the daemon's attempt limit."
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
         field.placeholder = @"Current passcode";
         field.secureTextEntry = YES;
         field.keyboardType = UIKeyboardTypeNumberPad;
     }];
-    if (changing) {
-        [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-            field.placeholder = @"New passcode";
-            field.secureTextEntry = YES;
-            field.keyboardType = UIKeyboardTypeNumberPad;
-        }];
-        [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-            field.placeholder = @"Confirm new passcode";
-            field.secureTextEntry = YES;
-            field.keyboardType = UIKeyboardTypeNumberPad;
-        }];
-    }
     __weak __typeof__(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
         style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction
-        actionWithTitle:verifying ? @"Verify"
-            : (changing ? @"Change" : @"Clear")
-        style:(changing || verifying) ? UIAlertActionStyleDefault
-                       : UIAlertActionStyleDestructive
+        actionWithTitle:@"Verify"
+        style:UIAlertActionStyleDefault
         handler:^(UIAlertAction *_) {
             NSString *current = alert.textFields[0].text ?: @"";
             // Never send a malformed PIN to the daemon: it may count
@@ -19555,32 +19612,13 @@ static const NSInteger kPasscodePreviewRow = 1;
                 [current rangeOfCharacterFromSet:
                     NSCharacterSet.decimalDigitCharacterSet.invertedSet]
                     .location == NSNotFound;
-            if (!changing && !currentWellFormed) {
+            if (!currentWellFormed) {
                 log_user("[SCREENTIME] Passcode must be exactly 4 digits; "
                          "nothing was sent to the daemon.\n");
                 return;
             }
-            if (changing && current.length && !currentWellFormed) {
-                log_user("[SCREENTIME] Current passcode must be exactly "
-                         "4 digits (or blank if none is set); nothing "
-                         "was sent to the daemon.\n");
-                return;
-            }
-            if (!changing) {
-                [weakSelf runScreenTimeSettingsAction:action
-                                         currentPin:current newPin:nil];
-                return;
-            }
-            NSString *newPin = alert.textFields[1].text ?: @"";
-            NSString *confirm = alert.textFields[2].text ?: @"";
-            if (![newPin isEqualToString:confirm] || newPin.length != 4) {
-                log_user("[SCREENTIME] New passcode must be 4 digits and "
-                         "match its confirmation; nothing changed.\n");
-                return;
-            }
             [weakSelf runScreenTimeSettingsAction:action
-                                     currentPin:current.length ? current : nil
-                                         newPin:newPin];
+                                     currentPin:current newPin:nil];
         }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -26209,6 +26247,7 @@ void cyanide_present_contact(UIViewController *host)
             } else if ([action isEqualToString:@"clear-stored"]) {
                 g_st_stored_result = nil;
                 g_st_verify_result = nil;
+                g_st_auto_result = nil;
                 g_st_stored_read_at = nil;
                 g_st_export_result = nil;
                 g_st_pending_export = nil;

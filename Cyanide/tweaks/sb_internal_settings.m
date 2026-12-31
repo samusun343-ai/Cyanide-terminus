@@ -1614,7 +1614,11 @@ bool sb_internal_settings_show_in_session(const char *domainClassName)
 //     are NOT faked here; the section opens the real Settings page
 //     for them and says so.
 // Passcodes are only ever held in caller memory for one call, never
-// stored in defaults and never logged.
+// stored in defaults. The one deliberate exception is the explicit
+// change/clear auto search below: its matched current passcode is
+// returned to the caller for result display (and reported in the
+// user log) because the user asked for the found number as the
+// result. Wrong candidates are never logged.
 
 static void st_set_error(char *out, size_t outLen, const char *text)
 {
@@ -2156,11 +2160,104 @@ static int st_verify_pin(uint64_t settings, const char *pin,
     return ret;
 }
 
+static bool st_contains_ci(const char *haystack, const char *needle)
+{
+    if (!haystack || !needle || !needle[0]) return false;
+    size_t needleLen = strlen(needle);
+    for (const char *p = haystack; *p; p++) {
+        size_t i = 0;
+        while (i < needleLen && p[i]) {
+            char a = p[i], b = needle[i];
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+            if (a != b) break;
+            i++;
+        }
+        if (i == needleLen) return true;
+    }
+    return false;
+}
+
+// Auto search for the current passcode on the change/clear path:
+// try 0000-9999 with verifyPIN: until one matches. Returns 1 found
+// (foundOut = matched PIN, for explicit result display), 0 after
+// all 10000 mismatched, -1 stopped early (daemon answered unknown,
+// or a timeout/lockout/too-many-attempts error: continuing would
+// only burn attempts during lockout). Wrong candidates are never
+// logged; progress is logged every 100 tries.
+static int st_auto_find_current_pin(uint64_t settings,
+                                    char *foundOut, size_t foundLen,
+                                    int *triedOut,
+                                    char *errorOut, size_t errorOutLen)
+{
+    if (foundOut && foundLen) foundOut[0] = '\0';
+    if (triedOut) *triedOut = 0;
+    log_user("[SCREENTIME] Auto passcode search started (change/clear "
+             "path): trying 0000-9999; wrong tries count toward the "
+             "daemon attempt limit.\n");
+    for (int i = 0; i < 10000; i++) {
+        char candidate[8];
+        snprintf(candidate, sizeof(candidate), "%04d", i);
+        char err[256] = {0};
+        int verified = st_verify_pin(settings, candidate,
+                                     err, sizeof(err));
+        if (triedOut) *triedOut = i + 1;
+        if (verified == 1) {
+            if (foundOut && foundLen)
+                snprintf(foundOut, foundLen, "%s", candidate);
+            log_user("[SCREENTIME] Auto passcode search found current "
+                     "passcode: %s after %d tries.\n", candidate, i + 1);
+            memset(candidate, 0, sizeof(candidate));
+            return 1;
+        }
+        memset(candidate, 0, sizeof(candidate));
+        if (verified == 0) {
+            if (st_contains_ci(err, "timeout") ||
+                st_contains_ci(err, "timed out") ||
+                st_contains_ci(err, "lockout") ||
+                st_contains_ci(err, "locked") ||
+                st_contains_ci(err, "too many")) {
+                if (errorOut && errorOutLen)
+                    snprintf(errorOut, errorOutLen,
+                             "auto passcode search stopped after %d "
+                             "tries; daemon refused further attempts: %s",
+                             i + 1, err[0] ? err : "unknown error");
+                log_user("[SCREENTIME] Auto passcode search stopped "
+                         "after %d tries (daemon timeout/lockout): %s\n",
+                         i + 1, err[0] ? err : "unknown error");
+                return -1;
+            }
+            if (((i + 1) % 100) == 0)
+                log_user("[SCREENTIME] Auto passcode search: %d/10000 "
+                         "tried, none matched yet.\n", i + 1);
+            continue;
+        }
+        if (errorOut && errorOutLen)
+            snprintf(errorOut, errorOutLen,
+                     "auto passcode search stopped after %d tries; "
+                     "daemon answer unknown: %s",
+                     i + 1, err[0] ? err : "unknown error");
+        log_user("[SCREENTIME] Auto passcode search stopped after %d "
+                 "tries (unknown daemon answer): %s\n",
+                 i + 1, err[0] ? err : "unknown error");
+        return -1;
+    }
+    st_set_error(errorOut, errorOutLen,
+                 "auto passcode search tried all 10000 passcodes "
+                 "(0000-9999); none matched; nothing changed");
+    log_user("[SCREENTIME] Auto passcode search tried all 10000 "
+             "passcodes; none matched. Nothing changed.\n");
+    return 0;
+}
+
 bool sb_screentime_change_passcode_in_session(const char *currentPin,
                                               const char *newPin,
+                                              char *foundPinOut,
+                                              size_t foundPinLen,
                                               char *errorOut,
                                               size_t errorOutLen)
 {
+    if (foundPinOut && foundPinLen) foundPinOut[0] = '\0';
     if (!newPin || !newPin[0]) {
         st_set_error(errorOut, errorOutLen, "new passcode is empty");
         return false;
@@ -2180,26 +2277,43 @@ bool sb_screentime_change_passcode_in_session(const char *currentPin,
         return false;
     }
     if (before.passcodeSet == 1 || before.newPasscodeConfigured == 1) {
+        char autoFound[8] = {0};
         if (!currentPin || !currentPin[0]) {
-            st_set_error(errorOut, errorOutLen,
-                         "current passcode required; nothing changed");
-            return false;
+            // No entered current passcode: auto-try 0000-9999 on
+            // this change path, then change to newPin below.
+            int tried = 0;
+            int foundRet = st_auto_find_current_pin(
+                settings, autoFound, sizeof(autoFound), &tried,
+                errorOut, errorOutLen);
+            if (foundRet != 1) {
+                log_user("[SCREENTIME] Passcode change refused: auto "
+                         "search did not find the current passcode "
+                         "(%d tries). Nothing changed.\n", tried);
+                memset(autoFound, 0, sizeof(autoFound));
+                return false;
+            }
+            if (foundPinOut && foundPinLen)
+                snprintf(foundPinOut, foundPinLen, "%s", autoFound);
+        } else {
+            int verified = st_verify_pin(settings, currentPin,
+                                         errorOut, errorOutLen);
+            if (verified != 1) {
+                if (verified == 0)
+                    st_set_error(errorOut, errorOutLen,
+                                 "current passcode did not verify; "
+                                 "nothing changed");
+                else if (errorOut && errorOutLen && !errorOut[0])
+                    st_set_error(errorOut, errorOutLen,
+                                 "could not verify current passcode; "
+                                 "nothing changed");
+                log_user("[SCREENTIME] Passcode change refused: current "
+                         "passcode not verified. Nothing changed.\n");
+                return false;
+            }
+            if (foundPinOut && foundPinLen)
+                snprintf(foundPinOut, foundPinLen, "%s", currentPin);
         }
-        int verified = st_verify_pin(settings, currentPin,
-                                     errorOut, errorOutLen);
-        if (verified != 1) {
-            if (verified == 0)
-                st_set_error(errorOut, errorOutLen,
-                             "current passcode did not verify; "
-                             "nothing changed");
-            else if (errorOut && errorOutLen && !errorOut[0])
-                st_set_error(errorOut, errorOutLen,
-                             "could not verify current passcode; "
-                             "nothing changed");
-            log_user("[SCREENTIME] Passcode change refused: current "
-                     "passcode not verified. Nothing changed.\n");
-            return false;
-        }
+        memset(autoFound, 0, sizeof(autoFound));
     }
     uint64_t newStr = r_nsstr_retained(newPin);
     if (!r_is_objc_ptr(newStr)) {
@@ -2233,29 +2347,69 @@ bool sb_screentime_change_passcode_in_session(const char *currentPin,
 }
 
 bool sb_screentime_clear_passcode_in_session(const char *currentPin,
+                                             char *foundPinOut,
+                                             size_t foundPinLen,
                                              char *errorOut,
                                              size_t errorOutLen)
 {
-    if (!currentPin || !currentPin[0]) {
-        st_set_error(errorOut, errorOutLen,
-                     "current passcode required; nothing changed");
-        return false;
-    }
+    if (foundPinOut && foundPinLen) foundPinOut[0] = '\0';
     uint64_t settings = st_settings_client_started();
     if (!settings) {
         st_set_error(errorOut, errorOutLen,
                      "ScreenTimeSettingsServiceClient unavailable");
         return false;
     }
-    int verified = st_verify_pin(settings, currentPin, errorOut, errorOutLen);
-    if (verified != 1) {
-        if (verified == 0)
-            st_set_error(errorOut, errorOutLen,
-                         "current passcode did not verify; nothing changed");
-        log_user("[SCREENTIME] Passcode clear refused: current passcode "
-                 "not verified. Nothing changed.\n");
+    ScreenTimeSettingsState before;
+    sb_screentime_read_state_in_session(&before);
+    bool passcodeSet = (before.passcodeSet == 1 ||
+                        before.newPasscodeConfigured == 1);
+    if (!passcodeSet &&
+        (before.passcodeSet == 0 || before.newPasscodeConfigured == 0)) {
+        st_set_error(errorOut, errorOutLen,
+                     "no Screen Time passcode is set; nothing to clear");
         return false;
     }
+    char autoFound[8] = {0};
+    if (!currentPin || !currentPin[0]) {
+        if (!passcodeSet) {
+            st_set_error(errorOut, errorOutLen,
+                         "could not read whether a passcode is set; "
+                         "nothing changed");
+            return false;
+        }
+        // No entered current passcode: auto-try 0000-9999 on this
+        // clear path, then clear below when one matches.
+        int tried = 0;
+        int foundRet = st_auto_find_current_pin(
+            settings, autoFound, sizeof(autoFound), &tried,
+            errorOut, errorOutLen);
+        if (foundRet != 1) {
+            log_user("[SCREENTIME] Passcode clear refused: auto "
+                     "search did not find the current passcode "
+                     "(%d tries). Nothing changed.\n", tried);
+            memset(autoFound, 0, sizeof(autoFound));
+            return false;
+        }
+        if (foundPinOut && foundPinLen)
+            snprintf(foundPinOut, foundPinLen, "%s", autoFound);
+    } else {
+        // State unreadable (both < 0): keep the old behaviour of
+        // letting the verify below be the judge for an entered PIN.
+        int verified = st_verify_pin(settings, currentPin,
+                                     errorOut, errorOutLen);
+        if (verified != 1) {
+            if (verified == 0)
+                st_set_error(errorOut, errorOutLen,
+                             "current passcode did not verify; "
+                             "nothing changed");
+            log_user("[SCREENTIME] Passcode clear refused: current "
+                     "passcode not verified. Nothing changed.\n");
+            return false;
+        }
+        if (foundPinOut && foundPinLen)
+            snprintf(foundPinOut, foundPinLen, "%s", currentPin);
+    }
+    memset(autoFound, 0, sizeof(autoFound));
     int ret = st_call_bool_error(settings, "clearPasscodeWithError:", 0,
                                  false, errorOut, errorOutLen);
     if (ret != 1) {

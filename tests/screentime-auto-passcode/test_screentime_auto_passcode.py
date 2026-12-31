@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+import pathlib
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+ST = (ROOT / "Cyanide/tweaks/sb_internal_settings.m").read_text()
+STH = (ROOT / "Cyanide/tweaks/sb_internal_settings.h").read_text()
+SVC = (ROOT / "Cyanide/SettingsViewController.m").read_text()
+
+# Auto search lives on the change/clear path, not on verify:
+# 0000-9999 via %04d + verifyPIN, stops on unknown/lockout answers.
+assert "st_auto_find_current_pin" in ST
+assert '"%04d"' in ST
+assert "i < 10000" in ST
+assert "Auto passcode search found current " in ST
+assert "st_contains_ci(err, \"timeout\")" in ST
+assert "st_contains_ci(err, \"lockout\")" in ST
+
+# Change and clear both fall back to the auto search when no
+# current PIN was entered, and report the found PIN to the caller.
+change = ST[ST.index("bool sb_screentime_change_passcode_in_session"):]
+change = change[:change.index("bool sb_screentime_clear_passcode_in_session")]
+assert "st_auto_find_current_pin" in change
+assert "foundPinOut" in change
+clear = ST[ST.index("bool sb_screentime_clear_passcode_in_session"):]
+clear = clear[:clear.index("bool sb_screentime_set_enabled_in_session")]
+assert "st_auto_find_current_pin" in clear
+assert "foundPinOut" in clear
+assert "no Screen Time passcode is set; nothing to clear" in clear
+
+# Header documents the new foundPinOut contract; verify-only
+# stored-passcode behaviour is untouched.
+assert "foundPinOut" in STH
+assert "sb_screentime_read_stored_passcode_in_session" in STH
+
+# UI: Change fixes the new passcode at 2009, Clear/Change need no
+# entered current PIN, and the found number is shown as a result.
+# Verify keeps its one-entered-check prompt (currentWellFormed).
+assert 'newPin:@"2009"' in SVC
+assert '"2009"' in SVC
+assert "g_st_auto_result" in SVC
+assert "auto-found" in SVC
+assert "Change Screen Time Passcode to 2009 (auto 0000-9999)" in SVC
+assert 'currentPin:nil newPin:@"2009"' in SVC
+assert "currentWellFormed" in SVC
+assert 'sb_screentime_change_passcode_in_session(' in SVC
+assert 'sb_screentime_clear_passcode_in_session(' in SVC
+print("screentime auto passcode ok")
