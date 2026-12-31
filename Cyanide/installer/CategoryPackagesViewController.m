@@ -223,6 +223,8 @@ static NSString * const kCatPkgCellID = @"CatPkgCell";
             NSString *t = (intent == PackageQueueIntentInstall) ? @"WILL INSTALL" : @"WILL REMOVE";
             return [self pillWithText:t background:[self.view.tintColor colorWithAlphaComponent:0.18] textColor:self.view.tintColor];
         }
+        if (pkg.isInstalled && pkg.isQueuedForApply)
+            return [self pillWithText:@"NEEDS APPLY" background:[[UIColor systemOrangeColor] colorWithAlphaComponent:0.16] textColor:UIColor.systemOrangeColor];
         if (pkg.isInstalled)
             return [self pillWithText:@"INSTALLED" background:[UIColor colorWithRed:0.16 green:0.55 blue:0.32 alpha:0.18] textColor:UIColor.systemGreenColor];
         if (pkg.isInstallDisabled) {
@@ -234,6 +236,10 @@ static NSString * const kCatPkgCellID = @"CatPkgCell";
         NSString *t = (intent == PackageQueueIntentInstall) ? @"WILL ACTIVATE" : @"WILL DEACTIVATE";
         return [self pillWithText:t background:[self.view.tintColor colorWithAlphaComponent:0.18] textColor:self.view.tintColor];
     }
+    // Enabled but not currently applied (respring/restart/settings change):
+    // not "will activate" — nothing is queued until the user queues it.
+    if (pkg.isInstalled && pkg.isQueuedForApply)
+        return [self pillWithText:@"NEEDS APPLY" background:[[UIColor systemOrangeColor] colorWithAlphaComponent:0.16] textColor:UIColor.systemOrangeColor];
     if (pkg.isInstalled)
         return [self pillWithText:@"INSTALLED" background:[UIColor colorWithRed:0.16 green:0.55 blue:0.32 alpha:0.18] textColor:UIColor.systemGreenColor];
     if (pkg.isInstallDisabled)

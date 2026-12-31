@@ -151,9 +151,14 @@ static BOOL QueuePackageIsHideHomeBar(Package *pkg)
 {
     [self.tableView reloadData];
     [self updateHomeBarWarningHeader];
-    NSInteger count = [PackageQueue sharedQueue].pendingCount;
-    self.emptyLabel.hidden = (count > 0);
-    self.tableView.hidden = (count == 0);
+    PackageQueue *q = [PackageQueue sharedQueue];
+    // Confirm/Clear act on explicit changes only; needs-apply (auto) rows
+    // and already-active rows still show, with Confirm disabled.
+    NSInteger count = q.explicitPendingCount;
+    BOOL hasRows = count > 0 || q.autoQueuedInstalls.count > 0 ||
+                   [self reApplyPackages].count > 0;
+    self.emptyLabel.hidden = hasRows;
+    self.tableView.hidden = !hasRows;
     self.confirmButton.enabled = (count > 0);
     self.clearButton.enabled = (count > 0);
 
@@ -270,7 +275,7 @@ static BOOL QueuePackageIsHideHomeBar(Package *pkg)
     }
 
     BOOL hasRepoTweakUsingQL = NO;
-    for (Package *p in q.queuedInstalls) {
+    for (Package *p in q.explicitQueuedInstalls) {
         if (p.kind == PackageInstallKindRepoTweak && p.repoTweakUsesQuickLoader) {
             hasRepoTweakUsingQL = YES;
             break;
@@ -299,7 +304,7 @@ static BOOL QueuePackageIsHideHomeBar(Package *pkg)
 {
     PackageQueue *q = [PackageQueue sharedQueue];
     switch ((QueueReviewSection)section) {
-        case QueueReviewSectionInstall:   return q.queuedInstalls;
+        case QueueReviewSectionInstall:   return q.explicitQueuedInstalls;
         case QueueReviewSectionUninstall: return q.queuedUninstalls;
         case QueueReviewSectionReApply:   return [self reApplyPackages];
         case QueueReviewSectionCount:     return @[];
@@ -309,7 +314,7 @@ static BOOL QueuePackageIsHideHomeBar(Package *pkg)
 
 - (BOOL)queueIncludesHideHomeBar
 {
-    for (Package *pkg in [PackageQueue sharedQueue].queuedInstalls) {
+    for (Package *pkg in [PackageQueue sharedQueue].explicitQueuedInstalls) {
         if (QueuePackageIsHideHomeBar(pkg)) return YES;
     }
     for (Package *pkg in [PackageQueue sharedQueue].queuedUninstalls) {
@@ -367,7 +372,7 @@ static BOOL QueuePackageIsHideHomeBar(Package *pkg)
             return @"Hide Home Bar must run by itself because it edits the system home-indicator asset and then needs a respring. Run it alone first, then apply other tweaks after the respring.";
         case QueueReviewSectionReApply:
             if ([self reApplyPackages].count == 0) return nil;
-            return @"These are already installed, not new pending changes. Confirming re-runs the chain so RemoteCall-backed tweaks come back after a force-quit. To stop one from running, deactivate it from the Packages tab, or use Reset All Packages in Settings → Quick Actions.";
+            return @"Already enabled. Confirm does not re-apply these; use the play button to apply one now, or swipe a 'needs apply' row to queue it. Rows marked 'needs apply' are not currently applied (respring, restart, or a settings change). To stop one from running, deactivate it from the Packages tab, or use Reset All Packages in Settings → Quick Actions.";
         default:
             return nil;
     }
@@ -432,11 +437,16 @@ static BOOL QueuePackageIsHideHomeBar(Package *pkg)
             }
             break;
         case QueueReviewSectionReApply:
-            cell.detailTextLabel.text =
-                [pkg.enabledKey isEqualToString:kSettingsSBCEnabled]
-                    ? @"Enabled; will apply"
-                    : @"Active; will refresh";
-            cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+            if (pkg.isQueuedForApply) {
+                cell.detailTextLabel.text = @"Enabled; needs apply";
+                cell.detailTextLabel.textColor = UIColor.systemOrangeColor;
+            } else {
+                cell.detailTextLabel.text =
+                    [pkg.enabledKey isEqualToString:kSettingsSBCEnabled]
+                        ? @"Enabled; will apply"
+                        : @"Active; will refresh";
+                cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+            }
             break;
         default:
             cell.detailTextLabel.text = nil;
@@ -535,6 +545,39 @@ static BOOL QueuePackageIsHideHomeBar(Package *pkg)
 }
 
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+    leadingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    // Only needs-apply (auto) rows in Already Active can be queued this way,
+    // moving them to the Activate section so Confirm applies them. Applied
+    // rows get no leading action: the play button re-applies one now.
+    if ((QueueReviewSection)indexPath.section != QueueReviewSectionReApply) return nil;
+
+    NSArray<Package *> *packages = [self packagesForSection:indexPath.section];
+    if (indexPath.row >= (NSInteger)packages.count) return nil;
+    Package *pkg = packages[indexPath.row];
+
+    PackageQueue *q = [PackageQueue sharedQueue];
+    BOOL isAuto = NO;
+    for (Package *p in q.autoQueuedInstalls) {
+        if ([p.identifier isEqualToString:pkg.identifier]) { isAuto = YES; break; }
+    }
+    if (!isAuto) return nil;
+    if (![q canQueueIntent:PackageQueueIntentInstall forPackage:pkg reason:nil]) return nil;
+
+    UIContextualAction *queue = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+                                                                        title:@"Queue"
+                                                                      handler:^(UIContextualAction * _Nonnull action, __kindof UIView * _Nonnull sourceView, void (^ _Nonnull completionHandler)(BOOL)) {
+        [[PackageQueue sharedQueue] queueIntent:PackageQueueIntentInstall forPackage:pkg];
+        completionHandler(YES);
+    }];
+    queue.backgroundColor = self.view.tintColor;
+    queue.image = [UIImage systemImageNamed:@"plus.circle"];
+    UISwipeActionsConfiguration *cfg = [UISwipeActionsConfiguration configurationWithActions:@[queue]];
+    cfg.performsFirstActionWithFullSwipe = NO;
+    return cfg;
+}
+
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
     trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
 {
     // Swipe-to-remove only applies to the pending queue rows. "Will Re-Apply"
@@ -560,10 +603,10 @@ static BOOL QueuePackageIsHideHomeBar(Package *pkg)
 
 - (void)didTapConfirm
 {
-    if ([PackageQueue sharedQueue].pendingCount == 0) return;
-    NSInteger count = [PackageQueue sharedQueue].pendingCount;
+    if ([PackageQueue sharedQueue].explicitPendingCount == 0) return;
+    NSInteger count = [PackageQueue sharedQueue].explicitPendingCount;
     BOOL includesHideHomeBar = NO;
-    for (Package *pkg in [PackageQueue sharedQueue].queuedInstalls) {
+    for (Package *pkg in [PackageQueue sharedQueue].explicitQueuedInstalls) {
         if (QueuePackageIsHideHomeBar(pkg)) {
             includesHideHomeBar = YES;
             break;
@@ -623,9 +666,9 @@ static BOOL QueuePackageIsHideHomeBar(Package *pkg)
 
 - (void)didTapClear
 {
-    if ([PackageQueue sharedQueue].pendingCount == 0) return;
+    if ([PackageQueue sharedQueue].explicitPendingCount == 0) return;
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Clear Queue?"
-                                                                message:@"Discard all pending activation / deactivation changes."
+                                                                message:@"Discard queued activation / deactivation changes. Tweaks that need re-applying stay enabled."
                                                          preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Clear" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *_) {

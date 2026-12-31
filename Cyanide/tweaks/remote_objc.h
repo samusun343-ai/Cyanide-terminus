@@ -59,6 +59,25 @@ uint64_t r_msg2_main_raw(uint64_t obj, const char *selName,
                          const void *a1, size_t a1Size,
                          const void *a2, size_t a2Size,
                          const void *a3, size_t a3Size);
+// Exactly-five-argument variant of r_msg2_main_raw, for selectors the
+// 4-argument helpers cannot express (e.g. SBTopAffordanceViewController's
+// updateTopAffordanceContextMenuWithOptions:selectedActionType:layout:
+// hidden:interfaceOrientation:). Always the NSInvocation slow path: the
+// cached-invocation fast path holds at most 4 arguments and is bypassed
+// entirely, as is the vphone objc_msgSend_main bridge. Fails closed
+// (nothing dispatched, r_last_main_ok() false, r_last_main_sent() false)
+// unless the method signature has exactly 5 user arguments and every
+// buffer is non-NULL with a non-zero size. Sizes must match the signature
+// exactly; NSInvocation copies the signature's byte count from each
+// buffer. Return value is the low 8 bytes of the method return (0 for
+// void selectors) -- check r_last_main_ok() immediately, before any other
+// r_msg_main* call overwrites it.
+uint64_t r_msg2_main_raw5(uint64_t obj, const char *selName,
+                          const void *a0, size_t a0Size,
+                          const void *a1, size_t a1Size,
+                          const void *a2, size_t a2Size,
+                          const void *a3, size_t a3Size,
+                          const void *a4, size_t a4Size);
 bool     r_msg2_main_struct_ret(uint64_t obj, const char *selName,
                                 void *outBuf, size_t outSize,
                                 const void *a0, size_t a0Size,

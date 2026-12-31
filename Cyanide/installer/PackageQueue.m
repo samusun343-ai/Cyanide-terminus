@@ -196,17 +196,48 @@ static BOOL PackageShouldAutoQueueForApply(Package *package)
     printf("[INSTALLER] commit-run handoff complete; queue unlocked\n");
 }
 
-- (NSArray<Package *> *)queuedInstalls
+- (NSArray<Package *> *)explicitQueuedInstalls
 {
-    NSMutableArray<Package *> *out = [self.installs mutableCopy];
+    return [self.installs copy];
+}
+
+- (NSArray<Package *> *)autoQueuedInstalls
+{
+    NSMutableArray<Package *> *out = [NSMutableArray array];
     for (Package *p in [PackageCatalog allPackages]) {
         if (p.isInstallDisabled) continue;
         if (!PackageCanQueueInstall(p)) continue;
         if (!PackageShouldAutoQueueForApply(p)) continue;
-        if ([self packageInArray:out matching:p]) continue;
+        if ([self packageInArray:self.installs matching:p]) continue;
         if ([self packageInArray:self.uninstalls matching:p]) continue;
+        if ([self packageInArray:out matching:p]) continue;
         [out addObject:p];
     }
+
+    // A queued repo tweak runs through QuickLoader itself, so the native
+    // QuickLoader package must not also show as needing apply.
+    BOOL hasRepoTweakUsingQL = NO;
+    for (Package *p in self.installs) {
+        if (p.kind == PackageInstallKindRepoTweak && p.repoTweakUsesQuickLoader) {
+            hasRepoTweakUsingQL = YES;
+            break;
+        }
+    }
+    if (hasRepoTweakUsingQL) {
+        NSMutableArray<Package *> *filtered = [NSMutableArray arrayWithCapacity:out.count];
+        for (Package *p in out) {
+            if ([p.enabledKey isEqualToString:kSettingsQuickLoaderEnabled]) continue;
+            [filtered addObject:p];
+        }
+        return filtered;
+    }
+    return out;
+}
+
+- (NSArray<Package *> *)queuedInstalls
+{
+    NSMutableArray<Package *> *out =
+        [[self.explicitQueuedInstalls arrayByAddingObjectsFromArray:self.autoQueuedInstalls] mutableCopy];
 
     BOOL hasRepoTweakUsingQL = NO;
     for (Package *p in out) {
@@ -231,6 +262,7 @@ static BOOL PackageShouldAutoQueueForApply(Package *package)
     return [self.uninstalls copy];
 }
 - (NSInteger)pendingCount                { return (NSInteger)(self.queuedInstalls.count + self.queuedUninstalls.count); }
+- (NSInteger)explicitPendingCount        { return (NSInteger)(self.installs.count + self.uninstalls.count); }
 
 - (PackageQueueIntent)intentForPackage:(Package *)package
 {
@@ -238,8 +270,9 @@ static BOOL PackageShouldAutoQueueForApply(Package *package)
     if (!package.isInstalled && !PackageCanQueueInstall(package)) return PackageQueueIntentNone;
     if ([self packageInArray:self.installs matching:package])   return PackageQueueIntentInstall;
     if ([self packageInArray:self.uninstalls matching:package]) return PackageQueueIntentUninstall;
-    if (package.isInstallDisabled) return PackageQueueIntentNone;
-    if (PackageShouldAutoQueueForApply(package)) return PackageQueueIntentInstall;
+    // Explicit only: an enabled tweak that needs applying again is not
+    // queued, so it reads as installed/needs-apply, and toggling it queues
+    // a deactivation instead of "cancelling" (which used to deactivate it).
     return PackageQueueIntentNone;
 }
 
@@ -253,7 +286,8 @@ static BOOL PackageShouldAutoQueueForApply(Package *package)
 
 - (BOOL)hasQueuedRepoTweakInstallExcludingPackage:(Package *)package
 {
-    for (Package *p in self.queuedInstalls) {
+    // Explicit installs only (auto never contains repo tweaks).
+    for (Package *p in self.installs) {
         if (package && [p.identifier isEqualToString:package.identifier]) continue;
         if (p.kind == PackageInstallKindRepoTweak && p.repoTweakUsesQuickLoader) return YES;
     }
@@ -343,38 +377,78 @@ static BOOL PackageShouldAutoQueueForApply(Package *package)
 
 - (void)removePackage:(Package *)package
 {
-    BOOL hadExplicitIntent = NO;
+    // Explicit entries only. Removing a needs-apply (auto) row must not
+    // deactivate the tweak; it just stays enabled and needing apply.
     Package *match = [self packageInArray:self.installs matching:package];
-    if (match) {
-        hadExplicitIntent = YES;
-        [self.installs removeObject:match];
-    }
+    if (match) [self.installs removeObject:match];
     match = [self packageInArray:self.uninstalls matching:package];
-    if (match) {
-        hadExplicitIntent = YES;
-        [self.uninstalls removeObject:match];
-    }
-    if (!hadExplicitIntent && PackageShouldAutoQueueForApply(package)) {
-        [package applyCommittedState:NO];
-    }
+    if (match) [self.uninstalls removeObject:match];
     [self notifyChange];
 }
 
 - (void)clear
 {
+    // Explicit installs/uninstalls only; needs-apply tweaks stay enabled.
+    // (Reset All Packages deactivates everything itself before calling this.)
     // Always fire notifyChange — observers like QueuePopupBar drive their
-    // visibility off pendingCount and need a kick to re-evaluate when the
-    // queue empties (e.g. after Reset All Packages drained the isQueuedForApply
-    // packages via applyCommittedState:NO before clear() got a chance to act).
-    NSArray<Package *> *queuedForApply = self.queuedInstalls;
-    for (Package *pkg in queuedForApply) {
-        if (![self packageInArray:self.installs matching:pkg] && PackageShouldAutoQueueForApply(pkg)) {
-            [pkg applyCommittedState:NO];
-        }
-    }
+    // visibility off the queue and need a kick to re-evaluate when it empties.
     [self.installs removeAllObjects];
     [self.uninstalls removeAllObjects];
     [self notifyChange];
+}
+
+- (BOOL)queuePackageForApplyWithEnabledKey:(NSString *)enabledKey
+{
+    if (!NSThread.isMainThread) {
+        __block BOOL queued = NO;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            queued = [self queuePackageForApplyWithEnabledKey:enabledKey];
+        });
+        return queued;
+    }
+    if (enabledKey.length == 0) return NO;
+    // Dedupe first, without scanning the catalog: slider drags call this
+    // per tick. An explicit install already covers this config edit.
+    for (Package *p in self.installs) {
+        if ([p.enabledKey isEqualToString:enabledKey]) return NO;
+    }
+    // A config edit must not silently cancel a queued deactivation.
+    for (Package *p in self.uninstalls) {
+        if ([p.enabledKey isEqualToString:enabledKey]) return NO;
+    }
+    // The native package is driven by its repo tweak, mirroring the
+    // auto-queue rules.
+    if (PackageEnabledKeyIsRepoDriven(enabledKey)) return NO;
+    for (Package *p in [PackageCatalog allPackages]) {
+        if (p.kind != PackageInstallKindToggle) continue;
+        if (![p.enabledKey isEqualToString:enabledKey]) continue;
+        if (p.isInstallDisabled || !PackageCanQueueInstall(p)) return NO;
+        [self.installs addObject:p];
+        // Change only, never the enqueue notification: a settings edit must
+        // not start a right-away run by itself. Confirm applies it.
+        [self notifyChange];
+        return YES;
+    }
+    return NO;
+}
+
+- (void)dequeueExplicitInstallWithEnabledKey:(NSString *)enabledKey
+{
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self dequeueExplicitInstallWithEnabledKey:enabledKey];
+        });
+        return;
+    }
+    if (enabledKey.length == 0) return;
+    BOOL removed = NO;
+    for (Package *p in [self.installs copy]) {
+        if ([p.enabledKey isEqualToString:enabledKey]) {
+            [self.installs removeObject:p];
+            removed = YES;
+        }
+    }
+    if (removed) [self notifyChange];
 }
 
 - (nullable NSSet<NSString *> *)rightAwayKeys

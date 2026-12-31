@@ -672,8 +672,18 @@ static RemoteInvocationEntry *r_inv_entry(int pid, uint64_t gen, uint64_t obj, u
     if (r_is_objc_ptr(sig) && r_is_objc_ptr(NSInvocation)) {
         uint64_t numArgs = r_msg(sig, r_sel("numberOfArguments"), 0, 0, 0, 0);
         setupOK = setupOK && r_last_call_ok() && numArgs >= 2;
+        // More than 4 user arguments cannot be expressed by the cached
+        // path (4 scratch slots). Never cap-and-dispatch: the trailing
+        // arguments would be zero/stale. Not cached; the slow path
+        // rejects >6, and exact-5 callers use r_msg2_main_raw5.
+        if (setupOK && numArgs > 6) {
+            r_msg(sig, r_sel("release"), 0, 0, 0, 0);
+            printf("[R_OBJC] invocation cache: %llu-arg selector not "
+                   "cacheable, slow path decides\n",
+                   (unsigned long long)(numArgs - 2));
+            return victim;   // zeroed: caller falls back, nothing remembered
+        }
         numUserArgs = (numArgs > 2) ? (numArgs - 2) : 0;
-        if (numUserArgs > 4) numUserArgs = 4;
         retLen = r_msg(sig, r_sel("methodReturnLength"), 0, 0, 0, 0);
         setupOK = setupOK && r_last_call_ok();
         // Is the return type '@'? Not via remote_read: the type string lives
@@ -854,6 +864,119 @@ static RCachedResult r_msg_main_cached(uint64_t obj, uint64_t sel,
     return result;
 }
 
+// NSInvocation slow path. exact=false is the legacy r_msg_main_raw
+// contract: 0-4 user arguments, extra supplied buffers ignored.
+// exact=true requires the signature to have exactly n user arguments
+// (n == 5 for r_msg2_main_raw5) and dispatches nothing otherwise.
+// Never touches the invocation cache or objc_msgSend_main.
+static uint64_t r_msg_main_raw_n(uint64_t obj, uint64_t sel,
+                                 const void *const argData[5],
+                                 const size_t argSizes[5],
+                                 uint64_t n, bool exact)
+{
+    t_r_main_sent = false;
+    t_r_main_ok = false;
+    if (!r_is_objc_ptr(obj) || !sel || n > 5) return 0;
+    if (exact) {
+        for (uint64_t i = 0; i < n; i++)
+            if (!argData[i] || !argSizes[i]) return 0;
+    }
+
+    uint64_t ret = 0;
+    bool retOK = false;
+    uint64_t sig = r_method_signature(obj, sel);   // retained
+    uint64_t inv = 0;
+    if (!r_is_objc_ptr(sig) || !r_last_call_ok()) goto out;
+
+    {
+    uint64_t NSInvocation = r_class("NSInvocation");
+    if (!r_is_objc_ptr(NSInvocation)) goto out;
+
+    inv = r_msg_retained_return(NSInvocation,
+                                r_sel("invocationWithMethodSignature:"),
+                                sig, 0, 0, 0);
+    if (!r_is_objc_ptr(inv) || !r_last_call_ok()) { inv = 0; goto out; }
+
+    uint64_t numArgs = r_msg2(sig, "numberOfArguments", 0, 0, 0, 0);
+    if (!r_last_call_ok()) goto out;
+    if (exact ? (numArgs != n + 2) : (numArgs < 2 || numArgs > 6)) {
+        printf("[R_OBJC] raw%llu: signature has %llu user args, "
+               "not dispatched\n",
+               (unsigned long long)n,
+               (unsigned long long)(numArgs >= 2 ? numArgs - 2 : 0));
+        goto out;
+    }
+    uint64_t maxUserArgs = exact ? n : (numArgs - 2);
+
+    r_msg2(inv, "setTarget:", obj, 0, 0, 0);
+    bool argsOK = t_r_last_ok;
+    r_msg2(inv, "setSelector:", sel, 0, 0, 0);
+    argsOK = argsOK && t_r_last_ok;
+
+    for (uint64_t i = 0; i < maxUserArgs; i++) {
+        size_t argBufLen = (argSizes[i] > 8) ? argSizes[i] : 8;
+        uint64_t argBuf = r_call_stable(R_TIMEOUT, "malloc",
+                                        argBufLen, 0, 0, 0, 0, 0, 0, 0);
+        if (!argBuf) {
+            argsOK = false;
+            continue;
+        }
+        // r_write_remote_arg zero-pads to argBufLen, so a 1-byte BOOL
+        // buffer is safe: setArgument:atIndex: copies the signature's
+        // byte count from an 8-byte zeroed allocation.
+        if (r_write_remote_arg(argBuf, argData[i], argSizes[i], argBufLen)) {
+            r_msg2(inv, "setArgument:atIndex:", argBuf, i + 2, 0, 0);
+            if (!t_r_last_ok) argsOK = false;
+        } else {
+            argsOK = false;
+        }
+        r_free(argBuf);
+    }
+    if (!argsOK) goto out;
+
+    r_msg2(inv, "retainArguments", 0, 0, 0, 0);
+    if (!r_last_call_ok()) goto out;
+
+    uint64_t performSel = r_sel("performSelectorOnMainThread:withObject:waitUntilDone:");
+    uint64_t invokeSel = r_sel("invoke");
+    if (!performSel || !invokeSel) goto out;
+    t_r_main_sent = true;   // from here the selector may have run
+    r_invoke_on_main_wait(inv, performSel, invokeSel);
+    if (!t_r_last_ok) {
+        // The selector may or may not have run; report failure, don't retry.
+        printf("[R_OBJC] main-thread dispatch failed (completion unknown)\n");
+        goto out;
+    }
+
+    retOK = true;
+    uint64_t retLen = r_msg2(sig, "methodReturnLength", 0, 0, 0, 0);
+    if (!t_r_last_ok) retOK = false;
+    if (retOK && retLen > 0) {
+        uint64_t retBufLen = (retLen > 8) ? retLen : 8;
+        uint64_t retBuf = r_call_stable(R_TIMEOUT, "malloc",
+                                        retBufLen, 0, 0, 0, 0, 0, 0, 0);
+        retOK = retBuf != 0 && remote_write64(retBuf, 0);
+        if (retOK) {
+            r_msg2(inv, "getReturnValue:", retBuf, 0, 0, 0);
+            retOK = t_r_last_ok;
+            if (retOK) ret = remote_read64(retBuf);
+        }
+        if (retBuf) r_free(retBuf);
+    }
+    }
+
+out:
+    // The retained signature was leaked on every slow-path call before
+    // this generalisation; the invocation does not need the external
+    // retain (the cached builder releases its signature while its
+    // invocation lives on). Release after the invocation, exactly once
+    // on every path that got one.
+    if (inv) r_msg2(inv, "release", 0, 0, 0, 0);
+    if (r_is_objc_ptr(sig)) r_msg(sig, r_sel("release"), 0, 0, 0, 0);
+    t_r_main_ok = retOK;
+    return retOK ? ret : 0;
+}
+
 uint64_t r_msg_main_raw(uint64_t obj, uint64_t sel,
                         const void *a0, size_t a0Size,
                         const void *a1, size_t a1Size,
@@ -866,102 +989,39 @@ uint64_t r_msg_main_raw(uint64_t obj, uint64_t sel,
     const void *const cachedArgs[4] = { a0, a1, a2, a3 };
     const size_t cachedSizes[4] = { a0Size, a1Size, a2Size, a3Size };
     uint64_t cachedRet = 0;
-    RCachedResult cached = r_msg_main_cached(obj, sel, cachedArgs, cachedSizes, &cachedRet);
+    RCachedResult cached =
+        r_msg_main_cached(obj, sel, cachedArgs, cachedSizes, &cachedRet);
     if (cached != R_CACHED_NOT_DISPATCHED) {
-        t_r_main_sent = true;   // FAILED is only reported once the dispatch started
+        t_r_main_sent = true;   // FAILED is only reported once dispatch started
         t_r_main_ok = (cached == R_CACHED_OK);
         return cachedRet;
     }
+    const void *const argData[5] = { a0, a1, a2, a3, NULL };
+    const size_t argSizes[5] = { a0Size, a1Size, a2Size, a3Size, 0 };
+    return r_msg_main_raw_n(obj, sel, argData, argSizes, 4, false);
+}
+
+uint64_t r_msg2_main_raw5(uint64_t obj, const char *selName,
+                          const void *a0, size_t a0Size,
+                          const void *a1, size_t a1Size,
+                          const void *a2, size_t a2Size,
+                          const void *a3, size_t a3Size,
+                          const void *a4, size_t a4Size)
+{
+    // Reset both status flags up front: unlike r_msg2_main_raw's early
+    // returns, a validation failure here must not leave a stale
+    // r_last_main_sent() from a previous call for the caller to misread.
+    t_r_main_sent = false;
     t_r_main_ok = false;
-
-    uint64_t sig = r_method_signature(obj, sel);
-    if (!r_is_objc_ptr(sig) || !r_last_call_ok()) return 0;
-
-    uint64_t NSInvocation = r_class("NSInvocation");
-    if (!r_is_objc_ptr(NSInvocation)) return 0;
-
-    uint64_t inv = r_msg_retained_return(NSInvocation,
-                                         r_sel("invocationWithMethodSignature:"),
-                                         sig, 0, 0, 0);
-    if (!r_is_objc_ptr(inv) || !r_last_call_ok()) return 0;
-
-    uint64_t numArgs = r_msg2(sig, "numberOfArguments", 0, 0, 0, 0);
-    if (!r_last_call_ok() || numArgs < 2 || numArgs > 6) {
-        r_msg2(inv, "release", 0, 0, 0, 0);
-        return 0;
-    }
-    uint64_t maxUserArgs = (numArgs > 2) ? (numArgs - 2) : 0;
-
-    r_msg2(inv, "setTarget:", obj, 0, 0, 0);
-    bool argsOK = t_r_last_ok;
-    r_msg2(inv, "setSelector:", sel, 0, 0, 0);
-    argsOK = argsOK && t_r_last_ok;
-
-    const void *argData[4] = { a0, a1, a2, a3 };
-    size_t argSizes[4] = { a0Size, a1Size, a2Size, a3Size };
-    for (uint64_t i = 0; i < maxUserArgs; i++) {
-        size_t argBufLen = (argSizes[i] > 8) ? argSizes[i] : 8;
-        uint64_t argBuf = r_call_stable(R_TIMEOUT, "malloc",
-                                        argBufLen, 0, 0, 0, 0, 0, 0, 0);
-        if (!argBuf) {
-            argsOK = false;
-            continue;
-        }
-        if (r_write_remote_arg(argBuf, argData[i], argSizes[i], argBufLen)) {
-            r_msg2(inv, "setArgument:atIndex:", argBuf, i + 2, 0, 0);
-            if (!t_r_last_ok) argsOK = false;
-        } else {
-            argsOK = false;
-        }
-        r_free(argBuf);
-    }
-
-    if (!argsOK) {
-        r_msg2(inv, "release", 0, 0, 0, 0);
-        return 0;
-    }
-
-    r_msg2(inv, "retainArguments", 0, 0, 0, 0);
-    if (!r_last_call_ok()) {
-        r_msg2(inv, "release", 0, 0, 0, 0);
-        return 0;
-    }
-
-    uint64_t performSel = r_sel("performSelectorOnMainThread:withObject:waitUntilDone:");
-    uint64_t invokeSel = r_sel("invoke");
-    if (!performSel || !invokeSel) {
-        r_msg2(inv, "release", 0, 0, 0, 0);
-        return 0;
-    }
-    t_r_main_sent = true;
-    r_invoke_on_main_wait(inv, performSel, invokeSel);
-    if (!t_r_last_ok) {
-        // The selector may or may not have run; report failure, don't retry.
-        printf("[R_OBJC] main-thread dispatch failed (completion unknown)\n");
-        r_msg2(inv, "release", 0, 0, 0, 0);
-        return 0;
-    }
-
-    uint64_t ret = 0;
-    bool retOK = true;
-    uint64_t retLen = r_msg2(sig, "methodReturnLength", 0, 0, 0, 0);
-    if (!t_r_last_ok) retOK = false;
-    if (retLen > 0) {
-        uint64_t retBufLen = (retLen > 8) ? retLen : 8;
-        uint64_t retBuf = r_call_stable(R_TIMEOUT, "malloc",
-                                        retBufLen, 0, 0, 0, 0, 0, 0, 0);
-        retOK = retOK && retBuf && remote_write64(retBuf, 0);
-        if (retOK) {
-            r_msg2(inv, "getReturnValue:", retBuf, 0, 0, 0);
-            retOK = t_r_last_ok;
-            if (retOK) ret = remote_read64(retBuf);
-        }
-        if (retBuf) r_free(retBuf);
-    }
-
-    r_msg2(inv, "release", 0, 0, 0, 0);
-    t_r_main_ok = retOK;
-    return ret;
+    if (!r_is_objc_ptr(obj) || !selName) return 0;
+    const void *const argData[5] = { a0, a1, a2, a3, a4 };
+    const size_t argSizes[5] = { a0Size, a1Size, a2Size, a3Size, a4Size };
+    for (int i = 0; i < 5; i++)
+        if (!argData[i] || !argSizes[i]) return 0;
+    uint64_t sel = r_sel(selName);
+    if (!sel) return 0;
+    r_settle_for(selName);
+    return r_msg_main_raw_n(obj, sel, argData, argSizes, 5, true);
 }
 
 uint64_t r_msg_main(uint64_t obj, uint64_t sel,
@@ -1023,9 +1083,16 @@ static bool r_msg2_main_async_args(uint64_t obj, const char *selName,
     if (!r_is_objc_ptr(inv)) return false;
 
     uint64_t numArgs = r_msg2(sig, "numberOfArguments", 0, 0, 0, 0);
-    bool argsOK = t_r_last_ok;
+    // Fail closed rather than cap-and-dispatch a >4-arg selector with
+    // zero/stale trailing arguments. sig here is not retained (plain
+    // methodSignatureForSelector:), so only the invocation is released;
+    // t_r_async_maybe_ran stays false: nothing was dispatched.
+    if (!t_r_last_ok || numArgs < 2 || numArgs > 6) {
+        r_msg2(inv, "release", 0, 0, 0, 0);
+        return false;
+    }
+    bool argsOK = true;
     uint64_t maxUserArgs = (numArgs > 2) ? (numArgs - 2) : 0;
-    if (maxUserArgs > 4) maxUserArgs = 4;
 
     r_msg2(inv, "setTarget:", obj, 0, 0, 0);
     argsOK = argsOK && t_r_last_ok;
@@ -1142,9 +1209,11 @@ bool r_msg2_main_struct_ret(uint64_t obj, const char *selName,
 
     {
         uint64_t numArgs = r_msg2(sig, "numberOfArguments", 0, 0, 0, 0);
-        if (!t_r_last_ok) goto out;
+        // Fail closed rather than cap-and-dispatch a >4-arg selector
+        // with zero/stale trailing arguments (goto out releases both
+        // the invocation and the retained signature).
+        if (!t_r_last_ok || numArgs < 2 || numArgs > 6) goto out;
         uint64_t maxUserArgs = (numArgs > 2) ? (numArgs - 2) : 0;
-        if (maxUserArgs > 4) maxUserArgs = 4;
 
         r_msg2(inv, "setTarget:", obj, 0, 0, 0);
         bool argsOK = t_r_last_ok;

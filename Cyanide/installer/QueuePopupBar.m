@@ -166,21 +166,34 @@
     }
 
     PackageQueue *q = [PackageQueue sharedQueue];
-    NSInteger count = q.pendingCount;
+    // Visible for explicit changes and for needs-apply (auto) tweaks alike
+    // (this bar is the entry to Queue Review), but only explicit changes
+    // are "pending": auto rows are not applied by Confirm.
+    NSInteger installs   = (NSInteger)q.explicitQueuedInstalls.count;
+    NSInteger uninstalls = (NSInteger)q.queuedUninstalls.count;
+    NSInteger explicit   = q.explicitPendingCount;
+    NSInteger needsApply = (NSInteger)q.autoQueuedInstalls.count;
 
-    if (count == 0) {
+    if (explicit + needsApply == 0) {
         [self setVisible:NO animated:animated];
         return;
     }
 
-    NSInteger installs   = (NSInteger)q.queuedInstalls.count;
-    NSInteger uninstalls = (NSInteger)q.queuedUninstalls.count;
+    if (explicit == 0) {
+        self.titleLabel.text = (needsApply == 1)
+            ? @"1 tweak needs re-apply"
+            : [NSString stringWithFormat:@"%ld tweaks need re-apply", (long)needsApply];
+        self.subtitleLabel.text = @"Tap to review";
+        [self setVisible:YES animated:animated];
+        return;
+    }
 
-    self.titleLabel.text = (count == 1) ? @"1 pending change" : [NSString stringWithFormat:@"%ld pending changes", (long)count];
+    self.titleLabel.text = (explicit == 1) ? @"1 pending change" : [NSString stringWithFormat:@"%ld pending changes", (long)explicit];
 
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     if (installs > 0)   [parts addObject:[NSString stringWithFormat:@"%ld activate", (long)installs]];
     if (uninstalls > 0) [parts addObject:[NSString stringWithFormat:@"%ld deactivate", (long)uninstalls]];
+    if (needsApply > 0) [parts addObject:[NSString stringWithFormat:@"%ld need re-apply", (long)needsApply]];
     self.subtitleLabel.text = [parts componentsJoinedByString:@" · "];
 
     [self setVisible:YES animated:animated];

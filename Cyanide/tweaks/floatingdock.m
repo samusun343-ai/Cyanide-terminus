@@ -30,6 +30,13 @@ static bool gFloatingDockDefaultsCaptured = false;
 static bool gFloatingDockDefaultsChanged = false;
 static bool gFloatingDockApplied = false;
 static uint64_t gFloatingDockControllerHint = 0;
+// Originals captured before this tweak forces them on, restored on stop.
+// -1 = not captured / unreadable (never restored); 0/1 = captured value.
+// Persisted in the session record so a later Cyanide launch that recovers
+// the session restores the same originals, not the forced-on values.
+static int gFloatingDockOrigRecentsEnabled = -1;
+static int gFloatingDockOrigAppLibraryEnabled = -1;
+static int gFloatingDockOrigLibraryPodEnabled = -1;
 
 static NSString *const kFloatingDockControllerPointerKey = @"CyanideFloatingDockControllerPointer";
 static NSString *const kFloatingDockControllerPIDKey = @"CyanideFloatingDockControllerSpringBoardPID";
@@ -132,6 +139,9 @@ static void floatingdock_save_session(void)
         @"supportImp": floatingdock_hex(gFloatingDockSupportOriginalImp),
         @"utilitiesMethod": floatingdock_hex(gFloatingDockUtilitiesMethod),
         @"utilitiesImp": floatingdock_hex(gFloatingDockUtilitiesOriginalImp),
+        @"origRecentsEnabled": @(gFloatingDockOrigRecentsEnabled),
+        @"origAppLibraryEnabled": @(gFloatingDockOrigAppLibraryEnabled),
+        @"origLibraryPodEnabled": @(gFloatingDockOrigLibraryPodEnabled),
     } forKey:kFloatingDockSessionKey];
 }
 
@@ -448,7 +458,7 @@ static bool floatingdock_restore_library_pref(void)
     return off;
 }
 
-static bool floatingdock_enable_library_defaults_for_controller(uint64_t controller)
+static uint64_t floatingdock_suggestions_model(uint64_t controller)
 {
     uint64_t dockViewController = floatingdock_view_controller(controller);
     uint64_t suggestionsViewController = r_is_objc_ptr(dockViewController) &&
@@ -461,10 +471,60 @@ static bool floatingdock_enable_library_defaults_for_controller(uint64_t control
         r_responds(dockViewController, "suggestionsModel")) {
         suggestionsModel = r_msg2_main(dockViewController, "suggestionsModel", 0, 0, 0, 0);
     }
+    return suggestionsModel;
+}
 
-    uint64_t floatingDockDefaults = r_is_objc_ptr(suggestionsModel) &&
+static uint64_t floatingdock_defaults_for_model(uint64_t suggestionsModel)
+{
+    return r_is_objc_ptr(suggestionsModel) &&
         r_responds(suggestionsModel, "floatingDockDefaults")
         ? r_msg2_main(suggestionsModel, "floatingDockDefaults", 0, 0, 0, 0) : 0;
+}
+
+// Readonly App Library gates on SBHomeScreenController (24A446:
+// appLibrarySupported/appLibraryAllowed are TB,R with getters
+// isAppLibrarySupported/isAppLibraryAllowed). Diag only, never written,
+// so a refused modal Library creation stops being silent.
+static void floatingdock_log_app_library_gates(uint64_t scene)
+{
+    uint64_t home = r_is_objc_ptr(scene) && r_responds(scene, "homeScreenController")
+        ? r_msg2(scene, "homeScreenController", 0, 0, 0, 0) : 0;
+    int supported = r_is_objc_ptr(home) && r_responds(home, "isAppLibrarySupported")
+        ? (int)(r_msg2_main(home, "isAppLibrarySupported", 0, 0, 0, 0) & 0xff) : -1;
+    int allowed = r_is_objc_ptr(home) && r_responds(home, "isAppLibraryAllowed")
+        ? (int)(r_msg2_main(home, "isAppLibraryAllowed", 0, 0, 0, 0) & 0xff) : -1;
+    printf("[FLOATING-DOCK] appLibrary gates (readonly diag) "
+           "isAppLibrarySupported=%d isAppLibraryAllowed=%d (-1=unreadable)\n",
+           supported, allowed);
+}
+
+static bool floatingdock_enable_library_defaults_for_controller(uint64_t controller)
+{
+    uint64_t suggestionsModel = floatingdock_suggestions_model(controller);
+
+    // Suggestions half: recentsEnabled is writable on
+    // SBFloatingDockSuggestionsModel (TB,N,V_recentsEnabled, 24A446);
+    // maxSuggestions is readonly and is never written. Capture the
+    // original once (a retry must not capture the forced-on value),
+    // then force on and read back.
+    bool recentsReady = false;
+    if (r_is_objc_ptr(suggestionsModel) &&
+        r_responds(suggestionsModel, "recentsEnabled") &&
+        r_responds(suggestionsModel, "setRecentsEnabled:")) {
+        bool before = r_msg2_main(suggestionsModel, "recentsEnabled", 0, 0, 0, 0) != 0;
+        if (gFloatingDockOrigRecentsEnabled < 0)
+            gFloatingDockOrigRecentsEnabled = before ? 1 : 0;
+        if (!before)
+            r_msg2_main(suggestionsModel, "setRecentsEnabled:", 1, 0, 0, 0);
+        bool after = r_msg2_main(suggestionsModel, "recentsEnabled", 0, 0, 0, 0) != 0;
+        printf("[FLOATING-DOCK] SBFloatingDockSuggestionsModel.recentsEnabled %d -> %d (original=%d)\n",
+               before ? 1 : 0, after ? 1 : 0, gFloatingDockOrigRecentsEnabled);
+        recentsReady = after;
+    } else {
+        printf("[FLOATING-DOCK] SBFloatingDockSuggestionsModel.recentsEnabled is unavailable\n");
+    }
+
+    uint64_t floatingDockDefaults = floatingdock_defaults_for_model(suggestionsModel);
     if (!r_is_objc_ptr(floatingDockDefaults) ||
         !r_responds(floatingDockDefaults, "appLibraryEnabled") ||
         !r_responds(floatingDockDefaults, "setAppLibraryEnabled:")) {
@@ -473,13 +533,81 @@ static bool floatingdock_enable_library_defaults_for_controller(uint64_t control
     }
 
     bool before = r_msg2_main(floatingDockDefaults, "appLibraryEnabled", 0, 0, 0, 0) != 0;
+    if (gFloatingDockOrigAppLibraryEnabled < 0)
+        gFloatingDockOrigAppLibraryEnabled = before ? 1 : 0;
     if (!before) {
         r_msg2_main(floatingDockDefaults, "setAppLibraryEnabled:", 1, 0, 0, 0);
     }
     bool after = r_msg2_main(floatingDockDefaults, "appLibraryEnabled", 0, 0, 0, 0) != 0;
-    printf("[FLOATING-DOCK] SBFloatingDockDefaults.appLibraryEnabled %d -> %d\n",
-           before ? 1 : 0, after ? 1 : 0);
-    return after;
+    printf("[FLOATING-DOCK] SBFloatingDockDefaults.appLibraryEnabled %d -> %d (original=%d)\n",
+           before ? 1 : 0, after ? 1 : 0, gFloatingDockOrigAppLibraryEnabled);
+    return after && recentsReady;
+}
+
+// Write back the captured originals on stop. Unknown (-1) values are
+// left alone and do not fail the restore; a known value that cannot be
+// written back does. The pod's visible state has no confirmed getter in
+// 24A446, so it is restored to the captured pod-enabled value through
+// the existing guarded setter.
+static bool floatingdock_restore_originals(uint64_t controller)
+{
+    if (gFloatingDockOrigRecentsEnabled < 0 &&
+        gFloatingDockOrigAppLibraryEnabled < 0 &&
+        gFloatingDockOrigLibraryPodEnabled < 0) {
+        printf("[FLOATING-DOCK] no captured recents/appLibrary/pod originals to restore\n");
+        return true;
+    }
+    uint64_t dockViewController = floatingdock_view_controller(controller);
+    uint64_t suggestionsModel = floatingdock_suggestions_model(controller);
+    uint64_t floatingDockDefaults = floatingdock_defaults_for_model(suggestionsModel);
+    bool ok = true;
+
+    if (gFloatingDockOrigRecentsEnabled >= 0) {
+        bool done = r_is_objc_ptr(suggestionsModel) &&
+            r_responds(suggestionsModel, "setRecentsEnabled:") &&
+            r_responds(suggestionsModel, "recentsEnabled");
+        if (done) {
+            r_msg2_main(suggestionsModel, "setRecentsEnabled:",
+                        gFloatingDockOrigRecentsEnabled, 0, 0, 0);
+            done = (r_msg2_main(suggestionsModel, "recentsEnabled", 0, 0, 0, 0) != 0) ==
+                   (gFloatingDockOrigRecentsEnabled != 0);
+        }
+        printf("[FLOATING-DOCK] restore recentsEnabled=%d ok=%d\n",
+               gFloatingDockOrigRecentsEnabled, done);
+        ok = ok && done;
+    }
+    if (gFloatingDockOrigAppLibraryEnabled >= 0) {
+        bool done = r_is_objc_ptr(floatingDockDefaults) &&
+            r_responds(floatingDockDefaults, "setAppLibraryEnabled:") &&
+            r_responds(floatingDockDefaults, "appLibraryEnabled");
+        if (done) {
+            r_msg2_main(floatingDockDefaults, "setAppLibraryEnabled:",
+                        gFloatingDockOrigAppLibraryEnabled, 0, 0, 0);
+            done = (r_msg2_main(floatingDockDefaults, "appLibraryEnabled", 0, 0, 0, 0) != 0) ==
+                   (gFloatingDockOrigAppLibraryEnabled != 0);
+        }
+        printf("[FLOATING-DOCK] restore appLibraryEnabled=%d ok=%d\n",
+               gFloatingDockOrigAppLibraryEnabled, done);
+        ok = ok && done;
+    }
+    if (gFloatingDockOrigLibraryPodEnabled >= 0) {
+        bool done = r_is_objc_ptr(dockViewController) &&
+            r_responds(dockViewController, "setLibraryPodIconEnabled:");
+        if (done) {
+            r_msg2_main(dockViewController, "setLibraryPodIconEnabled:",
+                        gFloatingDockOrigLibraryPodEnabled, 0, 0, 0);
+            if (r_responds(dockViewController, "setLibraryPodIconVisible:"))
+                r_msg2_main(dockViewController, "setLibraryPodIconVisible:",
+                            gFloatingDockOrigLibraryPodEnabled, 0, 0, 0);
+            if (r_responds(dockViewController, "isLibraryPodIconEnabled"))
+                done = (r_msg2_main(dockViewController, "isLibraryPodIconEnabled", 0, 0, 0, 0) != 0) ==
+                       (gFloatingDockOrigLibraryPodEnabled != 0);
+        }
+        printf("[FLOATING-DOCK] restore libraryPodIconEnabled=%d ok=%d\n",
+               gFloatingDockOrigLibraryPodEnabled, done);
+        ok = ok && done;
+    }
+    return ok;
 }
 
 static uint64_t floatingdock_ensure_modal_library_controller(uint64_t iconController,
@@ -487,6 +615,7 @@ static uint64_t floatingdock_ensure_modal_library_controller(uint64_t iconContro
                                                              uint64_t sceneContext,
                                                              uint64_t floatingController)
 {
+    floatingdock_log_app_library_gates(scene);
     uint64_t modalController = r_is_objc_ptr(sceneContext) &&
         r_responds(sceneContext, "modalLibraryController")
         ? r_msg2_main(sceneContext, "modalLibraryController", 0, 0, 0, 0) : 0;
@@ -513,24 +642,19 @@ static uint64_t floatingdock_ensure_modal_library_controller(uint64_t iconContro
         // The popup needs its own App Library: SBHModalLibraryPresenter hides
         // the view of the one it is given when it dismisses and adds its own
         // pan gesture to it, so sharing the page's left the page broken (only
-        // recents). SpringBoard's creators build one (iOS 17: passing nil;
-        // iOS 18: scene only), but a second SBLibraryViewController asks for
-        // the same Home gesture again and SBSystemGestureManager aborts ("we
-        // already have one"). That registration is made a no-op for the
-        // duration of the one call; the page keeps its gesture.
-        uint64_t creator = 0;
-        bool withLibraryArg = false;
+        // recents). SpringBoard's creator builds one (24A446: the 1-arg
+        // createModalLibraryControllerForWindowScene: on
+        // SBHomeScreenController only; the old 2-arg form and the
+        // SBIconController receiver are absent from the DSC), but a second
+        // SBLibraryViewController asks for the same Home gesture again and
+        // SBSystemGestureManager aborts ("we already have one"). That
+        // registration is made a no-op for the duration of the one call;
+        // the page keeps its gesture.
         uint64_t homeScreenController = r_responds(scene, "homeScreenController")
             ? r_msg2(scene, "homeScreenController", 0, 0, 0, 0) : 0;
-        if (r_responds(iconController, "createModalLibraryControllerForWindowScene:withLibraryViewController:")) {
-            creator = iconController;
-            withLibraryArg = true;
-        } else if (r_responds(iconController, "createModalLibraryControllerForWindowScene:")) {
-            creator = iconController;
-        } else if (r_is_objc_ptr(homeScreenController) &&
-                   r_responds(homeScreenController, "createModalLibraryControllerForWindowScene:")) {
-            creator = homeScreenController;
-        }
+        uint64_t creator = r_is_objc_ptr(homeScreenController) &&
+                r_responds(homeScreenController, "createModalLibraryControllerForWindowScene:")
+            ? homeScreenController : 0;
         if (!creator) {
             printf("[FLOATING-DOCK] Modal App Library creation path is unavailable\n");
             return 0;
@@ -552,9 +676,7 @@ static uint64_t floatingdock_ensure_modal_library_controller(uint64_t iconContro
             printf("[FLOATING-DOCK] gesture registration couldn't be paused; skipped modal Library\n");
             return 0;
         }
-        modalController = withLibraryArg
-            ? r_msg2_main(creator, "createModalLibraryControllerForWindowScene:withLibraryViewController:", scene, 0, 0, 0)
-            : r_msg2_main(creator, "createModalLibraryControllerForWindowScene:", scene, 0, 0, 0);
+        modalController = r_msg2_main(creator, "createModalLibraryControllerForWindowScene:", scene, 0, 0, 0);
         uint64_t restored = r_dlsym_call(R_TIMEOUT, "method_setImplementation",
                                          gestureMethod, gestureImp, 0, 0, 0, 0, 0, 0);
         printf("[FLOATING-DOCK] gesture registration restored: %s\n", restored == noopImp ? "yes" : "NOT CONFIRMED");
@@ -567,8 +689,11 @@ static uint64_t floatingdock_ensure_modal_library_controller(uint64_t iconContro
         r_msg2_main(sceneContext, "setModalLibraryController:", modalController, 0, 0, 0);
         uint64_t ownLibrary = r_responds(modalController, "libraryViewController")
             ? r_msg2_main(modalController, "libraryViewController", 0, 0, 0, 0) : 0;
-        uint64_t pageLibrary = r_responds(iconController, "overlayLibraryViewController")
-            ? r_msg2_main(iconController, "overlayLibraryViewController", 0, 0, 0, 0) : 0;
+        // overlayLibraryViewController is on SBHomeScreenController
+        // (24A446), not SBIconController.
+        uint64_t pageLibrary = r_is_objc_ptr(homeScreenController) &&
+            r_responds(homeScreenController, "overlayLibraryViewController")
+            ? r_msg2_main(homeScreenController, "overlayLibraryViewController", 0, 0, 0, 0) : 0;
         printf("[FLOATING-DOCK] created modal Library controller=0x%llx with its own libraryVC=0x%llx (page's: 0x%llx)\n",
                modalController, ownLibrary, pageLibrary);
     } else {
@@ -598,6 +723,16 @@ static void floatingdock_refresh_library_pod(uint64_t controller)
     uint64_t dockViewController = floatingdock_view_controller(controller);
     if (!r_is_objc_ptr(dockViewController)) return;
 
+    // Capture the pod's original enabled state once, before forcing it
+    // on (isLibraryPodIconEnabled is the confirmed readonly getter on
+    // the root view controller; the setter below is the write path).
+    if (gFloatingDockOrigLibraryPodEnabled < 0 &&
+        r_responds(dockViewController, "isLibraryPodIconEnabled")) {
+        gFloatingDockOrigLibraryPodEnabled =
+            r_msg2_main(dockViewController, "isLibraryPodIconEnabled", 0, 0, 0, 0) != 0 ? 1 : 0;
+        printf("[FLOATING-DOCK] library pod original isLibraryPodIconEnabled=%d\n",
+               gFloatingDockOrigLibraryPodEnabled);
+    }
     if (r_responds(dockViewController, "setLibraryPodIconEnabled:")) {
         r_msg2_main(dockViewController, "setLibraryPodIconEnabled:", 1, 0, 0, 0);
     }
@@ -913,6 +1048,13 @@ static bool floatingdock_recover_session(void)
     gFloatingDockSupportOriginalImp = floatingdock_unhex(saved[@"supportImp"]);
     gFloatingDockUtilitiesMethod = floatingdock_unhex(saved[@"utilitiesMethod"]);
     gFloatingDockUtilitiesOriginalImp = floatingdock_unhex(saved[@"utilitiesImp"]);
+    // Absent in sessions saved by older builds: unknown, never restored.
+    gFloatingDockOrigRecentsEnabled = saved[@"origRecentsEnabled"]
+        ? [saved[@"origRecentsEnabled"] intValue] : -1;
+    gFloatingDockOrigAppLibraryEnabled = saved[@"origAppLibraryEnabled"]
+        ? [saved[@"origAppLibraryEnabled"] intValue] : -1;
+    gFloatingDockOrigLibraryPodEnabled = saved[@"origLibraryPodEnabled"]
+        ? [saved[@"origLibraryPodEnabled"] intValue] : -1;
     gFloatingDockControllerHint = r_responds(sceneContext, "floatingDockController")
         ? r_msg2_main(sceneContext, "floatingDockController", 0, 0, 0, 0) : 0;
     gFloatingDockApplied = true;
@@ -979,10 +1121,11 @@ bool floatingdock_stop_in_session(void)
         stockRestored = true;
     }
 
+    bool originalsRestored = floatingdock_restore_originals(reusableControllerHint);
     floatingdock_remove_from_additional(reusableControllerHint);
     bool defaultsRestored = floatingdock_restore_library_pref();
     floatingdock_restore_gates();
-    bool ok = contextRestored && stockRestored && defaultsRestored;
+    bool ok = contextRestored && stockRestored && defaultsRestored && originalsRestored;
     if (ok) {
         floatingdock_clear_session();
         log_user("[FLOATING-DOCK] Restored the stock Dock; retained the existing Floating Dock controller for safe reuse.\n");
@@ -1012,4 +1155,7 @@ void floatingdock_forget_remote_state(void)
     gFloatingDockDefaultsChanged = false;
     gFloatingDockApplied = false;
     gFloatingDockControllerHint = 0;
+    gFloatingDockOrigRecentsEnabled = -1;
+    gFloatingDockOrigAppLibraryEnabled = -1;
+    gFloatingDockOrigLibraryPodEnabled = -1;
 }

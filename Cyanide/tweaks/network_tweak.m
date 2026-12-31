@@ -202,6 +202,15 @@ static int net_ct_get_bool(uint64_t client, const char *sel, uint64_t ctx)
     return r_last_call_ok() ? (int)(v & 0xff) : -1;
 }
 
+// Bool form of an object getter result (getSupports5GStandalone:error:
+// returns an object, not a BOOL): -1 when nil/unreadable, matching the
+// low/smart/save convention, so an unknown original is never restored.
+static int net_ct_obj_bool(uint64_t obj)
+{
+    if (!obj || !r_responds(obj, "boolValue")) return -1;
+    return (int)(r_msg2(obj, "boolValue", 0, 0, 0, 0) & 0xff);
+}
+
 // Setter (ctx, enable:) returning id error-or-nil. true when nil.
 static bool net_ct_set_bool(uint64_t client, const char *sel, uint64_t ctx,
                             bool enable)
@@ -350,8 +359,9 @@ bool network_tweak_in_session(NetworkAction action)
     uint64_t supSA = net_ct_get_obj(client, "getSupports5GStandalone:error:", ctx);
     net_log_obj("supports5G", sup5g);
     net_log_obj("supports5GStandalone", supSA);
-    printf("[NETWORK] dataModes low=%d smart=%d save=%d highSupported=%d\n",
-           low, smart, save, high);
+    int sa = net_ct_obj_bool(supSA);
+    printf("[NETWORK] dataModes low=%d smart=%d save=%d highSupported=%d sa=%d\n",
+           low, smart, save, high, sa);
     // Full 5G is gated by settings the carrier/device must
     // recognize, not by sysctls: 5G On (smart off), Allow More
     // Data on 5G (high data mode), 5G Standalone. High mode was
@@ -423,9 +433,14 @@ bool network_tweak_in_session(NetworkAction action)
     }
 
     if (action == NetworkActionFull5G) {
+        // Save the SA original with the data modes, before forcing it
+        // on below; sa=-1 when unreadable. An existing dict from an
+        // older build has no sa key: its SA original is already lost
+        // (possibly forced on), so it is not backfilled here and
+        // restore leaves SA alone for it.
         if (![d objectForKey:@"NetworkOriginalDataModes"]) {
             [d setObject:@{ @"low": @(low), @"smart": @(smart),
-                            @"save": @(save) }
+                            @"save": @(save), @"sa": @(sa) }
                   forKey:@"NetworkOriginalDataModes"];
             [d synchronize];
         }
@@ -474,18 +489,25 @@ bool network_tweak_in_session(NetworkAction action)
             printf("[NETWORK] datamode-restore verdict no saved originals\n");
             return false;
         }
-        bool a = true, b = true, c = true;
-        if ([orig[@"low"] intValue] >= 0)
+        bool a = true, b = true, c = true, e = true;
+        if (orig[@"low"] && [orig[@"low"] intValue] >= 0)
             a = net_ct_set_bool(client, "setLowDataMode:enable:", ctx,
                                 [orig[@"low"] boolValue]);
-        if ([orig[@"save"] intValue] >= 0)
+        if (orig[@"save"] && [orig[@"save"] intValue] >= 0)
             b = net_ct_set_bool(client, "setSaveDataMode:enable:", ctx,
                                 [orig[@"save"] boolValue]);
-        if ([orig[@"smart"] intValue] >= 0)
+        if (orig[@"smart"] && [orig[@"smart"] intValue] >= 0)
             c = net_ct_set_bool(client, "setSmartDataMode:enable:", ctx,
                                 [orig[@"smart"] boolValue]);
-        printf("[NETWORK] datamode-restore verdict ok=%d\n", a && b && c);
-        return a && b && c;
+        // SA: restore only a captured original (present and >= 0);
+        // absent (older build) or -1 (unreadable) leaves it untouched.
+        int saOrig = orig[@"sa"] ? [orig[@"sa"] intValue] : -1;
+        if (saOrig >= 0)
+            e = net_ct_set_bool(client, "setSupports5GStandalone:enabled:",
+                                ctx, saOrig != 0);
+        printf("[NETWORK] datamode-restore verdict sa=%d saOk=%d ok=%d\n",
+               saOrig, e, a && b && c && e);
+        return a && b && c && e;
     }
 
     return ok;

@@ -28,10 +28,25 @@ typedef NS_ENUM(NSInteger, PackageQueueIntent) {
 
 + (instancetype)sharedQueue;
 
+// Explicit installs the user queued (Install/Activate, a config edit, or
+// swiping a needs-apply row to queue it). These are what -commit applies.
+@property (nonatomic, readonly) NSArray<Package *> *explicitQueuedInstalls;
+// Enabled tweaks that need applying again (respring/restart dropped the
+// applied marker, a failed apply, a settings change) but that the user has
+// not queued. Display/re-apply only: -commit never sweeps these in, and
+// removing/clearing the queue never deactivates them.
+@property (nonatomic, readonly) NSArray<Package *> *autoQueuedInstalls;
+// Union of explicit + auto installs. Visibility only (popup bar / queue
+// entry points); use the explicit/auto split for counts and copy.
 @property (nonatomic, readonly) NSArray<Package *> *queuedInstalls;
 @property (nonatomic, readonly) NSArray<Package *> *queuedUninstalls;
+// Union count (explicit installs + auto installs + uninstalls). Visibility
+// only; Confirm/Clear must use -explicitPendingCount.
 @property (nonatomic, readonly) NSInteger pendingCount;
+// Explicit installs + uninstalls: the changes -commit would apply.
+@property (nonatomic, readonly) NSInteger explicitPendingCount;
 
+// Explicit intent only: an auto (needs-apply) package has intent None.
 - (PackageQueueIntent)intentForPackage:(Package *)package;
 - (BOOL)canQueueIntent:(PackageQueueIntent)intent
             forPackage:(Package *)package
@@ -45,8 +60,23 @@ typedef NS_ENUM(NSInteger, PackageQueueIntent) {
 - (void)toggleForPackage:(Package *)package;
 
 - (void)queueIntent:(PackageQueueIntent)intent forPackage:(Package *)package;
+// Removes explicit queue entries only; never deactivates an enabled tweak
+// that merely needs applying again.
 - (void)removePackage:(Package *)package;
+// Clears explicit installs/uninstalls only; auto (needs-apply) tweaks stay
+// enabled.
 - (void)clear;
+
+// Config-edit path: explicitly queue the toggle tweak with this enabledKey
+// for apply, so Confirm applies it (scoped to that key) when no live apply
+// happened. Posts the change notification only, never the enqueue one, so a
+// settings edit cannot start a right-away run by itself. Returns NO when
+// already queued, when a deactivation for it is queued, when the key is
+// repo-driven, or when no queueable toggle package has that key.
+- (BOOL)queuePackageForApplyWithEnabledKey:(NSString *)enabledKey;
+// Drops the explicit install with this enabledKey, if any (live apply
+// already applied the config edit, so its Confirm row is redundant).
+- (void)dequeueExplicitInstallWithEnabledKey:(NSString *)enabledKey;
 
 // YES from -commit until the run it hands off to finishes (bounded by a
 // 10-minute handoff timeout in case that run never reports completion).

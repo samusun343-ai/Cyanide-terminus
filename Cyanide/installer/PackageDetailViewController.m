@@ -167,11 +167,15 @@ typedef NS_ENUM(NSInteger, PackageDetailSection) {
         if (intent == PackageQueueIntentInstall) return hasUpdate ? @"Update Pending" : @"Install Pending";
         if (intent == PackageQueueIntentUninstall) return @"Removal Pending";
         if (hasUpdate) return @"Update Available";
+        if (self.package.isInstalled && self.package.isQueuedForApply) return @"Enabled; Needs Apply";
         if (self.package.isInstalled) return @"Installed";
         return @"Available";
     }
     if (intent == PackageQueueIntentInstall) return @"Activation Pending";
     if (intent == PackageQueueIntentUninstall) return @"Deactivation Pending";
+    // Enabled but not currently applied, with nothing queued: not pending
+    // activation.
+    if (self.package.isInstalled && self.package.isQueuedForApply) return @"Enabled; Needs Apply";
     if (self.package.isInstalled) return @"Installed";
     return @"Inactive";
 }
@@ -182,6 +186,7 @@ typedef NS_ENUM(NSInteger, PackageDetailSection) {
     if (intent == PackageQueueIntentInstall) return self.view.tintColor;
     if (intent == PackageQueueIntentUninstall) return UIColor.systemRedColor;
     if ([self repoTweakHasUpdate]) return UIColor.systemBlueColor;
+    if (self.package.isInstalled && self.package.isQueuedForApply) return UIColor.systemOrangeColor;
     if (self.package.isInstalled) return UIColor.systemGreenColor;
     return UIColor.secondaryLabelColor;
 }
@@ -564,7 +569,9 @@ typedef NS_ENUM(NSInteger, PackageDetailSection) {
 {
     if (self.package.kind != PackageInstallKindToggle || self.package.enabledKey.length == 0) return NO;
     if (!self.package.isInstalled || !self.package.isQueuedForApply) return NO;
-    if ([[PackageQueue sharedQueue] intentForPackage:self.package] != PackageQueueIntentInstall) return NO;
+    // Needs-apply rows have no explicit intent; only a queued deactivation
+    // blocks applying now.
+    if ([[PackageQueue sharedQueue] intentForPackage:self.package] == PackageQueueIntentUninstall) return NO;
     if (![NSUserDefaults.standardUserDefaults boolForKey:kSettingsInstallRightAway]) return NO;
     return settings_kernel_access_available();
 }
@@ -587,8 +594,10 @@ typedef NS_ENUM(NSInteger, PackageDetailSection) {
                                              handler:^(__kindof UIAction *action) {
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf) return;
-        log_user("[INSTALLER] Deactivated %s\n", strongSelf.package.name.UTF8String);
-        [[PackageQueue sharedQueue] removePackage:strongSelf.package];
+        // Queue-first: removing from the queue no longer deactivates, so
+        // queue the deactivation explicitly (replacing any queued install).
+        log_user("[INSTALLER] Queued deactivation of %s\n", strongSelf.package.name.UTF8String);
+        [[PackageQueue sharedQueue] queueIntent:PackageQueueIntentUninstall forPackage:strongSelf.package];
     }];
     deactivate.attributes = UIMenuElementAttributesDestructive;
     return [UIMenu menuWithTitle:@"" children:@[ apply, deactivate ]];
