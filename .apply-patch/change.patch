@@ -1,0 +1,42 @@
+From cb0a2577695b43dacc3212c1253530c68fc2c6a0 Mon Sep 17 00:00:00 2001
+From: Cyanide dev <dev@localhost>
+Date: Thu, 31 Dec 2026 11:00:59 +0900
+Subject: [PATCH] lockglyph: 24A446 ivar path for proud lock container
+
+---
+ Cyanide/tweaks/lockglyph.m | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/Cyanide/tweaks/lockglyph.m b/Cyanide/tweaks/lockglyph.m
+index 7d4dd19..1ae0e21 100644
+--- a/Cyanide/tweaks/lockglyph.m
++++ b/Cyanide/tweaks/lockglyph.m
+@@ -190,10 +190,24 @@ static uint64_t lg_proud_lock_icon_view(void)
+         return 0;
+     }
+     uint64_t container = 0;
+-    if (r_responds(proudLock, "proudLockContainerViewController")) {
++    // 24A446: no proudLockContainerViewController getter; the container
++    // is SBAmbientProudLockViewController's _proudLockContainerViewController
++    // ivar (sb-objc dump). Selector kept as fallback for older builds.
++    container = r_ivar_value(proudLock, "_proudLockContainerViewController");
++    if (!r_is_objc_ptr(container) &&
++        r_responds(proudLock, "proudLockContainerViewController")) {
+         container = r_msg2_main(proudLock, "proudLockContainerViewController", 0, 0, 0, 0);
+     }
+     if (!r_is_objc_ptr(container)) {
++        // Last resort: walk the cover sheet view tree for the icon class.
++        uint64_t view = r_msg2_main(coverSheet, "view", 0, 0, 0, 0);
++        uint64_t cls = r_class("SBUIProudLockIconView");
++        uint64_t found[1] = {0};
++        if (r_is_objc_ptr(view) && r_is_objc_ptr(cls) &&
++            sb_collect_views_main(view, cls, found, 1) > 0) {
++            printf("[LOCKGLYPH] diag: iconView via coverSheet tree walk\n");
++            return found[0];
++        }
+         printf("[LOCKGLYPH] diag: proudLockContainerViewController missing\n");
+         return 0;
+     }
+-- 
+2.43.0
+
