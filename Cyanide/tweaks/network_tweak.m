@@ -164,7 +164,7 @@ static void net_log_obj(const char *label, uint64_t obj)
 {
     if (!obj) { printf("[NETWORK] %s=(nil)\n", label); return; }
     uint64_t desc = r_msg2(obj, "description", 0, 0, 0, 0);
-    char buf[256] = {0};
+    char buf[2048] = {0};
     if (desc) r_read_nsstring(desc, buf, sizeof(buf));
     printf("[NETWORK] %s=%llx %s\n", label, (unsigned long long)obj, buf);
 }
@@ -384,6 +384,28 @@ bool network_tweak_in_session(NetworkAction action)
     }
     uint64_t apns = net_ct_get_obj(client, "getConfiguredApns:error:", ctx);
     net_log_obj("configuredApns(read-only)", apns);
+    // Which limit is actually binding cannot be told from data
+    // modes alone: record the live radio state. Selector
+    // spellings are probed with responds= first; only responding
+    // getters are called, and every result is logged verbatim.
+    static const char *kRadioGetters[] = {
+        "getCurrentRadioAccessTechnology:error:",
+        "currentRadioAccessTechnology:error:",
+        "getRadioAccessTechnology:error:",
+        "getSignalStrength:error:", "signalStrength:error:",
+        "getCarrierName:error:", "carrierName:error:",
+        "getMobileCountryCode:error:", "getMobileNetworkCode:error:",
+        "getDataRat:error:", "dataRat:error:",
+        "getNrBand:error:", "getBandInfo:error:", NULL };
+    for (int i = 0; kRadioGetters[i]; i++) {
+        int resp = r_responds(client, kRadioGetters[i]);
+        printf("[NETWORK] radioGetter %s responds=%d\n",
+               kRadioGetters[i], resp);
+        if (resp) {
+            uint64_t v = net_ct_get_obj(client, kRadioGetters[i], ctx);
+            net_log_obj(kRadioGetters[i], v);
+        }
+    }
 
     if (action == NetworkActionProbe) {
         printf("[NETWORK] probe verdict ctx=1 low=%d smart=%d save=%d\n",
