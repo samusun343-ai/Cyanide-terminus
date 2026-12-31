@@ -158,6 +158,96 @@ static int sbis_connection_pid(uint64_t connection)
     return (int)(int64_t)pid;
 }
 
+// PTDefaults keys this file writes on Show (all getter+setter pairs
+// DSC-present in 24A446; remotePrototypingEnabled has a getter only,
+// so it stays probe-only). Originals are captured once, before the
+// first write, into a dictionary associated with UIApplication in
+// SpringBoard, so Hide from a later session can restore them. Hide
+// restores and clears that cache; a respring discards it with the
+// rest of SpringBoard state (the PTDefaults values themselves are
+// defaults-backed, so without Hide they stay as Show left them).
+static const struct { const char *getter; const char *setter; }
+kSBISPTDefaultsKeys[] = {
+    { "prototypeSettingsEnabled", "setPrototypeSettingsEnabled:" },
+    { "activePrototypingEnabled", "setActivePrototypingEnabled:" },
+    { "volumeUpShowsUI", "setVolumeUpShowsUI:" },
+    { "volumeDownShowsUI", "setVolumeDownShowsUI:" },
+    { "ringerSwitchShowsUI", "setRingerSwitchShowsUI:" },
+    { "ringerButtonShowsUI", "setRingerButtonShowsUI:" },
+};
+
+static uint64_t sbis_pt_defaults(void)
+{
+    uint64_t cls = r_class("PTDefaults");
+    uint64_t defaults = r_is_objc_ptr(cls)
+        ? r_msg2_main(cls, "sharedInstance", 0, 0, 0, 0) : 0;
+    return r_is_objc_ptr(defaults) ? defaults : 0;
+}
+
+static void sbis_pt_capture_originals(uint64_t defaults)
+{
+    uint64_t app = sbis_app();
+    if (!app || !r_is_objc_ptr(defaults)) return;
+    if (sbis_assoc_get(app, "cyanideSBInternalPTDefaultsOriginals")) return;
+    uint64_t dictCls = r_class("NSMutableDictionary");
+    uint64_t dict = r_is_objc_ptr(dictCls)
+        ? r_msg2_main(dictCls, "alloc", 0, 0, 0, 0) : 0;
+    dict = r_is_objc_ptr(dict) ? r_msg2_main(dict, "init", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(dict)) return;
+    uint64_t numCls = r_class("NSNumber");
+    for (unsigned i = 0;
+         i < sizeof(kSBISPTDefaultsKeys) / sizeof(kSBISPTDefaultsKeys[0]);
+         i++) {
+        const char *getter = kSBISPTDefaultsKeys[i].getter;
+        if (!r_responds(defaults, getter) || !r_is_objc_ptr(numCls)) {
+            printf("[SBINTERNAL] diag: PTDefaults %s original unknown "
+                   "(getter missing); Hide cannot restore it\n", getter);
+            continue;
+        }
+        int value = (r_msg2_main(defaults, getter, 0, 0, 0, 0) & 0xff) ? 1 : 0;
+        uint64_t boxed = r_msg2_main(numCls, "numberWithBool:", value, 0, 0, 0);
+        if (r_is_objc_ptr(boxed)) sbis_dict_set(dict, getter, boxed);
+    }
+    sbis_assoc_set(app, "cyanideSBInternalPTDefaultsOriginals", dict);
+    r_msg2_main(dict, "release", 0, 0, 0, 0);
+    printf("[SBINTERNAL] diag: PTDefaults originals captured\n");
+}
+
+static void sbis_pt_restore_originals(void)
+{
+    uint64_t app = sbis_app();
+    uint64_t dict = app
+        ? sbis_assoc_get(app, "cyanideSBInternalPTDefaultsOriginals") : 0;
+    if (!r_is_objc_ptr(dict)) {
+        printf("[SBINTERNAL] hide: no captured PTDefaults originals "
+               "(Show did not write them in this SpringBoard)\n");
+        return;
+    }
+    uint64_t defaults = sbis_pt_defaults();
+    if (r_is_objc_ptr(defaults)) {
+        for (unsigned i = 0;
+             i < sizeof(kSBISPTDefaultsKeys) / sizeof(kSBISPTDefaultsKeys[0]);
+             i++) {
+            const char *getter = kSBISPTDefaultsKeys[i].getter;
+            const char *setter = kSBISPTDefaultsKeys[i].setter;
+            uint64_t boxed = sbis_dict_get(dict, getter);
+            if (!r_is_objc_ptr(boxed) || !r_responds(defaults, setter))
+                continue;
+            int value = (r_msg2_main(boxed, "boolValue", 0, 0, 0, 0) & 0xff)
+                ? 1 : 0;
+            r_msg2_main(defaults, setter, value, 0, 0, 0);
+            int readback = r_responds(defaults, getter)
+                ? ((r_msg2_main(defaults, getter, 0, 0, 0, 0) & 0xff) ? 1 : 0)
+                : -1;
+            printf("[SBINTERNAL] hide: PTDefaults %s restored to %d "
+                   "(readback %d)\n", getter, value, readback);
+        }
+    }
+    // Cache cleared only after the restore attempt, so a later Show
+    // captures fresh originals instead of reusing stale ones.
+    sbis_assoc_set(app, "cyanideSBInternalPTDefaultsOriginals", 0);
+}
+
 static void sbis_log_gates(uint64_t controller)
 {
     uint64_t platformCls = r_class("SBPlatformController");
@@ -190,15 +280,24 @@ static void sbis_log_gates(uint64_t controller)
             printf("[SBINTERNAL] diag: PTDefaults %s=%d\n", keys[i], value);
         }
         // Enabling the feature is part of the proper route: set the
-        // same defaults the internal settings UI would set.
-        const char *setters[] = { "setPrototypeSettingsEnabled:",
-                                  "setActivePrototypingEnabled:",
-                                  // setRemotePrototypingEnabled: absent in 24A446 DSC; omitted.
-                                  "setVolumeUpShowsUI:" };
-        for (unsigned i = 0; i < sizeof(setters) / sizeof(setters[0]); i++)
-            if (r_responds(defaults, setters[i]))
-                r_msg2_main(defaults, setters[i], 1, 0, 0, 0);
-        printf("[SBINTERNAL] diag: PTDefaults enables set\n");
+        // same defaults the internal settings UI would set. Capture
+        // the originals first (once per SpringBoard) so Hide can
+        // restore them; setRemotePrototypingEnabled: is absent in
+        // the 24A446 DSC and stays unwritten.
+        sbis_pt_capture_originals(defaults);
+        for (unsigned i = 0;
+             i < sizeof(kSBISPTDefaultsKeys) / sizeof(kSBISPTDefaultsKeys[0]);
+             i++) {
+            const char *setter = kSBISPTDefaultsKeys[i].setter;
+            if (r_responds(defaults, setter))
+                r_msg2_main(defaults, setter, 1, 0, 0, 0);
+            const char *getter = kSBISPTDefaultsKeys[i].getter;
+            int readback = r_responds(defaults, getter)
+                ? ((r_msg2_main(defaults, getter, 0, 0, 0, 0) & 0xff) ? 1 : 0)
+                : -1;
+            printf("[SBINTERNAL] diag: PTDefaults %s after set=%d\n",
+                   getter, readback);
+        }
     }
     if (r_is_objc_ptr(controller) && r_responds(controller, "_shouldSendEvent:")) {
         for (uint64_t event = 1; event <= 4; event++) {
@@ -292,6 +391,11 @@ bool sb_internal_settings_hide_in_session(void)
             r_msg2_main(controller, "_invalidateRemotePrototypingAssertion",
                         0, 0, 0, 0);
     }
+    // Restore the PTDefaults values Show overwrote (prototype/active
+    // enables + the four volume/ringer ShowsUI flags) and clear the
+    // captured-originals cache, whether or not the substitute window
+    // state exists: the proper route writes them too.
+    sbis_pt_restore_originals();
     uint64_t app = sbis_app();
     if (!app) return false;
     uint64_t state = sbis_assoc_get(app, "cyanideSBInternalSettingsState");
@@ -311,7 +415,13 @@ bool sb_internal_settings_hide_in_session(void)
 
 void sb_internal_settings_forget_remote_state(void)
 {
-    // State lives in SpringBoard; nothing app-side to forget.
+    // Deliberately nothing to drop app-side: the window state and the
+    // captured PTDefaults originals live in SpringBoard (associated
+    // with UIApplication), so they survive a session reconnect and
+    // Hide can still restore them. Clearing them here would orphan
+    // the PTDefaults writes Show made. A respring discards both.
+    printf("[SBINTERNAL] forget: no app-side state; SpringBoard state "
+           "kept for Hide/restore\n");
 }
 
 // PTDomain curation Phase A (read-only): resolve each curated

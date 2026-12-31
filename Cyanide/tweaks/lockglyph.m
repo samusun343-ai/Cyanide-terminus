@@ -448,6 +448,12 @@ static uint64_t lg_make_state_view(LGState state, NSString *mediaPath,
                 r_msg2_main(player, "setMuted:", 1, 0, 0, 0);
             r_msg2_main(player, "setPreventsDisplaySleepDuringVideoPlayback:",
                         0, 0, 0, 0);
+            // Loop off: hold the last frame at item end
+            // (AVPlayerActionAtItemEndPause = 1) instead of the
+            // queue player's Advance dropping the only item. Loop
+            // on: the looper below owns the item end.
+            if (!config.loop && r_responds(player, "setActionAtItemEnd:"))
+                r_msg2_main(player, "setActionAtItemEnd:", 1, 0, 0, 0);
             uint64_t looper = 0;
             if (config.loop) {
                 uint64_t looperCls = r_class("AVPlayerLooper");
@@ -738,6 +744,11 @@ bool lockglyph_apply_in_session(LockGlyphConfig config)
         r_msg2_main_raw(view, "setAlpha:", &alpha, sizeof(alpha),
                         NULL, 0, NULL, 0, NULL, 0);
         r_msg2_main(view, "setUserInteractionEnabled:", 0, 0, 0, 0);
+        // Fixed-size, centred frame: flexible margins on all four
+        // sides (1|4|8|32) keep it centred when the icon view is
+        // resized/rotated, instead of the absolute frame drifting.
+        if (r_responds(view, "setAutoresizingMask:"))
+            r_msg2_main(view, "setAutoresizingMask:", 1 | 4 | 8 | 32, 0, 0, 0);
         // Video layer must fill the view.
         if (r_is_objc_ptr(player)) {
             uint64_t viewLayer = r_msg2_main(view, "layer", 0, 0, 0, 0);
@@ -814,6 +825,12 @@ bool lockglyph_apply_in_session(LockGlyphConfig config)
             soundPlayer = r_is_objc_ptr(alloc)
                 ? r_msg2_main(alloc, "initWithContentsOfURL:error:", url, 0, 0, 0) : 0;
             if (r_is_objc_ptr(soundPlayer)) {
+                // Explicit full volume (AVAudioPlayer volume is a
+                // float; no volume setting exists in the UI).
+                float volume = 1.0f;
+                if (r_responds(soundPlayer, "setVolume:"))
+                    r_msg2_main_raw(soundPlayer, "setVolume:", &volume,
+                                    sizeof(volume), NULL, 0, NULL, 0, NULL, 0);
                 r_msg2_main(soundPlayer, "prepareToPlay", 0, 0, 0, 0);
                 lg_dict_set(state, "soundPlayer", soundPlayer);
             }

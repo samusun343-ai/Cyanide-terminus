@@ -1024,6 +1024,14 @@ bool mascot_apply_in_session(MascotConfig config)
             r_msg2_main(light, "setType:", typeName, 0, 0, 0);
             r_msg2_main(typeName, "release", 0, 0, 0, 0);
         }
+        // Explicit white, matching the ambient light's explicit gray:
+        // a user model's scene lighting must not tint our key light.
+        // Intensity stays at the SceneKit default (no confirmed
+        // better value; autoenablesDefaultLighting below is the
+        // fallback if these light nodes fail to build).
+        uint64_t white = m_color(1.0, 1.0, 1.0);
+        if (white && r_responds(light, "setColor:"))
+            r_msg2_main(light, "setColor:", white, 0, 0, 0);
         r_msg2_main(lightNode, "setLight:", light, 0, 0, 0);
         m_set_vec3(lightNode, "setPosition:", 1.5, 2, 3);
         r_msg2_main(rootNode, "addChildNode:", lightNode, 0, 0, 0);
@@ -1087,12 +1095,25 @@ bool mascot_apply_in_session(MascotConfig config)
     uint64_t fps = 30;
     r_msg2_main(view, "setPreferredFramesPerSecond:", fps, 0, 0, 0);
     r_msg2_main_raw(view, "setAllowsCameraControl:", &no, 1, NULL, 0, NULL, 0, NULL, 0);
-    // Built-in character has no other camera: make ours the point of view
-    // instead of relying on SceneKit picking one. A user model may bring
-    // its own camera, so leave its choice alone there.
-    if (!userModel && r_is_objc_ptr(cameraNode) &&
-        r_responds(view, "setPointOfView:"))
-        r_msg2_main(view, "setPointOfView:", cameraNode, 0, 0, 0);
+    // Default lighting only kicks in when the scene has no lights,
+    // so this is inert while our omni/ambient nodes exist and a
+    // fallback (never a black mascot) if they failed to build.
+    if (r_responds(view, "setAutoenablesDefaultLighting:"))
+        r_msg2_main_raw(view, "setAutoenablesDefaultLighting:", &yes, 1,
+                        NULL, 0, NULL, 0, NULL, 0);
+    // Make the camera node added above the point of view instead of
+    // relying on SceneKit picking one. Built-in character: always
+    // ours. User model: only when the view has no point of view yet
+    // after setScene: (the model brought no camera SceneKit chose),
+    // so a model's own camera choice is never overridden.
+    if (r_is_objc_ptr(cameraNode) && r_responds(view, "setPointOfView:")) {
+        uint64_t currentPOV = r_responds(view, "pointOfView")
+            ? r_msg2_main(view, "pointOfView", 0, 0, 0, 0) : 0;
+        if (!userModel || !r_is_objc_ptr(currentPOV))
+            r_msg2_main(view, "setPointOfView:", cameraNode, 0, 0, 0);
+        printf("[MASCOT] diag: pointOfView userModel=%d hadPOV=%d\n",
+               userModel, r_is_objc_ptr(currentPOV) ? 1 : 0);
+    }
 
     uint64_t windowCls = r_class("UIWindow");
     uint64_t windowAlloc = r_is_objc_ptr(windowCls) ? r_msg2_main(windowCls, "alloc", 0, 0, 0, 0) : 0;

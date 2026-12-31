@@ -45,6 +45,9 @@ NSDictionary<NSString *, NSNumber *> *cam_hidden_read(void);
 
 // Toggle one key, saving the original value first. Turning off
 // restores the original (or removes the key). Readback verified.
+// Histogram, Front+Rear video and Intelligence mode each have a
+// user-preference/feature-development twin pair: toggling either
+// row writes both keys together, each with its own saved original.
 // Logs [CAMHIDDEN] lines. Blocking; off the main thread.
 BOOL cam_hidden_set(NSString *key, BOOL on);
 

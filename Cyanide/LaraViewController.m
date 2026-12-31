@@ -463,7 +463,7 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
     switch (self.tool) {
         case LaraToolPerformanceHUD: return kLaraHUDModeCount;
         case LaraToolDebugOverlay:
-        case LaraToolUpsideDown:     return 1;
+        case LaraToolUpsideDown:     return 2;   // Enable, Disable
         case LaraToolFonts:          return section == 0 ? (NSInteger)self.fonts.count + 1 : FontOWTargetCount;
         case LaraToolSpringBoard: {
             if (section == 0) return 3;   // Apply, Reset All, Apply with Tweaks
@@ -509,10 +509,10 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
             about = @"Core Animation's frame-rate and GPU overlay. Stays on until you turn it off or restart the device.";
             break;
         case LaraToolDebugOverlay:
-            about = @"Apple's internal UIKit inspector. After enabling, double-tap the status bar to open it. Lasts until the next respring.";
+            about = @"Apple's internal UIKit inspector. After enabling, double-tap the status bar to open it. Disable removes the gesture and overlay; a respring also clears it.";
             break;
         case LaraToolUpsideDown:
-            about = @"Lets the Home Screen and Lock Screen rotate to portrait upside down. Lasts until the next respring.";
+            about = @"Lets the Home Screen and Lock Screen rotate to portrait upside down. Disable restores the original behaviour; a respring also clears it.";
             break;
         case LaraToolHiddenSettings:
             about = @"Hidden iOS preferences. Most take effect after a respring and stay until you turn them off.";
@@ -557,11 +557,11 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
             break;
         }
         case LaraToolDebugOverlay:
-            c.text = @"Enable Debug Overlay";
+            c.text = indexPath.row == 0 ? @"Enable Debug Overlay" : @"Disable Debug Overlay";
             c.textProperties.color = self.busy ? UIColor.secondaryLabelColor : UIColor.systemBlueColor;
             break;
         case LaraToolUpsideDown:
-            c.text = @"Enable Upside Down";
+            c.text = indexPath.row == 0 ? @"Enable Upside Down" : @"Disable Upside Down";
             c.textProperties.color = self.busy ? UIColor.secondaryLabelColor : UIColor.systemBlueColor;
             break;
         case LaraToolFonts: {
@@ -747,12 +747,22 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
             break;
         }
         case LaraToolDebugOverlay: {
+            if (indexPath.row == 1) {
+                [self runNamed:@"Disabling" work:^BOOL{ return lara_debug_overlay_disable_in_session(); }
+                          done:^(BOOL ok) { if (ok) weakSelf.status = @"Disabled."; }];
+                break;
+            }
             CGRect screen = self.view.window.windowScene.screen.bounds;   // UIKit: read here, on main
             [self runNamed:@"Enabling" work:^BOOL{ return lara_debug_overlay_enable_in_session(screen); }
                       done:^(BOOL ok) { if (ok) weakSelf.status = @"Enabled. Double-tap the status bar."; }];
             break;
         }
         case LaraToolUpsideDown: {
+            if (indexPath.row == 1) {
+                [self runNamed:@"Disabling" work:^BOOL{ return lara_upside_down_disable_in_session(); }
+                          done:^(BOOL ok) { if (ok) weakSelf.status = @"Disabled."; }];
+                break;
+            }
             [self runNamed:@"Enabling" work:^BOOL{ return lara_upside_down_enable_in_session(); }
                       done:^(BOOL ok) { if (ok) weakSelf.status = @"Enabled. Turn the device upside down."; }];
             break;

@@ -7,6 +7,10 @@
 
 #import <stdbool.h>
 
+// Enable also runs the customer-catalog cleanup
+// (SUQueryCustomerBuilds=YES + MobileGestalt internal-flag clear).
+// Both are one-way: disable does not undo them, and the log labels
+// them as such when they change anything.
 bool darksword_ota_set_disabled(bool disabled);
 
 // Reads current OTA state from the launchd disabled.plist. Returns:

@@ -22,6 +22,11 @@
 #import <stdbool.h>
 
 // increase=true -> -handleVolumeIncrease, false -> -handleVolumeDecrease.
+// One-way/stateful by design: no per-recipe reset or stop exists.
+// Decrease is each recipe's own volume-down step, not a verified
+// undo (for counter recipes it is the opposite step); stateful
+// effects last until that step undoes them or a respring discards
+// the retained instance. The run log states this every time.
 bool test_recipe_run_in_session(const char *className, bool increase);
 
 #endif /* test_recipes_h */

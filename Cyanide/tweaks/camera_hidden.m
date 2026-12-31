@@ -26,9 +26,9 @@ static NSString * const kCAMOriginals = @"CameraHiddenOriginals";
 // styles) are deliberately not guessed at.
 static const CAMHiddenKey kKeys[] = {
     { "Histogram", "CAMUserPreferenceEnableHistogram",
-      "Histogram overlay. Capability: histogramSupported." },
+      "Histogram overlay. Capability: histogramSupported. Toggled together with its feature-development twin." },
     { "Histogram (feature development)", "CAMFeatureDevelopmentEnableHistogram",
-      "Feature-development twin of the histogram switch." },
+      "Feature-development twin of the histogram switch. Toggled together with it." },
     { "ISO Control", "CAMFeatureDevelopmentAllowISOControl",
       "Manual ISO control." },
     { "Manual Focus Control", "CAMFeatureDevelopmentAllowManualFocusControl",
@@ -52,15 +52,15 @@ static const CAMHiddenKey kKeys[] = {
     { "Linear DNG Control", "CAMUserPreferenceEnableLinearDNGControl",
       "Linear DNG (ProRAW) control. Capability-gated." },
     { "Front + Rear Simultaneous Video", "CAMUserPreferenceEnableFrontRearSimultaneousVideo",
-      "Dual-camera video. Capability: frontRearSimultaneousVideoSupported." },
+      "Dual-camera video. Capability: frontRearSimultaneousVideoSupported. Toggled together with its feature-development twin." },
     { "Front + Rear Video (feature development)", "CAMFeatureDevelopmentFrontRearSimultaneousVideo",
-      "Feature-development twin of dual-camera video." },
+      "Feature-development twin of dual-camera video. Toggled together with it." },
     { "Front Panorama", "CAMFeatureDevelopmentAllowFrontPanoramaCaptures",
       "Panorama with the front camera." },
     { "Intelligence Mode", "CAMFeatureDevelopmentIntelligenceMode",
-      "Visual Intelligence camera mode. Capability: intelligenceModeSupported + eligibility." },
+      "Visual Intelligence camera mode. Capability: intelligenceModeSupported + eligibility. Toggled together with its user-preference twin." },
     { "Intelligence Mode (user preference)", "CAMUserPreferenceIntelligenceModeEnabled",
-      "User-preference twin of Intelligence mode." },
+      "User-preference twin of Intelligence mode. Toggled together with it." },
     { "Provenance Capture", "CAMFeatureDevelopmentEnableProvenance",
       "Photo provenance metadata. Capability: provenance supported per lens." },
     { "Interval Timer Capture", "CAMFeatureDevelopmentIntervalTimerCaptureEnabled",
@@ -165,6 +165,27 @@ static BOOL cam_write(NSDictionary<NSString *, id> *edits)
     return YES;
 }
 
+// Twin keys: the same feature has a CAMUserPreference* switch and a
+// CAMFeatureDevelopment* switch, and either alone may not surface
+// it. Toggling one row writes both, in one preference-file change,
+// with each key's own original saved/restored.
+static NSString *cam_twin_key(NSString *key)
+{
+    static NSString *const pairs[][2] = {
+        { @"CAMUserPreferenceEnableHistogram",
+          @"CAMFeatureDevelopmentEnableHistogram" },
+        { @"CAMUserPreferenceEnableFrontRearSimultaneousVideo",
+          @"CAMFeatureDevelopmentFrontRearSimultaneousVideo" },
+        { @"CAMFeatureDevelopmentIntelligenceMode",
+          @"CAMUserPreferenceIntelligenceModeEnabled" },
+    };
+    for (unsigned i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+        if ([key isEqualToString:pairs[i][0]]) return pairs[i][1];
+        if ([key isEqualToString:pairs[i][1]]) return pairs[i][0];
+    }
+    return nil;
+}
+
 BOOL cam_hidden_set(NSString *key, BOOL on)
 {
     cam_get_access();
@@ -174,35 +195,54 @@ BOOL cam_hidden_set(NSString *key, BOOL on)
                  key.UTF8String);
         return NO;
     }
-    if (cam_is_on(plist[key]) == on) {
-        log_user("[CAMHIDDEN] %s already %s (readback).\n",
-                 key.UTF8String, on ? "on" : "off");
+    NSString *twin = cam_twin_key(key);
+    NSArray<NSString *> *keys = twin ? @[key, twin] : @[key];
+    BOOL allAlready = YES;
+    for (NSString *k in keys)
+        allAlready = allAlready && cam_is_on(plist[k]) == on;
+    if (allAlready) {
+        log_user("[CAMHIDDEN] %s%s already %s (readback).\n",
+                 key.UTF8String, twin ? " + twin" : "",
+                 on ? "on" : "off");
         return YES;
     }
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     NSMutableDictionary *originals =
         [[d dictionaryForKey:kCAMOriginals] ?: @{} mutableCopy];
-    id edit;
-    if (on) {
-        if (plist[key]) originals[key] = plist[key];
-        edit = @YES;
-    } else {
-        edit = originals[key] ?: NSNull.null;
+    NSMutableDictionary *edits = [NSMutableDictionary dictionary];
+    for (NSString *k in keys) {
+        if (on) {
+            // First capture wins: a twin that was already on keeps
+            // its @YES original, so turning the pair off restores
+            // it instead of removing a pre-existing value.
+            if (plist[k] && !originals[k]) originals[k] = plist[k];
+            edits[k] = @YES;
+        } else {
+            edits[k] = originals[k] ?: NSNull.null;
+        }
     }
     // Saved before the change: a crash in between must not lose them.
     [d setObject:originals forKey:kCAMOriginals];
     [d synchronize];
-    BOOL ok = cam_write(@{ key: edit });
+    BOOL ok = cam_write(edits);
     NSDictionary *now = ok ? cam_load() : nil;
-    ok = ok && now && cam_is_on(now[key]) == on;
+    ok = ok && now != nil;
+    if (ok) {
+        for (NSString *k in keys)
+            ok = ok && cam_is_on(now[k]) ==
+                       (on ? YES : cam_is_on(originals[k]));
+    }
     if (ok && !on) {
-        [originals removeObjectForKey:key];
+        for (NSString *k in keys) [originals removeObjectForKey:k];
         [d setObject:originals.count ? originals : nil forKey:kCAMOriginals];
         [d synchronize];
     }
-    log_user("[CAMHIDDEN] %s -> %s: %s. Readback proves the file write; "
+    log_user("[CAMHIDDEN] %s%s -> %s: %s. Readback proves the file write; "
              "whether Camera shows it depends on its capability gate.\n",
-             key.UTF8String, on ? "on" : "off", ok ? "saved" : "not saved");
+             key.UTF8String,
+             twin ? [[NSString stringWithFormat:@" + twin %@", twin] UTF8String]
+                  : "",
+             on ? "on" : "off", ok ? "saved" : "not saved");
     return ok;
 }
 

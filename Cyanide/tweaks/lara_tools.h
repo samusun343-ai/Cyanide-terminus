@@ -19,14 +19,22 @@ bool lara_perf_hud_set_in_session(int mode);
 int  lara_perf_hud_get_in_session(void);
 
 // UIKit's internal debug overlay, opened by double-tapping the status bar.
-// Until the next respring.
+// Until Disable or the next respring.
 // screenBounds: the screen in points (read on main by the caller); the overlay
 // window is sized to it, since the bypassed -init no longer sizes it.
 bool lara_debug_overlay_enable_in_session(CGRect screenBounds);
+// Removes the double-tap recognizer, hides/detaches the overlay window
+// and restores the overlay class's original -init IMP (captured at
+// enable, keyed by SpringBoard pid). False when it was not enabled in
+// this SpringBoard from this app process; a respring clears it anyway.
+bool lara_debug_overlay_disable_in_session(void);
 
 // Lets the Home Screen and Lock Screen rotate to portrait upside down. Until
-// the next respring.
+// Disable or the next respring.
 bool lara_upside_down_enable_in_session(void);
+// Restores the five original IMPs captured at enable (pid-keyed as
+// above). False when not enabled in this SpringBoard from here.
+bool lara_upside_down_disable_in_session(void);
 
 // Hidden preference toggles (the "Nugget" keys lara exposes), written through
 // cfprefsd from SpringBoard into the user preference domains. Most need a

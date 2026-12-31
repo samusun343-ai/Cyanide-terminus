@@ -792,6 +792,12 @@ static bool ota_ensure_customer_catalog_preferences(void)
     if (changed) {
         int notifyRet = notify_post("SUPreferencesChangedNotification");
         printf("[OTA] posted SUPreferencesChangedNotification ret=%d\n", notifyRet);
+        // One-way, labelled as such: SUQueryCustomerBuilds=YES is
+        // written on enable and is not undone on disable (it asks
+        // for customer builds, which is the stock catalog; removing
+        // it again is not part of either direction).
+        log_user("[OTA] SUQueryCustomerBuilds set to YES (one-way: "
+                 "disabling updates does not remove it).\n");
     }
     return ok;
 }
@@ -960,6 +966,9 @@ static bool ota_clear_internal_mobilegestalt_flags(void)
     printf("[OTA][MG] internal flag cleanup %s bytes=%lu%s\n",
            ok ? "ok" : "failed", (unsigned long)outData.length,
            allCleared ? "" : " (incomplete)");
+    if (ok)
+        log_user("[OTA] MobileGestalt internal flags cleared "
+                 "(one-way: disabling updates does not restore them).\n");
     return ok && allCleared;
 }
 

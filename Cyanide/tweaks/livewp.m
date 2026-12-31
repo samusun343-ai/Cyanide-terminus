@@ -15,6 +15,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <stdio.h>
+#import <string.h>
 #import <time.h>
 #import <unistd.h>
 
@@ -79,6 +80,20 @@ NSString * const kLiveWPVideoPath = @"LiveWPVideoPath";
 // ============================================================================
 // MARK: - Forward Declarations
 // ============================================================================
+
+// End-of-item behaviour: with an AVPlayerLooper the looper owns the
+// item end (it queues the next copy), so actionAtItemEnd is left
+// alone. Without a looper (creation failed) the queue player's
+// default Advance would drop the only item and leave a black
+// wallpaper; Pause (AVPlayerActionAtItemEndPause = 1) holds the
+// last frame instead.
+static void livewp_set_action_at_item_end(uint64_t player, uint64_t looper)
+{
+    if (!r_is_objc_ptr(player) || r_is_objc_ptr(looper)) return;
+    if (r_responds(player, "setActionAtItemEnd:"))
+        r_msg2_main(player, "setActionAtItemEnd:", 1, 0, 0, 0);
+    printf("[LIVEWP] no looper: actionAtItemEnd=Pause (last frame held)\n");
+}
 
 static bool livewp_create_player(NSString *videoPath);
 static bool livewp_attach_and_play(void);
@@ -553,10 +568,11 @@ bool livewp_swap_video_in_session(NSString *videoPath)
 
     // 重建 looper（旧 looper 持有的是旧 item，需要换成新的）
     uint64_t looperCls = r_class("AVPlayerLooper");
-    if (r_is_objc_ptr(looperCls)) {
-        g_livewp_looper = r_msg2_main(looperCls, "playerLooperWithPlayer:templateItem:",
-                                       g_livewp_player, newItem, 0, 0);
-    }
+    g_livewp_looper = r_is_objc_ptr(looperCls)
+        ? r_msg2_main(looperCls, "playerLooperWithPlayer:templateItem:",
+                      g_livewp_player, newItem, 0, 0)
+        : 0;
+    livewp_set_action_at_item_end(g_livewp_player, g_livewp_looper);
     g_livewp_player_item = newItem;
 
     r_msg2_main(g_livewp_player, "play", 0, 0, 0, 0);
@@ -605,6 +621,29 @@ static uint64_t livewp_make_layer(uint64_t player)
     }
     if (r_responds(layer, "setMasksToBounds:"))
         r_msg2_main(layer, "setMasksToBounds:", 1, 0, 0, 0);
+    // Native contents scale (the layer is not in a view hierarchy, so
+    // nothing sets it for us) and an opaque black background, so a
+    // not-yet-decoded first frame or letterbox gap is black, not
+    // whatever the window behind shows through.
+    uint64_t screenCls = r_class("UIScreen");
+    uint64_t screen = r_is_objc_ptr(screenCls)
+        ? r_msg2_main(screenCls, "mainScreen", 0, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(screen) && r_responds(screen, "scale") &&
+        r_responds(layer, "setContentsScale:")) {
+        double scale = 0;
+        uint64_t bits = r_msg2_main(screen, "scale", 0, 0, 0, 0);
+        memcpy(&scale, &bits, sizeof(scale));
+        if (scale >= 1.0 && scale <= 4.0)
+            r_msg2_main_raw(layer, "setContentsScale:", &scale,
+                            sizeof(scale), NULL, 0, NULL, 0, NULL, 0);
+    }
+    uint64_t colorCls = r_class("UIColor");
+    uint64_t black = r_is_objc_ptr(colorCls)
+        ? r_msg2_main(colorCls, "blackColor", 0, 0, 0, 0) : 0;
+    uint64_t cgBlack = r_is_objc_ptr(black) && r_responds(black, "CGColor")
+        ? r_msg2_main(black, "CGColor", 0, 0, 0, 0) : 0;
+    if (cgBlack && r_responds(layer, "setBackgroundColor:"))
+        r_msg2_main(layer, "setBackgroundColor:", cgBlack, 0, 0, 0);
     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][make-layer] end ok=1 layer=0x%llx gravityOK=%d total=%llums\n",
                      layer, r_is_objc_ptr(gravity) ? 1 : 0, livewp_elapsed_ms_since(startUs));
     return layer;
@@ -685,6 +724,7 @@ static bool livewp_create_player(NSString *videoPath)
         : 0;
     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][create] looperCls=0x%llx looper=0x%llx elapsed=%llums\n",
                      looperCls, looper, livewp_elapsed_ms_since(looperStartUs));
+    livewp_set_action_at_item_end(player, looper);
 
     // 两个 layer：一个给主屏幕，一个给锁屏
     uint64_t layersStartUs = livewp_now_us();

@@ -82,8 +82,28 @@ static bool lara_set_imp(uint64_t method, uint64_t imp)
 
 #pragma mark - Upside down
 
+// Original IMPs captured before the first swap, keyed by SpringBoard
+// pid: IMPs are addresses in that process, so after a respring they
+// are stale and must never be written into the new SpringBoard
+// (which is stock anyway). This is what makes Disable possible
+// without a respring; enable used to be one-way.
+static pid_t g_lara_upside_pid = 0;
+static uint64_t g_lara_upside_orig_imps[5] = {0};
+
 bool lara_upside_down_enable_in_session(void)
 {
+    pid_t sbPid = (pid_t)remote_call_current_pid();
+    if (sbPid > 0 && sbPid == g_lara_upside_pid) {
+        printf("[LARA] upside down already enabled in this SpringBoard\n");
+        return true;
+    }
+    if (sbPid <= 0) {
+        // Without the pid the captured IMPs could not be keyed to
+        // this SpringBoard, and enable would be one-way again.
+        printf("[LARA] upside down: SpringBoard pid unknown — nothing changed\n");
+        log_user("[LARA] Upside Down isn't available in this session.\n");
+        return false;
+    }
     // Targets, and existing methods whose implementation just returns the
     // constant we need (lara's "gadgets"):
     //   6    = portrait | portrait upside down (orientation mask)
@@ -109,15 +129,66 @@ bool lara_upside_down_enable_in_session(void)
         log_user("[LARA] Upside Down isn't available on this iOS version.\n");
         return false;
     }
+    // Capture every original before swapping any of them, so even a
+    // partially applied enable can be fully undone by Disable.
+    uint64_t methods[5] = { home, lock, allowed, mode, supported };
+    for (int i = 0; i < 5; i++) {
+        g_lara_upside_orig_imps[i] = lara_method_imp(methods[i]);
+        if (!g_lara_upside_orig_imps[i]) {
+            printf("[LARA] upside down: original IMP %d unreadable — nothing changed\n", i);
+            log_user("[LARA] Upside Down isn't available on this iOS version.\n");
+            return false;
+        }
+    }
+    g_lara_upside_pid = sbPid;
     bool ok = lara_set_imp(home, imp6) & lara_set_imp(lock, imp6) & lara_set_imp(allowed, imp1) &
               lara_set_imp(mode, imp1e) & lara_set_imp(supported, imp1e);
     printf("[LARA] upside down %s\n", ok ? "enabled" : "partially applied");
     return ok;
 }
 
+bool lara_upside_down_disable_in_session(void)
+{
+    pid_t sbPid = (pid_t)remote_call_current_pid();
+    if (!g_lara_upside_pid || sbPid != g_lara_upside_pid) {
+        // Never enabled from this app process, or SpringBoard has
+        // restarted since (stock IMPs there; captured ones are stale
+        // addresses and are dropped, never written).
+        g_lara_upside_pid = 0;
+        memset(g_lara_upside_orig_imps, 0, sizeof(g_lara_upside_orig_imps));
+        log_user("[LARA] Upside Down was not enabled in this SpringBoard; "
+                 "nothing to disable (a respring also clears it).\n");
+        return false;
+    }
+    uint64_t allowed   = lara_instance_method("SBTraitsSceneParticipantDelegate", "_isAllowedToHavePortraitUpsideDown");
+    uint64_t home      = lara_instance_method("SBHomeScreenViewController", "supportedInterfaceOrientations");
+    uint64_t lock      = lara_instance_method("SBCoverSheetPrimarySlidingViewController", "supportedInterfaceOrientations");
+    uint64_t mode      = lara_instance_method("SBTraitsSceneParticipantDelegate", "_orientationMode");
+    if (!mode) mode    = lara_instance_method("SBTraitsSceneParticipantDelegate", "_orientationModeForDisplayConfiguration:");
+    uint64_t supported = lara_instance_method("SBTraitsSceneParticipantDelegate", "_supportedOrientations");
+    uint64_t methods[5] = { home, lock, allowed, mode, supported };
+    bool ok = true;
+    for (int i = 0; i < 5; i++)
+        ok = lara_set_imp(methods[i], g_lara_upside_orig_imps[i]) && ok;
+    printf("[LARA] upside down %s\n", ok ? "disabled (original IMPs restored)"
+                                        : "disable partially applied");
+    if (ok) {
+        g_lara_upside_pid = 0;
+        memset(g_lara_upside_orig_imps, 0, sizeof(g_lara_upside_orig_imps));
+    }
+    return ok;
+}
+
 #pragma mark - UIKit debug overlay
 
 static pid_t g_lara_overlay_pid = 0;   // SpringBoard pid the overlay was enabled in
+// Captured for Disable (same pid-keying rule as upside down): the
+// overlay's original -init IMP, and the overlay/tap/status-bar
+// pointers in that SpringBoard.
+static uint64_t g_lara_overlay_orig_init_imp = 0;
+static uint64_t g_lara_overlay_window = 0;
+static uint64_t g_lara_overlay_tap = 0;
+static uint64_t g_lara_overlay_status_bar = 0;
 
 // Our swap gives the overlay UIWindow's plain -init, which leaves it with a
 // zero frame (it showed up tiny): size it to the screen explicitly.
@@ -135,8 +206,12 @@ bool lara_debug_overlay_enable_in_session(CGRect screenBounds)
     if (sbPid > 0 && sbPid == g_lara_overlay_pid) {
         // A second gesture recognizer would only double-fire; just resize.
         uint64_t clsOverlay = r_class("UIDebuggingInformationOverlay");
-        if (r_is_objc_ptr(clsOverlay))
-            lara_debug_overlay_size(r_msg2_main(clsOverlay, "overlay", 0, 0, 0, 0), screenBounds);
+        if (r_is_objc_ptr(clsOverlay)) {
+            uint64_t overlay = r_msg2_main(clsOverlay, "overlay", 0, 0, 0, 0);
+            if (r_is_objc_ptr(overlay))
+                r_msg2_main(overlay, "setHidden:", 0, 0, 0, 0);
+            lara_debug_overlay_size(overlay, screenBounds);
+        }
         printf("[LARA] debug overlay already enabled in this SpringBoard\n");
         return true;
     }
@@ -169,16 +244,20 @@ bool lara_debug_overlay_enable_in_session(CGRect screenBounds)
     }
 
     // The overlay's -init refuses on customer builds: give it UIWindow's.
-    if (!lara_set_imp(overlayInit, windowInitImp)) {
+    // Capture the original IMP first so Disable can restore it.
+    uint64_t origInitImp = lara_method_imp(overlayInit);
+    if (!origInitImp || !lara_set_imp(overlayInit, windowInitImp)) {
         printf("[LARA] debug overlay: init swap failed\n");
         return false;
     }
     uint64_t overlay = r_msg2_main(clsOverlay, "overlay", 0, 0, 0, 0);
     if (!r_is_objc_ptr(overlay)) {
         printf("[LARA] debug overlay: +overlay returned nil\n");
+        (void)lara_set_imp(overlayInit, origInitImp);
         return false;
     }
     r_msg2_main(overlay, "setWindowScene:", scene, 0, 0, 0);
+    r_msg2_main(overlay, "setHidden:", 0, 0, 0, 0);
     lara_debug_overlay_size(overlay, screenBounds);
 
     uint64_t tap = r_msg2_main(clsTap, "alloc", 0, 0, 0, 0);
@@ -186,13 +265,55 @@ bool lara_debug_overlay_enable_in_session(CGRect screenBounds)
         ? r_msg2_main(tap, "initWithTarget:action:", target, r_sel("_handleActivationGesture:"), 0, 0) : 0;
     if (!r_is_objc_ptr(tap)) {
         printf("[LARA] debug overlay: gesture recognizer alloc failed\n");
+        r_msg2_main(overlay, "setHidden:", 1, 0, 0, 0);
+        r_msg2_main(overlay, "setWindowScene:", 0, 0, 0, 0);
+        (void)lara_set_imp(overlayInit, origInitImp);
         return false;
     }
     r_msg2_main(tap, "setNumberOfTapsRequired:", 2, 0, 0, 0);
     r_msg2_main(statusBar, "addGestureRecognizer:", tap, 0, 0, 0);
     g_lara_overlay_pid = sbPid;
+    g_lara_overlay_orig_init_imp = origInitImp;
+    g_lara_overlay_window = overlay;
+    g_lara_overlay_tap = tap;
+    g_lara_overlay_status_bar = statusBar;
     printf("[LARA] debug overlay enabled (double-tap the status bar)\n");
     return true;
+}
+
+bool lara_debug_overlay_disable_in_session(void)
+{
+    pid_t sbPid = (pid_t)remote_call_current_pid();
+    if (!g_lara_overlay_pid || sbPid != g_lara_overlay_pid) {
+        g_lara_overlay_pid = 0;
+        g_lara_overlay_orig_init_imp = 0;
+        g_lara_overlay_window = g_lara_overlay_tap = 0;
+        g_lara_overlay_status_bar = 0;
+        log_user("[LARA] Debug Overlay was not enabled in this SpringBoard; "
+                 "nothing to disable (a respring also clears it).\n");
+        return false;
+    }
+    // Remove the double-tap recognizer, hide + detach the overlay
+    // window, and restore the overlay class's original -init.
+    if (r_is_objc_ptr(g_lara_overlay_status_bar) &&
+        r_is_objc_ptr(g_lara_overlay_tap) &&
+        r_responds(g_lara_overlay_status_bar, "removeGestureRecognizer:"))
+        r_msg2_main(g_lara_overlay_status_bar, "removeGestureRecognizer:",
+                    g_lara_overlay_tap, 0, 0, 0);
+    if (r_is_objc_ptr(g_lara_overlay_window)) {
+        r_msg2_main(g_lara_overlay_window, "setHidden:", 1, 0, 0, 0);
+        r_msg2_main(g_lara_overlay_window, "setWindowScene:", 0, 0, 0, 0);
+    }
+    uint64_t overlayInit = lara_instance_method("UIDebuggingInformationOverlay", "init");
+    bool ok = lara_set_imp(overlayInit, g_lara_overlay_orig_init_imp);
+    printf("[LARA] debug overlay %s\n",
+           ok ? "disabled (recognizer removed, window detached, init restored)"
+              : "disabled, but init IMP restore failed");
+    g_lara_overlay_pid = 0;
+    g_lara_overlay_orig_init_imp = 0;
+    g_lara_overlay_window = g_lara_overlay_tap = 0;
+    g_lara_overlay_status_bar = 0;
+    return ok;
 }
 
 #pragma mark - Hidden preferences

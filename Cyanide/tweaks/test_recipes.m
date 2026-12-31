@@ -90,7 +90,18 @@ bool test_recipe_run_in_session(const char *className, bool increase)
            className, title[0] ? title : "?", increase ? "increase" : "decrease",
            reused ? 1 : 0);
     r_msg2_main(recipe, sel, 0, 0, 0, 0);
-    log_user("[TESTRECIPE] %s (%s) %s sent.\n", className,
+    // One-way honesty: there is no per-recipe reset/stop. Decrease
+    // is the recipe's own volume-down step — for some recipes it
+    // undoes an increase, for others (battery charge/count) it is
+    // just the opposite step, and which is which is not verified
+    // per recipe, so it is never labelled a reset here. Stateful
+    // effects (forced status-bar hidden, recording overrides) last
+    // until the recipe's own decrease undoes them or a respring
+    // discards the retained instance and its state.
+    log_user("[TESTRECIPE] %s (%s) %s sent. No reset exists for "
+             "recipes: Decrease is the recipe's own step, not a "
+             "verified undo; stateful effects last until then or a "
+             "respring.\n", className,
              title[0] ? title : "?", increase ? "increase" : "decrease");
     return true;
 }
