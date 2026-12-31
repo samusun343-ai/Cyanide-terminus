@@ -731,7 +731,7 @@ static void sm_apply_controls(uint64_t state)
             if (m) maskNonzero++;
             // SBWindowControlsLayout {style, underlaps, margin{x,y}}
             struct { int64_t style; uint64_t underlaps;
-                     double margin[2]; } layout = {3, 1, {14, 10}};
+                     double margin[2]; } layout = {3, 1, {10, 8}};
             if (r_is_objc_ptr(fluid) && r_responds(fluid,
                     "windowControlsLayoutForLiveContentOverlay:")) {
                 struct { int64_t style; uint64_t underlaps;
@@ -775,7 +775,7 @@ static void sm_apply_controls(uint64_t state)
     printf("[STAGEMGR] controls verdict: placement2=%d overlays=%llu "
            "nubCleared=%d topVC=%d maskNonzero=%d styleInline=%d "
            "shown=%d frameNonzero=%d (tap close/min/max; "
-           "vphone-unverified)\\n",
+           "vphone-unverified)\n",
            placement, (unsigned long long)n, nubCleared,
            topPresent, maskNonzero, styleInline, shown, frameOk);
 }
