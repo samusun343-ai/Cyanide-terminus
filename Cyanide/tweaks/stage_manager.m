@@ -1135,6 +1135,75 @@ static void sm_install_resident(uint64_t state)
             r_msg2_main(programInv, "retainArguments", 0, 0, 0, 0);
         }
     }
+    // No polling timer: geometry/corner/controls are fixed at the
+    // settings/configuration level so new windows are born correct.
+    // The resident program runs only on undim (event-driven).
+    bool timerOK = false, observerOK = false;
+    uint64_t timer = 0;
+    if (r_is_objc_ptr(programInv)) {
+        uint64_t centerCls = r_class("NSNotificationCenter");
+        uint64_t center = r_is_objc_ptr(centerCls)
+            ? sm_call(centerCls, "defaultCenter") : 0;
+        if (r_is_objc_ptr(center) && r_responds(center, "removeObserver:"))
+            r_msg2_main(center, "removeObserver:", programInv, 0, 0, 0);
+    }
+    sm_dict_set_num(state, "residentTimer", 0);
+    sm_dict_set_num(state, "residentProgramInv", 0);
+}
+
+static void sm_install_resident(uint64_t state)
+{
+    sm_remove_resident(state);
+    uint64_t fluid = sm_call(sm_switcher(), "switcherViewController");
+    if (!r_is_objc_ptr(fluid)) {
+        printf("[STAGEMGR] foundation verdict: resident=0 "
+               "(fluid switcher missing)\n");
+        return;
+    }
+    uint64_t arrCls = r_class("NSMutableArray");
+    uint64_t program = r_is_objc_ptr(arrCls) ? sm_call(arrCls, "array") : 0;
+    if (r_is_objc_ptr(program)) {
+        uint64_t retained = r_msg2_main(program, "retain", 0, 0, 0, 0);
+        if (r_is_objc_ptr(retained)) program = retained;
+    }
+    const char *sels[] = {"_updateCornerRadiiiAndMaximizedState",
+                          "_layoutVisibleItemsWithCompletion:",
+                          "_updateLayoutWithCompletion:", NULL};
+    int targets = 0;
+    for (int i = 0; sels[i] && r_is_objc_ptr(program); i++) {
+        uint64_t inv = sm_invocation(fluid, sels[i]);
+        if (!r_is_objc_ptr(inv)) continue;
+        r_msg2_main(program, "addObject:", inv, 0, 0, 0);
+        r_msg2(inv, "release", 0, 0, 0, 0);
+        targets++;
+    }
+    uint64_t invokeSel = r_sel("invoke");
+    uint64_t programInv = 0;
+    if (r_is_objc_ptr(program) && targets > 0 && invokeSel &&
+        r_responds(program, "makeObjectsPerformSelector:")) {
+        uint64_t sig = r_msg2_main(program, "methodSignatureForSelector:",
+            r_sel("makeObjectsPerformSelector:"), 0, 0, 0);
+        uint64_t invCls = r_class("NSInvocation");
+        programInv = r_is_objc_ptr(sig) && r_is_objc_ptr(invCls)
+            ? r_msg2_main(invCls, "invocationWithMethodSignature:",
+                          sig, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(programInv)) {
+            uint64_t retained = r_msg2_main(programInv, "retain", 0, 0, 0, 0);
+            if (r_is_objc_ptr(retained)) programInv = retained;
+            r_msg2_main(programInv, "setTarget:", program, 0, 0, 0);
+            r_msg2_main(programInv, "setSelector:",
+                        r_sel("makeObjectsPerformSelector:"), 0, 0, 0);
+            uint64_t argBuf = r_dlsym_call(R_TIMEOUT, "malloc", 8,
+                                           0, 0, 0, 0, 0, 0, 0);
+            if (argBuf) {
+                remote_write64(argBuf, invokeSel);
+                r_msg2_main(programInv, "setArgument:atIndex:",
+                            argBuf, 2, 0, 0);
+                r_free(argBuf);
+            }
+            r_msg2_main(programInv, "retainArguments", 0, 0, 0, 0);
+        }
+    }
     bool timerOK = false, observerOK = false;
     uint64_t timer = 0;
     if (r_is_objc_ptr(programInv)) {
