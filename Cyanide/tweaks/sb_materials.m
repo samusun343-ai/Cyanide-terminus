@@ -539,12 +539,42 @@ static void sbmat_reload_home_backdrop(NSSet<NSString *> *names)
     }
     uint64_t material = r_is_objc_ptr(backdrop) ? r_ivar_value(backdrop, "_materialView") : 0;
     NSString *recipe = r_is_objc_ptr(material) ? sbmat_recipe_name(r_msg2_main(material, "layer", 0, 0, 0, 0)) : nil;
+    // Also write the backdrop view itself, not only its material
+    // layer: setMaterialRecipeName: + _updateBackdropViewIfNeeded are
+    // on SBHomeScreenBackdropView in 24A446, and the backdrop owns
+    // recreating its material view -- a layer-only reload can be
+    // overwritten the next time it rebuilds. Re-assert its own
+    // current recipe name (falling back to the layer's), never a new
+    // value, and only for a recipe this apply manages. The update
+    // may replace _materialView, so re-read it before reloading.
+    bool backdropUpdated = false;
+    if (recipe && [names containsObject:recipe] && r_is_objc_ptr(backdrop) &&
+        r_responds_main(backdrop, "setMaterialRecipeName:")) {
+        NSString *own = nil;
+        if (r_responds_main(backdrop, "materialRecipeName")) {
+            uint64_t ownObj = r_msg2_main(backdrop, "materialRecipeName", 0, 0, 0, 0);
+            char buf[128] = {0};
+            if (r_is_objc_ptr(ownObj) && r_read_nsstring(ownObj, buf, sizeof(buf)) && buf[0])
+                own = @(buf);
+        }
+        uint64_t str = r_cfstr((own ?: recipe).UTF8String);
+        if (str) {
+            r_msg2_main(backdrop, "setMaterialRecipeName:", str, 0, 0, 0);
+            sbmat_cfrelease(str);
+            backdropUpdated = true;
+        }
+        if (r_responds_main(backdrop, "_updateBackdropViewIfNeeded"))
+            r_msg2_main(backdrop, "_updateBackdropViewIfNeeded", 0, 0, 0, 0);
+        material = r_ivar_value(backdrop, "_materialView");
+        recipe = r_is_objc_ptr(material) ? sbmat_recipe_name(r_msg2_main(material, "layer", 0, 0, 0, 0)) : nil;
+    }
     bool reloaded = recipe && [names containsObject:recipe] && sbmat_reload_view(material, true);
     if (r_is_objc_ptr(backdrop) && r_responds_main(backdrop, "_invalidateBackdropSnapshot"))
         r_msg2_main(backdrop, "_invalidateBackdropSnapshot", 0, 0, 0, 0);
-    printf("[SBMAT] home screen backdrop: %s via %s (scene=%d homeScreenController=%d material=%d), material %s (%s)\n",
+    printf("[SBMAT] home screen backdrop: %s via %s (scene=%d homeScreenController=%d material=%d), backdrop %s, material %s (%s)\n",
            r_is_objc_ptr(backdrop) ? "found" : "not found", via,
            r_is_objc_ptr(scene), r_is_objc_ptr(home), r_is_objc_ptr(material),
+           backdropUpdated ? "recipe re-asserted" : "not updated",
            reloaded ? "reloaded" : "not reloaded", (recipe ?: @"none yet").UTF8String);
 }
 

@@ -250,8 +250,34 @@ bool mascot_stop_in_session(void)
     }
     uint64_t view = m_dict_get(state, "view");
     if (r_is_objc_ptr(view)) {
-        uint64_t no = 0;
+        uint64_t no = 0, yes = 1;
         r_msg2_main_raw(view, "setPlaying:", &no, 1, NULL, 0, NULL, 0, NULL, 0);
+        r_msg2_main_raw(view, "setHidden:", &yes, 1, NULL, 0, NULL, 0, NULL, 0);
+        // Detach fully, not just hide: the tap recognizer (target is an
+        // invocation that re-adds the jump animation), the scene (bob
+        // animation lives on its nodes) and the view's place in the
+        // window all go, so nothing of the overlay stays reachable
+        // after the state dictionary is cleared below. A later apply
+        // builds a fresh view/window/scene.
+        if (r_responds(view, "gestureRecognizers") &&
+            r_responds(view, "removeGestureRecognizer:")) {
+            uint64_t recognizers = r_msg2_main(view, "gestureRecognizers", 0, 0, 0, 0);
+            uint64_t count = r_is_objc_ptr(recognizers)
+                ? r_msg2_main(recognizers, "count", 0, 0, 0, 0) : 0;
+            // Backwards: safe whether the array is a copy or live.
+            for (uint64_t i = count; i > 0 && count - i < 8; i--) {
+                uint64_t recognizer = r_msg2_main(recognizers, "objectAtIndex:", i - 1, 0, 0, 0);
+                if (r_is_objc_ptr(recognizer))
+                    r_msg2_main(view, "removeGestureRecognizer:", recognizer, 0, 0, 0);
+            }
+        }
+        uint64_t viewLayer = r_msg2_main(view, "layer", 0, 0, 0, 0);
+        if (r_is_objc_ptr(viewLayer) && r_responds(viewLayer, "removeAllAnimations"))
+            r_msg2_main(viewLayer, "removeAllAnimations", 0, 0, 0, 0);
+        if (r_responds(view, "removeFromSuperview"))
+            r_msg2_main(view, "removeFromSuperview", 0, 0, 0, 0);
+        if (r_responds(view, "setScene:"))
+            r_msg2_main(view, "setScene:", 0, 0, 0, 0);
     }
     uint64_t window = m_dict_get(state, "window");
     if (r_is_objc_ptr(window)) {

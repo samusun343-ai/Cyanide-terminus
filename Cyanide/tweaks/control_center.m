@@ -14,9 +14,10 @@
 
 // Same route sb_materials uses on iOS 27: UIApplication ->
 // windowSceneManager -> embeddedDisplayWindowScene ->
-// controlCenterController. sharedInstanceIfExists does not exist
-// on 27's SBControlCenterController and is only a guarded legacy
-// fallback.
+// controlCenterController. There is no fallback singleton:
+// sharedInstanceIfExists is not on SBControlCenterController in
+// 24A446 (it is on SBControlCenterCoordinator, a different object),
+// so the old guarded fallback could only ever miss.
 static uint64_t cc_controller(void)
 {
     uint64_t appCls = r_class("UIApplication");
@@ -32,13 +33,6 @@ static uint64_t cc_controller(void)
     uint64_t cc = r_is_objc_ptr(scene) &&
         r_responds_main(scene, "controlCenterController")
         ? r_msg2_main(scene, "controlCenterController", 0, 0, 0, 0) : 0;
-    if (!r_is_objc_ptr(cc)) {
-        uint64_t ccCls = r_class("SBControlCenterController");
-        cc = r_is_objc_ptr(ccCls) &&
-            r_responds_main(ccCls, "sharedInstanceIfExists")
-            ? r_msg2_main(ccCls, "sharedInstanceIfExists", 0, 0, 0, 0)
-            : 0;
-    }
     return cc;
 }
 
@@ -65,11 +59,12 @@ static void cc_diag(uint64_t cc, const char *when)
         }
     }
     printf("[CC] diag: %s controller=0x%llx isVisible=%d "
-           "isPresented=%d isPresentedOrDismissing=%d window=0x%llx "
-           "viewController=%s\n",
+           "isPresented=%d isPresentedOrDismissing=%d canBePresented=%d "
+           "window=0x%llx viewController=%s\n",
            when, (unsigned long long)cc,
            cc_bool(cc, "isVisible"), cc_bool(cc, "isPresented"),
            cc_bool(cc, "isPresentedOrDismissing"),
+           cc_bool(cc, "canBePresented"),
            (unsigned long long)window,
            vcClass[0] ? vcClass : "?");
 }
@@ -83,6 +78,22 @@ bool control_center_set_presented_in_session(bool present)
                  "window scene; nothing was changed.\n");
         return false;
     }
+    // canBePresented is on SBControlCenterController in 24A446.
+    // An explicit NO (and not already presented) means presenting
+    // cannot succeed right now; say so instead of sending and
+    // polling to a timeout. Unknown (-1, older iOS) does not gate.
+    if (present && cc_bool(cc, "canBePresented") == 0 &&
+        cc_bool(cc, "isPresented") != 1) {
+        log_user("[CC] Control Center cannot be presented right now "
+                 "(canBePresented=0); nothing was changed.\n");
+        return false;
+    }
+    // presentAnimated:completion: / dismissAnimated:completion: also
+    // exist on the controller, but with no remote-block mechanism to
+    // receive the callback, the only completion we could pass is nil
+    // -- whose safety the dump does not confirm -- and the verdict
+    // below would still need the state poll. Keep the 1-arg forms
+    // until a real completion signal exists.
     const char *sel = present ? "presentAnimated:" : "dismissAnimated:";
     if (!r_responds_main(cc, sel)) {
         log_user("[CC] %s not available on the controller; nothing "

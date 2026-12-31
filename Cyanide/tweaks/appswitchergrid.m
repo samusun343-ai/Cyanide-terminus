@@ -27,6 +27,52 @@ static uint64_t asg_instance_method(uint64_t cls, uint64_t sel)
                         cls, sel, 0, 0, 0, 0, 0, 0);
 }
 
+static double asg_double(uint64_t obj, const char *sel)
+{
+    double value = -1;
+    if (r_is_objc_ptr(obj) && r_responds(obj, sel))
+        r_msg2_main_struct_ret(obj, sel, &value, sizeof(value),
+                               NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+    return value;
+}
+
+// Diag-read the grid/deck metrics on SBAppSwitcherSettings
+// (gridSwitcherPageScale, the four grid spacings, deckSwitcherPageScale
+// -- all Td, writable, 24A446). Read-only on purpose: no confirmed
+// phone-width target values or settings surface exist yet, and writing
+// invented iPad metrics is the half-applied risk. This log is the
+// measurement a later write (with captured originals + restore) needs.
+// Route matches stage_manager: _switcherController.settings, with
+// SBDefaults.appSwitcherSettings as fallback.
+static void asg_diag_grid_metrics(void)
+{
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = r_is_objc_ptr(appCls)
+        ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    uint64_t switcher = r_is_objc_ptr(app) && r_responds(app, "_switcherController")
+        ? r_msg2_main(app, "_switcherController", 0, 0, 0, 0) : 0;
+    uint64_t settings = r_is_objc_ptr(switcher) && r_responds(switcher, "settings")
+        ? r_msg2_main(switcher, "settings", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(settings)) {
+        uint64_t defaultsCls = r_class("SBDefaults");
+        uint64_t defaults = r_is_objc_ptr(defaultsCls) &&
+            r_responds(defaultsCls, "localDefaults")
+            ? r_msg2_main(defaultsCls, "localDefaults", 0, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(defaults) && r_responds(defaults, "appSwitcherSettings"))
+            settings = r_msg2_main(defaults, "appSwitcherSettings", 0, 0, 0, 0);
+    }
+    printf("[ASG] diag: settings=0x%llx gridPageScale=%.4f deckPageScale=%.4f "
+           "gridHSpacingP=%.2f gridHSpacingL=%.2f "
+           "gridVSpacingP=%.2f gridVSpacingL=%.2f\n",
+           (unsigned long long)settings,
+           asg_double(settings, "gridSwitcherPageScale"),
+           asg_double(settings, "deckSwitcherPageScale"),
+           asg_double(settings, "gridSwitcherHorizontalInterpageSpacingPortrait"),
+           asg_double(settings, "gridSwitcherHorizontalInterpageSpacingLandscape"),
+           asg_double(settings, "gridSwitcherVerticalNaturalSpacingPortrait"),
+           asg_double(settings, "gridSwitcherVerticalNaturalSpacingLandscape"));
+}
+
 bool appswitchergrid_apply_in_session(void)
 {
     uint64_t settingsCls = r_class("SBAppSwitcherSettings");
@@ -52,6 +98,8 @@ bool appswitchergrid_apply_in_session(void)
         log_user("[ASG] Grid App Switcher methods were not found.\n");
         return false;
     }
+
+    asg_diag_grid_metrics();
 
     uint64_t return2Imp = r_dlsym_call(R_TIMEOUT, "method_getImplementation",
                                        dockUpdateModeMethod, 0, 0, 0, 0, 0, 0, 0);

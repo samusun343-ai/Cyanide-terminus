@@ -21,6 +21,17 @@
 // NULL shows the SpringBoard root settings.
 bool sb_internal_settings_show_in_session(const char *domainClassName);
 bool sb_internal_settings_hide_in_session(void);
+// PTDomain curation Phase A: read-only probe. Reads the 29 curated
+// properties in pt_domain_catalog.h from their live settings objects
+// (+[<Domain> rootSettings], or SBPrototypeController.rootSettings
+// for the root entry) and logs "[PTCUR] <domain>.<child>.<prop>=
+// <value> rootClass=<name> targetClass=<name>" per property, plus a
+// read/missing summary. Sends no setter and writes nothing; a
+// missing class/child/getter is logged as missing, never guessed.
+// Returns true when at least one curated property was read. Whether
+// +rootSettings returns the object SpringBoard actually consumes is
+// exactly what this probe's log is meant to settle on device.
+bool sb_internal_pt_curated_probe_in_session(void);
 void sb_internal_settings_forget_remote_state(void);
 
 // Screen Time settings (24A446, user request 2026-12-30): real

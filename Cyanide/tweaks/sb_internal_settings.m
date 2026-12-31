@@ -22,6 +22,7 @@
 //
 
 #import "sb_internal_settings.h"
+#import "pt_domain_catalog.h"
 #import "remote_objc.h"
 #import "../LogTextView.h"
 #import "../TaskRop/RemoteCall.h"
@@ -313,6 +314,97 @@ void sb_internal_settings_forget_remote_state(void)
     // State lives in SpringBoard; nothing app-side to forget.
 }
 
+// PTDomain curation Phase A (read-only): resolve each curated
+// property's live settings object and read it back. No setter is
+// ever sent from here; see pt_domain_catalog.h for the 29-property
+// set and what was deliberately excluded.
+static uint64_t sbis_pt_curated_root(const char *domainClassName)
+{
+    if (domainClassName && domainClassName[0]) {
+        uint64_t domainCls = r_class(domainClassName);
+        if (!r_is_objc_ptr(domainCls) ||
+            !r_responds(domainCls, "rootSettings")) return 0;
+        uint64_t root = r_msg2_main(domainCls, "rootSettings", 0, 0, 0, 0);
+        return r_is_objc_ptr(root) ? root : 0;
+    }
+    uint64_t controllerCls = r_class("SBPrototypeController");
+    uint64_t controller = r_is_objc_ptr(controllerCls) &&
+                          r_responds(controllerCls, "sharedInstance")
+        ? r_msg2_main(controllerCls, "sharedInstance", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(controller) ||
+        !r_responds(controller, "rootSettings")) return 0;
+    uint64_t root = r_msg2_main(controller, "rootSettings", 0, 0, 0, 0);
+    return r_is_objc_ptr(root) ? root : 0;
+}
+
+bool sb_internal_pt_curated_probe_in_session(void)
+{
+    size_t total = pt_curated_property_count();
+    size_t read = 0, missing = 0;
+    printf("[PTCUR] probe start: %zu curated properties (read-only)\n",
+           total);
+    for (size_t i = 0; i < total; i++) {
+        const PTCuratedProperty *entry = pt_curated_property_at(i);
+        const char *domain = entry->domainClassName[0]
+            ? entry->domainClassName : "SBRootSettings";
+        uint64_t root = sbis_pt_curated_root(entry->domainClassName);
+        char rootClass[128] = "";
+        sbis_class_name(root, rootClass, sizeof(rootClass));
+        uint64_t target = root;
+        if (target && entry->child) {
+            target = r_responds(target, entry->child)
+                ? r_msg2_main(target, entry->child, 0, 0, 0, 0) : 0;
+            if (!r_is_objc_ptr(target)) target = 0;
+        }
+        char targetClass[128] = "";
+        sbis_class_name(target, targetClass, sizeof(targetClass));
+        if (!target || !r_responds(target, entry->property)) {
+            missing++;
+            printf("[PTCUR] %s.%s%s%s=missing rootClass=%s "
+                   "targetClass=%s\n",
+                   domain, entry->child ? entry->child : "",
+                   entry->child ? "." : "", entry->property,
+                   rootClass[0] ? rootClass : "(none)",
+                   targetClass[0] ? targetClass : "(none)");
+            continue;
+        }
+        if (entry->type == 'd') {
+            double value = 0;
+            if (!r_msg2_main_struct_ret(target, entry->property,
+                                        &value, sizeof(value),
+                                        NULL, 0, NULL, 0, NULL, 0,
+                                        NULL, 0)) {
+                missing++;
+                printf("[PTCUR] %s.%s%s%s=missing (double read failed) "
+                       "rootClass=%s targetClass=%s\n",
+                       domain, entry->child ? entry->child : "",
+                       entry->child ? "." : "", entry->property,
+                       rootClass, targetClass);
+                continue;
+            }
+            read++;
+            printf("[PTCUR] %s.%s%s%s=%g rootClass=%s targetClass=%s\n",
+                   domain, entry->child ? entry->child : "",
+                   entry->child ? "." : "", entry->property, value,
+                   rootClass, targetClass);
+        } else {
+            uint64_t value = r_msg2_main(target, entry->property,
+                                         0, 0, 0, 0);
+            read++;
+            printf("[PTCUR] %s.%s%s%s=%d rootClass=%s targetClass=%s\n",
+                   domain, entry->child ? entry->child : "",
+                   entry->child ? "." : "", entry->property,
+                   (value & 0xff) ? 1 : 0, rootClass, targetClass);
+        }
+    }
+    printf("[PTCUR] probe done: read=%zu missing=%zu total=%zu\n",
+           read, missing, total);
+    log_user("[PTCUR] Curated PTDomain probe: read %zu of %zu "
+             "properties (read-only; see log for values).\n",
+             read, total);
+    return read > 0;
+}
+
 // Build a PTModule from a PTSettings object's own key structure.
 // This is the foundation the daemon normally provides through
 // PTDomainServer/PTUIEditingServer proxy definitions; in-process we
@@ -430,45 +522,8 @@ static uint64_t sbis_build_module(uint64_t settings)
 //     equivalent (flat key rows, no domain grouping, no typed rows
 //     from settingsControllerModule) and is only a last fallback,
 //     announced in the log.
-static const char *const sbis_domain_class_names[] = {
-    "CSLockScreenDomain", "NCUNUIKitPrototypeDomain",
-    "SBActionHardwareButtonDomain", "SBAlwaysOnDomain",
-    "SBAmbientDomain", "SBAppSwitcherDomain",
-    "SBApplicationSceneRemovalAnimationDomain", "SBAssistantIslandDomain",
-    "SBBannerTransitionDomain", "SBCameraHardwareButtonDomain",
-    "SBCaptureApplicationDomain", "SBCaptureButtonDomain",
-    "SBDeviceMotionEffectDomain", "SBDynamicFlashlightDomain",
-    "SBElasticHUDDomain", "SBExternalDisplaySettingsDomain",
-    "SBFHomeGrabberDomain", "SBFLegibilityDomain", "SBFSiriDomain",
-    "SBFTodayGestureDomain", "SBFWakeAnimationDomain",
-    "SBHCredenzaDomain", "SBHDisplayDomain", "SBHFloatingDockDomain",
-    "SBHHomeScreenDomain", "SBHUDDomain",
-    "SBHardwareButtonHintPrototypeDomain", "SBHomeGestureDomain",
-    "SBIdleTimerDomain", "SBInCallDomain",
-    "SBIndirectPanGestureDomain", "SBInteractiveScreenshotDomain",
-    "SBLiveActivityDomain", "SBMedusaDomain", "SBMenuBarDomain",
-    "SBPIPSettingsDomain", "SBProximityDomain", "SBReachabilityDomain",
-    "SBRecordingIndicatorDomain", "SBScreenLongevityDomain",
-    "SBScreenSharingOverlayUIDomain", "SBSpotlightDomain",
-    "SBSystemActionDomain", "SBSystemAnimationDomain",
-    "SBSystemApertureDomain", "SBSystemGesturesDomain",
-    "SBSystemNotesSettingsDomain", "SBSystemUISceneDomain",
-    "_TtC5UIKit20PocketSettingsDomain",
-    "_TtC5UIKit24_UIToolbarSettingsDomain",
-    "_TtC5UIKit30_UINavigationBarSettingsDomain",
-    "_TtC5UIKit31_UITabCrossFadeTransitionDomain",
-    "_TtC5UIKit31_UIZoomTransitionSettingsDomain",
-    "_TtC5UIKit32_UIFlexInteractionSettingsDomain",
-    "_TtC5UIKit32_UITabBarAnimationSettingsDomain",
-    "_TtC5UIKit35_UIDismissInteractionSettingsDomain",
-    "_UIActivityIndicatorSettingsDomain", "_UIButtonSettingsDomain",
-    "_UIDictationSettingsDomain", "_UIFluidNavigationTransitionsDomain",
-    "_UIFluidSliderSettingsDomain", "_UIHDRSettingsDomain",
-    "_UIKBFeedbackGeneratorDomain", "_UIPointerSettingsDomain",
-    "_UISceneLiveResizePrototypeSettingsDomain",
-    "_UITopSearchTransitionDomain", "_UITypeSelectTimeoutSettingsDomain",
-    "_UIWindowSceneActivationSettingsDomain",
-};
+// Domain class names live in pt_domain_catalog.m (single source
+// shared with the Settings picker); registration iterates it below.
 
 // Returns the settingsEditingModule, or 0. domainServer/editingServer
 // are returned through the out params so the caller can retain them
@@ -493,14 +548,12 @@ static uint64_t sbis_build_daemon_module(const char *domainClassName,
     // Register domains the way the XPC clients do, but in-process:
     // PTDomain _sharedInstance -> _domainInfo -> registerDomainWithInfo:.
     uint64_t attempted = 0, registered = 0;
-    const char *single[] = {domainClassName, NULL};
-    const char *const *names = (domainClassName && domainClassName[0])
-        ? single : sbis_domain_class_names;
-    uint64_t nameCount = (domainClassName && domainClassName[0])
-        ? 1 : sizeof(sbis_domain_class_names) /
-                  sizeof(sbis_domain_class_names[0]);
+    bool singleDomain = domainClassName && domainClassName[0];
+    uint64_t nameCount = singleDomain ? 1 : pt_domain_catalog_count();
     for (uint64_t i = 0; i < nameCount; i++) {
-        uint64_t cls = r_class(names[i]);
+        const char *name = singleDomain ? domainClassName
+                                        : pt_domain_catalog_at(i)->className;
+        uint64_t cls = r_class(name);
         if (!r_is_objc_ptr(cls)) continue;
         attempted++;
         uint64_t domain = r_responds(cls, "_sharedInstance")

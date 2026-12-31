@@ -368,6 +368,19 @@ bool livewp_stop_in_session(void)
                      g_livewp_home_layer, g_livewp_lock_layer);
     (void)livewp_reacquire_state();
     if (!g_livewp_configured) {
+        // Partial published state (layers without a player) never
+        // reacquires; still detach whatever it left in the windows
+        // instead of reporting stopped with layers attached.
+        uint64_t dict = livewp_state_dict();
+        if (dict) {
+            uint64_t homeLayer = livewp_dict_get(dict, "homeLayer");
+            uint64_t lockLayer = livewp_dict_get(dict, "lockLayer");
+            if (r_is_objc_ptr(homeLayer))
+                r_msg2_main(homeLayer, "removeFromSuperlayer", 0, 0, 0, 0);
+            if (r_is_objc_ptr(lockLayer))
+                r_msg2_main(lockLayer, "removeFromSuperlayer", 0, 0, 0, 0);
+            livewp_clear_published_state();
+        }
         LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][stop] end ok=1 reason=not-configured total=%llums\n",
                          livewp_elapsed_ms_since(startUs));
         r_settle_us(oldSettleUS);
@@ -377,10 +390,23 @@ bool livewp_stop_in_session(void)
     if (r_is_objc_ptr(g_livewp_player))
         r_msg2_main(g_livewp_player, "pause", 0, 0, 0, 0);
 
-    if (r_is_objc_ptr(g_livewp_home_layer))
+    // Hide, then detach: neither layer stays in its SpringBoard window.
+    if (r_is_objc_ptr(g_livewp_home_layer)) {
+        r_msg2_main(g_livewp_home_layer, "setHidden:", 1, 0, 0, 0);
         r_msg2_main(g_livewp_home_layer, "removeFromSuperlayer", 0, 0, 0, 0);
-    if (r_is_objc_ptr(g_livewp_lock_layer))
+    }
+    if (r_is_objc_ptr(g_livewp_lock_layer)) {
+        r_msg2_main(g_livewp_lock_layer, "setHidden:", 1, 0, 0, 0);
         r_msg2_main(g_livewp_lock_layer, "removeFromSuperlayer", 0, 0, 0, 0);
+    }
+    // Stop looping and drop the item so buffering/decoding ends with
+    // stop, not whenever the state dictionary happens to deallocate.
+    // After layer detach, so clearing the item cannot flash a frame.
+    if (r_is_objc_ptr(g_livewp_looper) && r_responds(g_livewp_looper, "disableLooping"))
+        r_msg2_main(g_livewp_looper, "disableLooping", 0, 0, 0, 0);
+    if (r_is_objc_ptr(g_livewp_player) &&
+        r_responds(g_livewp_player, "replaceCurrentItemWithPlayerItem:"))
+        r_msg2_main(g_livewp_player, "replaceCurrentItemWithPlayerItem:", 0, 0, 0, 0);
 
     livewp_clear_published_state();
     livewp_cleanup();
@@ -881,6 +907,17 @@ static bool livewp_attach_and_play(void)
 
 static void livewp_cleanup(void)
 {
+    // Safety net for the attach-failure path (stop already detached):
+    // a partially attached layer must not stay in a SpringBoard window
+    // after its globals are zeroed. Idempotent when already detached.
+    if (r_is_objc_ptr(g_livewp_home_layer)) {
+        r_msg2_main(g_livewp_home_layer, "setHidden:", 1, 0, 0, 0);
+        r_msg2_main(g_livewp_home_layer, "removeFromSuperlayer", 0, 0, 0, 0);
+    }
+    if (r_is_objc_ptr(g_livewp_lock_layer)) {
+        r_msg2_main(g_livewp_lock_layer, "setHidden:", 1, 0, 0, 0);
+        r_msg2_main(g_livewp_lock_layer, "removeFromSuperlayer", 0, 0, 0, 0);
+    }
     // Restore the audio category saved at create time (options 0: the
     // mixWithOthers bit was ours). Runs on stop and on attach failure.
     if (g_livewp_orig_audio_category) {

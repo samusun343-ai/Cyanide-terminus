@@ -62,6 +62,7 @@
 #import "tweaks/shylabels.h"
 #import "tweaks/cozybadges.h"
 #import "tweaks/sb_internal_settings.h"
+#import "tweaks/pt_domain_catalog.h"
 #import "tweaks/stage_manager.h"
 #import "tweaks/test_recipes.h"
 #import "tweaks/trash_ghost.h"
@@ -908,6 +909,7 @@ static bool settings_screentime_run_pending(void)
     return ok;
 }
 static NSString * const kSettingsSBInternalHideAction = @"SBInternalHideAction";
+static NSString * const kSettingsSBInternalPTProbeAction = @"SBInternalPTProbeAction";
 static NSString * const kSettingsTestRecipeAction = @"TestRecipeAction";
 static NSString * const kSettingsTrashGhostProbeAction = @"TrashGhostProbeAction";
 static NSString * const kSettingsXPCProbeAction = @"XPCProbeAction";
@@ -11880,6 +11882,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runScreenTimeUnblock = [scopedActionKeys containsObject:kSettingsScreenTimeUnblockAction];
             BOOL runScreenTimeSettings = [scopedActionKeys containsObject:kSettingsScreenTimeSettingsAction];
             BOOL runSBInternalHide = [scopedActionKeys containsObject:kSettingsSBInternalHideAction];
+            BOOL runPTDomainProbe = [scopedActionKeys containsObject:kSettingsSBInternalPTProbeAction];
             BOOL runTestRecipe = [scopedActionKeys containsObject:kSettingsTestRecipeAction];
             BOOL runTrashGhostProbe = [scopedActionKeys containsObject:kSettingsTrashGhostProbeAction];
             BOOL runXPCProbe = [scopedActionKeys containsObject:kSettingsXPCProbeAction];
@@ -11921,7 +11924,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL cleanupDisabledSpringBoardTweaks = settings_disabled_applied_springboard_cleanup_needed(d);
             NSSet<NSString *> *scopedKeys = pendingOnly ? settings_run_only_keys() : nil;
             BOOL undoDarkTweaks = settings_dark_tweaks_undo_needed(d, scopedKeys);
-            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings || runSBInternalHide || runTestRecipe || runTrashGhostProbe || runHiddenProbe || runNetwork || runXPCProbe || runCCPresent || runCCDismiss || runDevModeProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
+            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings || runSBInternalHide || runPTDomainProbe || runTestRecipe || runTrashGhostProbe || runHiddenProbe || runNetwork || runXPCProbe || runCCPresent || runCCDismiss || runDevModeProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
             BOOL needsSpringBoard = needsSpringBoardWork || forceSpringBoardRefresh;
 
             BOOL hasRunWork = patchSandboxExt || runPowercuff || resetPowercuff || runCarPlaySiri || needsSpringBoard || terminusSelfTest;
@@ -11962,6 +11965,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runStageManagerEnable || runStageManagerDisable) total++;
             if (runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings) total++;
             if (runSBInternalHide) total++;
+            if (runPTDomainProbe) total++;
             if (runTestRecipe) total++;
             if (runTrashGhostProbe) total++;
             if (runXPCProbe) total++;
@@ -12011,6 +12015,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             if (runScreenTimeUnblock) [enabledTweaks addObject:@"screentime-unblock"];
             if (runScreenTimeSettings) [enabledTweaks addObject:@"screentime-settings"];
             if (runSBInternalHide) [enabledTweaks addObject:@"sb-internal-hide"];
+            if (runPTDomainProbe) [enabledTweaks addObject:@"ptdomain-probe"];
             if (runTestRecipe) [enabledTweaks addObject:@"test-recipe"];
             if (runTrashGhostProbe) [enabledTweaks addObject:@"trash-ghost-probe"];
             if (runXPCProbe) [enabledTweaks addObject:@"xpc-probe"];
@@ -12986,6 +12991,13 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                         settings_mark_tweak_applied(kSettingsSBInternalSettingsEnabled, NO);
                         printf("[SBINTERNAL] scoped hide result=%d\n", ok);
                         if (!ok) [runWarnings addObject:@"SB Internal Settings"];
+                    }
+
+                    if (runPTDomainProbe) {
+                        settings_progress(&step, total, "Probing curated PTDomain properties");
+                        bool ok = sb_internal_pt_curated_probe_in_session();
+                        printf("[PTCUR] scoped probe result=%d\n", ok);
+                        if (!ok) [runWarnings addObject:@"PTDomain Probe"];
                     }
 
                     if (runTestRecipe) {
@@ -19250,19 +19262,74 @@ static const NSInteger kPasscodePreviewRow = 1;
     ];
 }
 
+- (void)selectSBInternalDomain:(NSString *)domain
+{
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    [d setObject:domain ?: @"" forKey:kSettingsSBInternalDomain];
+    [d synchronize];
+    settings_schedule_live_apply_for_key(kSettingsSBInternalDomain);
+    [self reloadSectionOrAll:SectionSBInternalSettings];
+}
+
 - (NSArray<NSDictionary *> *)sbInternalSettingsRows
 {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     NSString *domain = [d stringForKey:kSettingsSBInternalDomain];
-    return @[
+    NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
+    [rows addObject:
         @{ @"kind": @"info", @"title": @"SpringBoard Internal Settings",
-           @"subtitle": @"SpringBoard's own prototype/internal settings UI (SBPrototypeController + PTUISettingsController from the real SpringBoard binary). Enable the tweak to show it; disable to hide it." },
+           @"subtitle": @"SpringBoard's own prototype/internal settings UI (SBPrototypeController + PTUISettingsController from the real SpringBoard binary). Enable the tweak to show it; disable to hide it." }];
+    // Curated PTDomain group (Phase A, read-only): the legible subset
+    // from pt_domain_catalog.h, listed first so the default root page
+    // is not the whole story. Rows only select a domain; the probe
+    // reads the 29 curated properties back and logs them. No curated
+    // value is written in this phase.
+    [rows addObject:
+        @{ @"kind": @"info", @"title": @"Curated PTDomain properties (read-only)",
+           @"subtitle": [NSString stringWithFormat:
+               @"%zu confirmed properties across the domains below. "
+               @"Probe reads their live values into the log and changes "
+               @"nothing; selecting a curated domain only chooses which "
+               @"domain Open shows. Toggles come later, after the probe "
+               @"log confirms the read path on this device.",
+               pt_curated_property_count()] }];
+    [rows addObject:
+        @{ @"kind": @"button", @"title": @"Probe Curated Properties (read-only)",
+           @"action": @"sbinternal-ptprobe" }];
+    NSMutableArray<NSString *> *curatedDomains = [NSMutableArray array];
+    for (size_t i = 0; i < pt_curated_property_count(); i++) {
+        NSString *name = [NSString stringWithUTF8String:
+            pt_curated_property_at(i)->domainClassName];
+        if (![curatedDomains containsObject:name])
+            [curatedDomains addObject:name];
+    }
+    for (NSString *name in curatedDomains) {
+        NSMutableArray<NSString *> *properties = [NSMutableArray array];
+        for (size_t i = 0; i < pt_curated_property_count(); i++) {
+            const PTCuratedProperty *entry = pt_curated_property_at(i);
+            if ([name isEqualToString:
+                    [NSString stringWithUTF8String:entry->domainClassName]])
+                [properties addObject:
+                    [NSString stringWithUTF8String:entry->property]];
+        }
+        NSString *friendly = [NSString stringWithUTF8String:
+            pt_domain_display_name(name.UTF8String)];
+        [rows addObject:
+            @{ @"kind": @"button",
+               @"title": [NSString stringWithFormat:@"Curated: %@", friendly],
+               @"subtitle": [NSString stringWithFormat:@"%@%@",
+                   name.length ? [name stringByAppendingString:@" \u2014 "] : @"",
+                   [properties componentsJoinedByString:@", "]],
+               @"action": [@"sbinternal-curated:" stringByAppendingString:name] }];
+    }
+    [rows addObjectsFromArray:@[
         @{ @"kind": @"button", @"title": @"Open SpringBoard Internal Settings", @"action": @"sbinternal-show" },
         @{ @"kind": @"button", @"title": @"Close SpringBoard Internal Settings", @"action": @"sbinternal-hide" },
         @{ @"kind": @"info", @"title": @"Domain",
            @"subtitle": domain.length ? domain : @"SpringBoard root settings" },
         @{ @"kind": @"button", @"title": @"Choose domain\u2026", @"action": @"sbinternal-domain" },
-    ];
+    ]];
+    return rows;
 }
 
 - (NSArray<NSDictionary *> *)stageManagerRows
@@ -19965,57 +20032,84 @@ static const NSInteger kPasscodePreviewRow = 1;
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
+// Grouped domain picker: Curated / SpringBoard / Other frameworks /
+// UIKit in SpringBoard, all from pt_domain_catalog.h (the same table
+// SpringBoard-side registration iterates). group -1 means Curated
+// (root plus every domain with curated properties); otherwise it is
+// a PTDomainGroup. Unknown names still fall back to root settings
+// on the SpringBoard side.
+- (void)presentSBInternalDomainPickerForGroup:(NSInteger)group
+{
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:group < 0 ? @"Curated Domains"
+            : [NSString stringWithUTF8String:
+                  pt_domain_group_title((PTDomainGroup)group)]
+                         message:nil
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    void (^addDomain)(NSString *) = ^(NSString *domain) {
+        NSString *title = domain;
+        if (group < 0 && domain.length) {
+            title = [NSString stringWithFormat:@"%s (%@)",
+                pt_domain_display_name(domain.UTF8String), domain];
+        } else if (!domain.length) {
+            title = @"SpringBoard root settings";
+        }
+        [sheet addAction:[UIAlertAction
+            actionWithTitle:title
+                      style:UIAlertActionStyleDefault
+                    handler:^(UIAlertAction *a) {
+            (void)a;
+            [weakSelf selectSBInternalDomain:domain];
+        }]];
+    };
+    if (group < 0) addDomain(@"");
+    for (size_t i = 0; i < pt_domain_catalog_count(); i++) {
+        const PTDomainInfo *info = pt_domain_catalog_at(i);
+        if (group < 0 ? !info->curated : info->group != (PTDomainGroup)group)
+            continue;
+        addDomain([NSString stringWithUTF8String:info->className]);
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    UIPopoverPresentationController *pop = sheet.popoverPresentationController;
+    if (pop) {
+        pop.sourceView = self.view;
+        pop.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+        pop.permittedArrowDirections = 0;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
 - (void)presentSBInternalDomainPicker
 {
-    // All PTDomain subclasses found in the iOS 27.0.1 (24A446)
-    // binaries: 69 total (SpringBoard 38, CoverSheet 1,
-    // SpringBoardFoundation 5, SpringBoardHome 4, UIKitCore 20,
-    // UserNotificationsUIKit 1), minus _SBTestRecipeDomain whose
-    // settings are empty. UIKit domains only affect UIKit inside
-    // SpringBoard; their Swift settings rendering is unverified.
-    // Unknown names fall back to root settings.
-    NSArray<NSString *> *domains = @[
-        @"",
-        @"CSLockScreenDomain", @"NCUNUIKitPrototypeDomain", @"SBActionHardwareButtonDomain",
-        @"SBAlwaysOnDomain", @"SBAmbientDomain", @"SBAppSwitcherDomain",
-        @"SBApplicationSceneRemovalAnimationDomain", @"SBAssistantIslandDomain", @"SBBannerTransitionDomain",
-        @"SBCameraHardwareButtonDomain", @"SBCaptureApplicationDomain", @"SBCaptureButtonDomain",
-        @"SBDeviceMotionEffectDomain", @"SBDynamicFlashlightDomain", @"SBElasticHUDDomain",
-        @"SBExternalDisplaySettingsDomain", @"SBFHomeGrabberDomain", @"SBFLegibilityDomain",
-        @"SBFSiriDomain", @"SBFTodayGestureDomain", @"SBFWakeAnimationDomain",
-        @"SBHCredenzaDomain", @"SBHDisplayDomain", @"SBHFloatingDockDomain",
-        @"SBHHomeScreenDomain", @"SBHUDDomain", @"SBHardwareButtonHintPrototypeDomain",
-        @"SBHomeGestureDomain", @"SBIdleTimerDomain", @"SBInCallDomain",
-        @"SBIndirectPanGestureDomain", @"SBInteractiveScreenshotDomain", @"SBLiveActivityDomain",
-        @"SBMedusaDomain", @"SBMenuBarDomain", @"SBPIPSettingsDomain",
-        @"SBProximityDomain", @"SBReachabilityDomain", @"SBRecordingIndicatorDomain",
-        @"SBScreenLongevityDomain", @"SBScreenSharingOverlayUIDomain", @"SBSpotlightDomain",
-        @"SBSystemActionDomain", @"SBSystemAnimationDomain", @"SBSystemApertureDomain",
-        @"SBSystemGesturesDomain", @"SBSystemNotesSettingsDomain", @"SBSystemUISceneDomain",
-        @"_TtC5UIKit20PocketSettingsDomain", @"_TtC5UIKit24_UIToolbarSettingsDomain", @"_TtC5UIKit30_UINavigationBarSettingsDomain",
-        @"_TtC5UIKit31_UITabCrossFadeTransitionDomain", @"_TtC5UIKit31_UIZoomTransitionSettingsDomain", @"_TtC5UIKit32_UIFlexInteractionSettingsDomain",
-        @"_TtC5UIKit32_UITabBarAnimationSettingsDomain", @"_TtC5UIKit35_UIDismissInteractionSettingsDomain", @"_UIActivityIndicatorSettingsDomain",
-        @"_UIButtonSettingsDomain", @"_UIDictationSettingsDomain", @"_UIFluidNavigationTransitionsDomain",
-        @"_UIFluidSliderSettingsDomain", @"_UIHDRSettingsDomain", @"_UIKBFeedbackGeneratorDomain",
-        @"_UIPointerSettingsDomain", @"_UISceneLiveResizePrototypeSettingsDomain", @"_UITopSearchTransitionDomain",
-        @"_UITypeSelectTimeoutSettingsDomain", @"_UIWindowSceneActivationSettingsDomain",
-    ];
     UIAlertController *sheet = [UIAlertController
         alertControllerWithTitle:@"Internal Settings Domain" message:nil
                   preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
-    for (NSString *domain in domains) {
+    NSUInteger curatedCount = 1; // root
+    NSUInteger groupCounts[PTDomainGroupCount] = {0};
+    for (size_t i = 0; i < pt_domain_catalog_count(); i++) {
+        const PTDomainInfo *info = pt_domain_catalog_at(i);
+        if (info->curated) curatedCount++;
+        groupCounts[info->group]++;
+    }
+    void (^addGroup)(NSString *, NSInteger) =
+        ^(NSString *title, NSInteger group) {
         [sheet addAction:[UIAlertAction
-            actionWithTitle:domain.length ? domain : @"SpringBoard root settings"
+            actionWithTitle:title
                       style:UIAlertActionStyleDefault
                     handler:^(UIAlertAction *a) {
             (void)a;
-            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-            [d setObject:domain forKey:kSettingsSBInternalDomain];
-            [d synchronize];
-            settings_schedule_live_apply_for_key(kSettingsSBInternalDomain);
-            [weakSelf reloadSectionOrAll:SectionSBInternalSettings];
+            [weakSelf presentSBInternalDomainPickerForGroup:group];
         }]];
+    };
+    addGroup([NSString stringWithFormat:@"Curated (%lu)",
+                 (unsigned long)curatedCount], -1);
+    for (NSInteger group = 0; group < PTDomainGroupCount; group++) {
+        addGroup([NSString stringWithFormat:@"%s (%lu)",
+                     pt_domain_group_title((PTDomainGroup)group),
+                     (unsigned long)groupCounts[group]], group);
     }
     [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel"
                                               style:UIAlertActionStyleCancel handler:nil]];
@@ -25890,6 +25984,28 @@ void cyanide_present_contact(UIViewController *host)
             [self presentTestRecipePicker];
         } else if ([row[@"action"] isEqualToString:@"sbinternal-domain"]) {
             [self presentSBInternalDomainPicker];
+        } else if ([row[@"action"] hasPrefix:@"sbinternal-curated:"]) {
+            // Selecting a curated domain only chooses which domain
+            // Open shows (live-applies if already enabled, exactly
+            // like the picker); it writes no curated value.
+            [self selectSBInternalDomain:
+                [row[@"action"] substringFromIndex:
+                    @"sbinternal-curated:".length]];
+        } else if ([row[@"action"] isEqualToString:@"sbinternal-ptprobe"]) {
+            printf("[PTCUR] probe requested (rcReady=%d)\n",
+                   g_springboard_rc_ready);
+            if (!g_springboard_rc_ready) {
+                settings_run_pending_actions_for_keys(
+                    [NSSet setWithObject:kSettingsSBInternalPTProbeAction]);
+            } else {
+                dispatch_async(dispatch_get_global_queue(0, 0), ^{
+                    @synchronized (settings_rc_lock()) {
+                        if (!g_springboard_rc_ready) return;
+                        bool ok = sb_internal_pt_curated_probe_in_session();
+                        printf("[PTCUR] probe result=%d\n", ok);
+                    }
+                });
+            }
         } else if ([row[@"action"] isEqualToString:@"settings-open-developer"]) {
             // Root id confirmed in the 24A446 DeveloperSettings bundle binary.
             [self openSettingsPageWithURLString:@"prefs:root=DEVELOPER_SETTINGS"

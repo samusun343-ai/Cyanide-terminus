@@ -603,13 +603,34 @@ static bool lg_stop_locked(uint64_t iconView)
         snprintf(key, sizeof(key), "view%d", s);
         uint64_t view = lg_dict_get(state, key);
         if (r_is_objc_ptr(view)) {
+            // Hide, drop the pulse animation, then detach: no state
+            // view stays in the icon view after stop.
+            r_msg2_main(view, "setHidden:", 1, 0, 0, 0);
+            uint64_t layer = r_msg2_main(view, "layer", 0, 0, 0, 0);
+            if (r_is_objc_ptr(layer) && r_responds(layer, "removeAllAnimations"))
+                r_msg2_main(layer, "removeAllAnimations", 0, 0, 0, 0);
             r_msg2_main(view, "removeFromSuperview", 0, 0, 0, 0);
         }
         snprintf(key, sizeof(key), "player%d", s);
         uint64_t player = lg_dict_get(state, key);
         if (r_is_objc_ptr(player)) {
             r_msg2_main(player, "pause", 0, 0, 0, 0);
+            // Drop the item (after the view is detached) so decoding
+            // ends with stop instead of at dictionary deallocation.
+            if (r_responds(player, "replaceCurrentItemWithPlayerItem:"))
+                r_msg2_main(player, "replaceCurrentItemWithPlayerItem:", 0, 0, 0, 0);
         }
+        snprintf(key, sizeof(key), "looper%d", s);
+        uint64_t looper = lg_dict_get(state, key);
+        if (r_is_objc_ptr(looper) && r_responds(looper, "disableLooping")) {
+            r_msg2_main(looper, "disableLooping", 0, 0, 0, 0);
+        }
+    }
+    // A success sound already playing must not outlive stop/re-apply;
+    // removing the observers above only stops future triggers.
+    uint64_t soundPlayer = lg_dict_get(state, "soundPlayer");
+    if (r_is_objc_ptr(soundPlayer) && r_responds(soundPlayer, "stop")) {
+        r_msg2_main(soundPlayer, "stop", 0, 0, 0, 0);
     }
     uint64_t lockView = lg_dict_get(state, "origLockView");
     if (r_is_objc_ptr(lockView)) {
