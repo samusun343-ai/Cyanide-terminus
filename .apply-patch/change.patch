@@ -1,0 +1,1513 @@
+From 9f3f2a8aea1c25a735614434976aa7690f900625 Mon Sep 17 00:00:00 2001
+From: Cyanide dev <dev@localhost>
+Date: Thu, 31 Dec 2026 10:38:24 +0000
+Subject: [PATCH] ptdomain curation probe, overlay stop cleanup
+
+---
+ Cyanide/SettingsViewController.m              | 204 ++++++++++++----
+ Cyanide/tweaks/appswitchergrid.m              |  48 ++++
+ Cyanide/tweaks/control_center.m               |  35 ++-
+ Cyanide/tweaks/livewp.m                       |  41 +++-
+ Cyanide/tweaks/lockglyph.m                    |  21 ++
+ Cyanide/tweaks/mascot.m                       |  28 ++-
+ Cyanide/tweaks/pt_domain_catalog.h            |  72 ++++++
+ Cyanide/tweaks/pt_domain_catalog.m            | 215 +++++++++++++++++
+ Cyanide/tweaks/sb_internal_settings.h         |  11 +
+ Cyanide/tweaks/sb_internal_settings.m         | 145 ++++++++----
+ Cyanide/tweaks/sb_materials.m                 |  32 ++-
+ .../test_overlay_stop_cleanup.py              | 123 ++++++++++
+ .../test_ptdomain_curation.py                 | 221 ++++++++++++++++++
+ 13 files changed, 1090 insertions(+), 106 deletions(-)
+ create mode 100644 Cyanide/tweaks/pt_domain_catalog.h
+ create mode 100644 Cyanide/tweaks/pt_domain_catalog.m
+ create mode 100644 tests/overlay-stop-cleanup/test_overlay_stop_cleanup.py
+ create mode 100644 tests/ptdomain-curation/test_ptdomain_curation.py
+
+diff --git a/Cyanide/SettingsViewController.m b/Cyanide/SettingsViewController.m
+index 4438310..be86643 100644
+--- a/Cyanide/SettingsViewController.m
++++ b/Cyanide/SettingsViewController.m
+@@ -62,6 +62,7 @@
+ #import "tweaks/shylabels.h"
+ #import "tweaks/cozybadges.h"
+ #import "tweaks/sb_internal_settings.h"
++#import "tweaks/pt_domain_catalog.h"
+ #import "tweaks/stage_manager.h"
+ #import "tweaks/test_recipes.h"
+ #import "tweaks/trash_ghost.h"
+@@ -908,6 +909,7 @@ static bool settings_screentime_run_pending(void)
+     return ok;
+ }
+ static NSString * const kSettingsSBInternalHideAction = @"SBInternalHideAction";
++static NSString * const kSettingsSBInternalPTProbeAction = @"SBInternalPTProbeAction";
+ static NSString * const kSettingsTestRecipeAction = @"TestRecipeAction";
+ static NSString * const kSettingsTrashGhostProbeAction = @"TrashGhostProbeAction";
+ static NSString * const kSettingsXPCProbeAction = @"XPCProbeAction";
+@@ -11880,6 +11882,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
+             BOOL runScreenTimeUnblock = [scopedActionKeys containsObject:kSettingsScreenTimeUnblockAction];
+             BOOL runScreenTimeSettings = [scopedActionKeys containsObject:kSettingsScreenTimeSettingsAction];
+             BOOL runSBInternalHide = [scopedActionKeys containsObject:kSettingsSBInternalHideAction];
++            BOOL runPTDomainProbe = [scopedActionKeys containsObject:kSettingsSBInternalPTProbeAction];
+             BOOL runTestRecipe = [scopedActionKeys containsObject:kSettingsTestRecipeAction];
+             BOOL runTrashGhostProbe = [scopedActionKeys containsObject:kSettingsTrashGhostProbeAction];
+             BOOL runXPCProbe = [scopedActionKeys containsObject:kSettingsXPCProbeAction];
+@@ -11921,7 +11924,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
+             BOOL cleanupDisabledSpringBoardTweaks = settings_disabled_applied_springboard_cleanup_needed(d);
+             NSSet<NSString *> *scopedKeys = pendingOnly ? settings_run_only_keys() : nil;
+             BOOL undoDarkTweaks = settings_dark_tweaks_undo_needed(d, scopedKeys);
+-            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings || runSBInternalHide || runTestRecipe || runTrashGhostProbe || runHiddenProbe || runNetwork || runXPCProbe || runCCPresent || runCCDismiss || runDevModeProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
++            BOOL needsSpringBoardWork = runSBTools || runSBC || runDarkTweaks || runStatBar || runNSBar || runNiceBarLite || runAxonLite || runGravityLite || runLayoutExtras || restoreLayoutExtras || runAppSwitcherGrid || runFloatingDock || runLockedPreviews || relockPreviews || runAutoClose || runThemer || runSnowBoardLite || runLiveWP || runStageStrip || runFastLockXLite || runQuickLoader || runRepoTweaks || runLockGlyph || runSBInternal || runStageManagerEnable || runStageManagerDisable || runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings || runSBInternalHide || runPTDomainProbe || runTestRecipe || runTrashGhostProbe || runHiddenProbe || runNetwork || runXPCProbe || runCCPresent || runCCDismiss || runDevModeProbe || runMascot || runShyLabels || runCozyBadges || cleanupDisabledSpringBoardTweaks || undoDarkTweaks;
+             BOOL needsSpringBoard = needsSpringBoardWork || forceSpringBoardRefresh;
+ 
+             BOOL hasRunWork = patchSandboxExt || runPowercuff || resetPowercuff || runCarPlaySiri || needsSpringBoard || terminusSelfTest;
+@@ -11962,6 +11965,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
+             if (runStageManagerEnable || runStageManagerDisable) total++;
+             if (runScreenTimeProbe || runScreenTimeBlock || runScreenTimeUnblock || runScreenTimeSettings) total++;
+             if (runSBInternalHide) total++;
++            if (runPTDomainProbe) total++;
+             if (runTestRecipe) total++;
+             if (runTrashGhostProbe) total++;
+             if (runXPCProbe) total++;
+@@ -12011,6 +12015,7 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
+             if (runScreenTimeUnblock) [enabledTweaks addObject:@"screentime-unblock"];
+             if (runScreenTimeSettings) [enabledTweaks addObject:@"screentime-settings"];
+             if (runSBInternalHide) [enabledTweaks addObject:@"sb-internal-hide"];
++            if (runPTDomainProbe) [enabledTweaks addObject:@"ptdomain-probe"];
+             if (runTestRecipe) [enabledTweaks addObject:@"test-recipe"];
+             if (runTrashGhostProbe) [enabledTweaks addObject:@"trash-ghost-probe"];
+             if (runXPCProbe) [enabledTweaks addObject:@"xpc-probe"];
+@@ -12988,6 +12993,13 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
+                         if (!ok) [runWarnings addObject:@"SB Internal Settings"];
+                     }
+ 
++                    if (runPTDomainProbe) {
++                        settings_progress(&step, total, "Probing curated PTDomain properties");
++                        bool ok = sb_internal_pt_curated_probe_in_session();
++                        printf("[PTCUR] scoped probe result=%d\n", ok);
++                        if (!ok) [runWarnings addObject:@"PTDomain Probe"];
++                    }
++
+                     if (runTestRecipe) {
+                         settings_progress(&step, total, "Running SpringBoard test recipe");
+                         NSString *recipeClass = [d stringForKey:kSettingsTestRecipePendingClass];
+@@ -19250,19 +19262,74 @@ static const NSInteger kPasscodePreviewRow = 1;
+     ];
+ }
+ 
++- (void)selectSBInternalDomain:(NSString *)domain
++{
++    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
++    [d setObject:domain ?: @"" forKey:kSettingsSBInternalDomain];
++    [d synchronize];
++    settings_schedule_live_apply_for_key(kSettingsSBInternalDomain);
++    [self reloadSectionOrAll:SectionSBInternalSettings];
++}
++
+ - (NSArray<NSDictionary *> *)sbInternalSettingsRows
+ {
+     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+     NSString *domain = [d stringForKey:kSettingsSBInternalDomain];
+-    return @[
++    NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
++    [rows addObject:
+         @{ @"kind": @"info", @"title": @"SpringBoard Internal Settings",
+-           @"subtitle": @"SpringBoard's own prototype/internal settings UI (SBPrototypeController + PTUISettingsController from the real SpringBoard binary). Enable the tweak to show it; disable to hide it." },
++           @"subtitle": @"SpringBoard's own prototype/internal settings UI (SBPrototypeController + PTUISettingsController from the real SpringBoard binary). Enable the tweak to show it; disable to hide it." }];
++    // Curated PTDomain group (Phase A, read-only): the legible subset
++    // from pt_domain_catalog.h, listed first so the default root page
++    // is not the whole story. Rows only select a domain; the probe
++    // reads the 29 curated properties back and logs them. No curated
++    // value is written in this phase.
++    [rows addObject:
++        @{ @"kind": @"info", @"title": @"Curated PTDomain properties (read-only)",
++           @"subtitle": [NSString stringWithFormat:
++               @"%zu confirmed properties across the domains below. "
++               @"Probe reads their live values into the log and changes "
++               @"nothing; selecting a curated domain only chooses which "
++               @"domain Open shows. Toggles come later, after the probe "
++               @"log confirms the read path on this device.",
++               pt_curated_property_count()] }];
++    [rows addObject:
++        @{ @"kind": @"button", @"title": @"Probe Curated Properties (read-only)",
++           @"action": @"sbinternal-ptprobe" }];
++    NSMutableArray<NSString *> *curatedDomains = [NSMutableArray array];
++    for (size_t i = 0; i < pt_curated_property_count(); i++) {
++        NSString *name = [NSString stringWithUTF8String:
++            pt_curated_property_at(i)->domainClassName];
++        if (![curatedDomains containsObject:name])
++            [curatedDomains addObject:name];
++    }
++    for (NSString *name in curatedDomains) {
++        NSMutableArray<NSString *> *properties = [NSMutableArray array];
++        for (size_t i = 0; i < pt_curated_property_count(); i++) {
++            const PTCuratedProperty *entry = pt_curated_property_at(i);
++            if ([name isEqualToString:
++                    [NSString stringWithUTF8String:entry->domainClassName]])
++                [properties addObject:
++                    [NSString stringWithUTF8String:entry->property]];
++        }
++        NSString *friendly = [NSString stringWithUTF8String:
++            pt_domain_display_name(name.UTF8String)];
++        [rows addObject:
++            @{ @"kind": @"button",
++               @"title": [NSString stringWithFormat:@"Curated: %@", friendly],
++               @"subtitle": [NSString stringWithFormat:@"%@%@",
++                   name.length ? [name stringByAppendingString:@" \u2014 "] : @"",
++                   [properties componentsJoinedByString:@", "]],
++               @"action": [@"sbinternal-curated:" stringByAppendingString:name] }];
++    }
++    [rows addObjectsFromArray:@[
+         @{ @"kind": @"button", @"title": @"Open SpringBoard Internal Settings", @"action": @"sbinternal-show" },
+         @{ @"kind": @"button", @"title": @"Close SpringBoard Internal Settings", @"action": @"sbinternal-hide" },
+         @{ @"kind": @"info", @"title": @"Domain",
+            @"subtitle": domain.length ? domain : @"SpringBoard root settings" },
+         @{ @"kind": @"button", @"title": @"Choose domain\u2026", @"action": @"sbinternal-domain" },
+-    ];
++    ]];
++    return rows;
+ }
+ 
+ - (NSArray<NSDictionary *> *)stageManagerRows
+@@ -19965,57 +20032,84 @@ static const NSInteger kPasscodePreviewRow = 1;
+     [self presentViewController:sheet animated:YES completion:nil];
+ }
+ 
++// Grouped domain picker: Curated / SpringBoard / Other frameworks /
++// UIKit in SpringBoard, all from pt_domain_catalog.h (the same table
++// SpringBoard-side registration iterates). group -1 means Curated
++// (root plus every domain with curated properties); otherwise it is
++// a PTDomainGroup. Unknown names still fall back to root settings
++// on the SpringBoard side.
++- (void)presentSBInternalDomainPickerForGroup:(NSInteger)group
++{
++    UIAlertController *sheet = [UIAlertController
++        alertControllerWithTitle:group < 0 ? @"Curated Domains"
++            : [NSString stringWithUTF8String:
++                  pt_domain_group_title((PTDomainGroup)group)]
++                         message:nil
++                  preferredStyle:UIAlertControllerStyleActionSheet];
++    __weak typeof(self) weakSelf = self;
++    void (^addDomain)(NSString *) = ^(NSString *domain) {
++        NSString *title = domain;
++        if (group < 0 && domain.length) {
++            title = [NSString stringWithFormat:@"%s (%@)",
++                pt_domain_display_name(domain.UTF8String), domain];
++        } else if (!domain.length) {
++            title = @"SpringBoard root settings";
++        }
++        [sheet addAction:[UIAlertAction
++            actionWithTitle:title
++                      style:UIAlertActionStyleDefault
++                    handler:^(UIAlertAction *a) {
++            (void)a;
++            [weakSelf selectSBInternalDomain:domain];
++        }]];
++    };
++    if (group < 0) addDomain(@"");
++    for (size_t i = 0; i < pt_domain_catalog_count(); i++) {
++        const PTDomainInfo *info = pt_domain_catalog_at(i);
++        if (group < 0 ? !info->curated : info->group != (PTDomainGroup)group)
++            continue;
++        addDomain([NSString stringWithUTF8String:info->className]);
++    }
++    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel"
++                                              style:UIAlertActionStyleCancel handler:nil]];
++    UIPopoverPresentationController *pop = sheet.popoverPresentationController;
++    if (pop) {
++        pop.sourceView = self.view;
++        pop.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
++        pop.permittedArrowDirections = 0;
++    }
++    [self presentViewController:sheet animated:YES completion:nil];
++}
++
+ - (void)presentSBInternalDomainPicker
+ {
+-    // All PTDomain subclasses found in the iOS 27.0.1 (24A446)
+-    // binaries: 69 total (SpringBoard 38, CoverSheet 1,
+-    // SpringBoardFoundation 5, SpringBoardHome 4, UIKitCore 20,
+-    // UserNotificationsUIKit 1), minus _SBTestRecipeDomain whose
+-    // settings are empty. UIKit domains only affect UIKit inside
+-    // SpringBoard; their Swift settings rendering is unverified.
+-    // Unknown names fall back to root settings.
+-    NSArray<NSString *> *domains = @[
+-        @"",
+-        @"CSLockScreenDomain", @"NCUNUIKitPrototypeDomain", @"SBActionHardwareButtonDomain",
+-        @"SBAlwaysOnDomain", @"SBAmbientDomain", @"SBAppSwitcherDomain",
+-        @"SBApplicationSceneRemovalAnimationDomain", @"SBAssistantIslandDomain", @"SBBannerTransitionDomain",
+-        @"SBCameraHardwareButtonDomain", @"SBCaptureApplicationDomain", @"SBCaptureButtonDomain",
+-        @"SBDeviceMotionEffectDomain", @"SBDynamicFlashlightDomain", @"SBElasticHUDDomain",
+-        @"SBExternalDisplaySettingsDomain", @"SBFHomeGrabberDomain", @"SBFLegibilityDomain",
+-        @"SBFSiriDomain", @"SBFTodayGestureDomain", @"SBFWakeAnimationDomain",
+-        @"SBHCredenzaDomain", @"SBHDisplayDomain", @"SBHFloatingDockDomain",
+-        @"SBHHomeScreenDomain", @"SBHUDDomain", @"SBHardwareButtonHintPrototypeDomain",
+-        @"SBHomeGestureDomain", @"SBIdleTimerDomain", @"SBInCallDomain",
+-        @"SBIndirectPanGestureDomain", @"SBInteractiveScreenshotDomain", @"SBLiveActivityDomain",
+-        @"SBMedusaDomain", @"SBMenuBarDomain", @"SBPIPSettingsDomain",
+-        @"SBProximityDomain", @"SBReachabilityDomain", @"SBRecordingIndicatorDomain",
+-        @"SBScreenLongevityDomain", @"SBScreenSharingOverlayUIDomain", @"SBSpotlightDomain",
+-        @"SBSystemActionDomain", @"SBSystemAnimationDomain", @"SBSystemApertureDomain",
+-        @"SBSystemGesturesDomain", @"SBSystemNotesSettingsDomain", @"SBSystemUISceneDomain",
+-        @"_TtC5UIKit20PocketSettingsDomain", @"_TtC5UIKit24_UIToolbarSettingsDomain", @"_TtC5UIKit30_UINavigationBarSettingsDomain",
+-        @"_TtC5UIKit31_UITabCrossFadeTransitionDomain", @"_TtC5UIKit31_UIZoomTransitionSettingsDomain", @"_TtC5UIKit32_UIFlexInteractionSettingsDomain",
+-        @"_TtC5UIKit32_UITabBarAnimationSettingsDomain", @"_TtC5UIKit35_UIDismissInteractionSettingsDomain", @"_UIActivityIndicatorSettingsDomain",
+-        @"_UIButtonSettingsDomain", @"_UIDictationSettingsDomain", @"_UIFluidNavigationTransitionsDomain",
+-        @"_UIFluidSliderSettingsDomain", @"_UIHDRSettingsDomain", @"_UIKBFeedbackGeneratorDomain",
+-        @"_UIPointerSettingsDomain", @"_UISceneLiveResizePrototypeSettingsDomain", @"_UITopSearchTransitionDomain",
+-        @"_UITypeSelectTimeoutSettingsDomain", @"_UIWindowSceneActivationSettingsDomain",
+-    ];
+     UIAlertController *sheet = [UIAlertController
+         alertControllerWithTitle:@"Internal Settings Domain" message:nil
+                   preferredStyle:UIAlertControllerStyleActionSheet];
+     __weak typeof(self) weakSelf = self;
+-    for (NSString *domain in domains) {
++    NSUInteger curatedCount = 1; // root
++    NSUInteger groupCounts[PTDomainGroupCount] = {0};
++    for (size_t i = 0; i < pt_domain_catalog_count(); i++) {
++        const PTDomainInfo *info = pt_domain_catalog_at(i);
++        if (info->curated) curatedCount++;
++        groupCounts[info->group]++;
++    }
++    void (^addGroup)(NSString *, NSInteger) =
++        ^(NSString *title, NSInteger group) {
+         [sheet addAction:[UIAlertAction
+-            actionWithTitle:domain.length ? domain : @"SpringBoard root settings"
++            actionWithTitle:title
+                       style:UIAlertActionStyleDefault
+                     handler:^(UIAlertAction *a) {
+             (void)a;
+-            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+-            [d setObject:domain forKey:kSettingsSBInternalDomain];
+-            [d synchronize];
+-            settings_schedule_live_apply_for_key(kSettingsSBInternalDomain);
+-            [weakSelf reloadSectionOrAll:SectionSBInternalSettings];
++            [weakSelf presentSBInternalDomainPickerForGroup:group];
+         }]];
++    };
++    addGroup([NSString stringWithFormat:@"Curated (%lu)",
++                 (unsigned long)curatedCount], -1);
++    for (NSInteger group = 0; group < PTDomainGroupCount; group++) {
++        addGroup([NSString stringWithFormat:@"%s (%lu)",
++                     pt_domain_group_title((PTDomainGroup)group),
++                     (unsigned long)groupCounts[group]], group);
+     }
+     [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                               style:UIAlertActionStyleCancel handler:nil]];
+@@ -25890,6 +25984,28 @@ void cyanide_present_contact(UIViewController *host)
+             [self presentTestRecipePicker];
+         } else if ([row[@"action"] isEqualToString:@"sbinternal-domain"]) {
+             [self presentSBInternalDomainPicker];
++        } else if ([row[@"action"] hasPrefix:@"sbinternal-curated:"]) {
++            // Selecting a curated domain only chooses which domain
++            // Open shows (live-applies if already enabled, exactly
++            // like the picker); it writes no curated value.
++            [self selectSBInternalDomain:
++                [row[@"action"] substringFromIndex:
++                    @"sbinternal-curated:".length]];
++        } else if ([row[@"action"] isEqualToString:@"sbinternal-ptprobe"]) {
++            printf("[PTCUR] probe requested (rcReady=%d)\n",
++                   g_springboard_rc_ready);
++            if (!g_springboard_rc_ready) {
++                settings_run_pending_actions_for_keys(
++                    [NSSet setWithObject:kSettingsSBInternalPTProbeAction]);
++            } else {
++                dispatch_async(dispatch_get_global_queue(0, 0), ^{
++                    @synchronized (settings_rc_lock()) {
++                        if (!g_springboard_rc_ready) return;
++                        bool ok = sb_internal_pt_curated_probe_in_session();
++                        printf("[PTCUR] probe result=%d\n", ok);
++                    }
++                });
++            }
+         } else if ([row[@"action"] isEqualToString:@"settings-open-developer"]) {
+             // Root id confirmed in the 24A446 DeveloperSettings bundle binary.
+             [self openSettingsPageWithURLString:@"prefs:root=DEVELOPER_SETTINGS"
+diff --git a/Cyanide/tweaks/appswitchergrid.m b/Cyanide/tweaks/appswitchergrid.m
+index 83dec69..77e6d6e 100644
+--- a/Cyanide/tweaks/appswitchergrid.m
++++ b/Cyanide/tweaks/appswitchergrid.m
+@@ -27,6 +27,52 @@ static uint64_t asg_instance_method(uint64_t cls, uint64_t sel)
+                         cls, sel, 0, 0, 0, 0, 0, 0);
+ }
+ 
++static double asg_double(uint64_t obj, const char *sel)
++{
++    double value = -1;
++    if (r_is_objc_ptr(obj) && r_responds(obj, sel))
++        r_msg2_main_struct_ret(obj, sel, &value, sizeof(value),
++                               NULL, 0, NULL, 0, NULL, 0, NULL, 0);
++    return value;
++}
++
++// Diag-read the grid/deck metrics on SBAppSwitcherSettings
++// (gridSwitcherPageScale, the four grid spacings, deckSwitcherPageScale
++// -- all Td, writable, 24A446). Read-only on purpose: no confirmed
++// phone-width target values or settings surface exist yet, and writing
++// invented iPad metrics is the half-applied risk. This log is the
++// measurement a later write (with captured originals + restore) needs.
++// Route matches stage_manager: _switcherController.settings, with
++// SBDefaults.appSwitcherSettings as fallback.
++static void asg_diag_grid_metrics(void)
++{
++    uint64_t appCls = r_class("UIApplication");
++    uint64_t app = r_is_objc_ptr(appCls)
++        ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
++    uint64_t switcher = r_is_objc_ptr(app) && r_responds(app, "_switcherController")
++        ? r_msg2_main(app, "_switcherController", 0, 0, 0, 0) : 0;
++    uint64_t settings = r_is_objc_ptr(switcher) && r_responds(switcher, "settings")
++        ? r_msg2_main(switcher, "settings", 0, 0, 0, 0) : 0;
++    if (!r_is_objc_ptr(settings)) {
++        uint64_t defaultsCls = r_class("SBDefaults");
++        uint64_t defaults = r_is_objc_ptr(defaultsCls) &&
++            r_responds(defaultsCls, "localDefaults")
++            ? r_msg2_main(defaultsCls, "localDefaults", 0, 0, 0, 0) : 0;
++        if (r_is_objc_ptr(defaults) && r_responds(defaults, "appSwitcherSettings"))
++            settings = r_msg2_main(defaults, "appSwitcherSettings", 0, 0, 0, 0);
++    }
++    printf("[ASG] diag: settings=0x%llx gridPageScale=%.4f deckPageScale=%.4f "
++           "gridHSpacingP=%.2f gridHSpacingL=%.2f "
++           "gridVSpacingP=%.2f gridVSpacingL=%.2f\n",
++           (unsigned long long)settings,
++           asg_double(settings, "gridSwitcherPageScale"),
++           asg_double(settings, "deckSwitcherPageScale"),
++           asg_double(settings, "gridSwitcherHorizontalInterpageSpacingPortrait"),
++           asg_double(settings, "gridSwitcherHorizontalInterpageSpacingLandscape"),
++           asg_double(settings, "gridSwitcherVerticalNaturalSpacingPortrait"),
++           asg_double(settings, "gridSwitcherVerticalNaturalSpacingLandscape"));
++}
++
+ bool appswitchergrid_apply_in_session(void)
+ {
+     uint64_t settingsCls = r_class("SBAppSwitcherSettings");
+@@ -53,6 +99,8 @@ bool appswitchergrid_apply_in_session(void)
+         return false;
+     }
+ 
++    asg_diag_grid_metrics();
++
+     uint64_t return2Imp = r_dlsym_call(R_TIMEOUT, "method_getImplementation",
+                                        dockUpdateModeMethod, 0, 0, 0, 0, 0, 0, 0);
+     if (!return2Imp) {
+diff --git a/Cyanide/tweaks/control_center.m b/Cyanide/tweaks/control_center.m
+index ea787fc..f812a2a 100644
+--- a/Cyanide/tweaks/control_center.m
++++ b/Cyanide/tweaks/control_center.m
+@@ -14,9 +14,10 @@
+ 
+ // Same route sb_materials uses on iOS 27: UIApplication ->
+ // windowSceneManager -> embeddedDisplayWindowScene ->
+-// controlCenterController. sharedInstanceIfExists does not exist
+-// on 27's SBControlCenterController and is only a guarded legacy
+-// fallback.
++// controlCenterController. There is no fallback singleton:
++// sharedInstanceIfExists is not on SBControlCenterController in
++// 24A446 (it is on SBControlCenterCoordinator, a different object),
++// so the old guarded fallback could only ever miss.
+ static uint64_t cc_controller(void)
+ {
+     uint64_t appCls = r_class("UIApplication");
+@@ -32,13 +33,6 @@ static uint64_t cc_controller(void)
+     uint64_t cc = r_is_objc_ptr(scene) &&
+         r_responds_main(scene, "controlCenterController")
+         ? r_msg2_main(scene, "controlCenterController", 0, 0, 0, 0) : 0;
+-    if (!r_is_objc_ptr(cc)) {
+-        uint64_t ccCls = r_class("SBControlCenterController");
+-        cc = r_is_objc_ptr(ccCls) &&
+-            r_responds_main(ccCls, "sharedInstanceIfExists")
+-            ? r_msg2_main(ccCls, "sharedInstanceIfExists", 0, 0, 0, 0)
+-            : 0;
+-    }
+     return cc;
+ }
+ 
+@@ -65,11 +59,12 @@ static void cc_diag(uint64_t cc, const char *when)
+         }
+     }
+     printf("[CC] diag: %s controller=0x%llx isVisible=%d "
+-           "isPresented=%d isPresentedOrDismissing=%d window=0x%llx "
+-           "viewController=%s\n",
++           "isPresented=%d isPresentedOrDismissing=%d canBePresented=%d "
++           "window=0x%llx viewController=%s\n",
+            when, (unsigned long long)cc,
+            cc_bool(cc, "isVisible"), cc_bool(cc, "isPresented"),
+            cc_bool(cc, "isPresentedOrDismissing"),
++           cc_bool(cc, "canBePresented"),
+            (unsigned long long)window,
+            vcClass[0] ? vcClass : "?");
+ }
+@@ -83,6 +78,22 @@ bool control_center_set_presented_in_session(bool present)
+                  "window scene; nothing was changed.\n");
+         return false;
+     }
++    // canBePresented is on SBControlCenterController in 24A446.
++    // An explicit NO (and not already presented) means presenting
++    // cannot succeed right now; say so instead of sending and
++    // polling to a timeout. Unknown (-1, older iOS) does not gate.
++    if (present && cc_bool(cc, "canBePresented") == 0 &&
++        cc_bool(cc, "isPresented") != 1) {
++        log_user("[CC] Control Center cannot be presented right now "
++                 "(canBePresented=0); nothing was changed.\n");
++        return false;
++    }
++    // presentAnimated:completion: / dismissAnimated:completion: also
++    // exist on the controller, but with no remote-block mechanism to
++    // receive the callback, the only completion we could pass is nil
++    // -- whose safety the dump does not confirm -- and the verdict
++    // below would still need the state poll. Keep the 1-arg forms
++    // until a real completion signal exists.
+     const char *sel = present ? "presentAnimated:" : "dismissAnimated:";
+     if (!r_responds_main(cc, sel)) {
+         log_user("[CC] %s not available on the controller; nothing "
+diff --git a/Cyanide/tweaks/livewp.m b/Cyanide/tweaks/livewp.m
+index 4be99d6..bbb367a 100644
+--- a/Cyanide/tweaks/livewp.m
++++ b/Cyanide/tweaks/livewp.m
+@@ -368,6 +368,19 @@ bool livewp_stop_in_session(void)
+                      g_livewp_home_layer, g_livewp_lock_layer);
+     (void)livewp_reacquire_state();
+     if (!g_livewp_configured) {
++        // Partial published state (layers without a player) never
++        // reacquires; still detach whatever it left in the windows
++        // instead of reporting stopped with layers attached.
++        uint64_t dict = livewp_state_dict();
++        if (dict) {
++            uint64_t homeLayer = livewp_dict_get(dict, "homeLayer");
++            uint64_t lockLayer = livewp_dict_get(dict, "lockLayer");
++            if (r_is_objc_ptr(homeLayer))
++                r_msg2_main(homeLayer, "removeFromSuperlayer", 0, 0, 0, 0);
++            if (r_is_objc_ptr(lockLayer))
++                r_msg2_main(lockLayer, "removeFromSuperlayer", 0, 0, 0, 0);
++            livewp_clear_published_state();
++        }
+         LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][stop] end ok=1 reason=not-configured total=%llums\n",
+                          livewp_elapsed_ms_since(startUs));
+         r_settle_us(oldSettleUS);
+@@ -377,10 +390,23 @@ bool livewp_stop_in_session(void)
+     if (r_is_objc_ptr(g_livewp_player))
+         r_msg2_main(g_livewp_player, "pause", 0, 0, 0, 0);
+ 
+-    if (r_is_objc_ptr(g_livewp_home_layer))
++    // Hide, then detach: neither layer stays in its SpringBoard window.
++    if (r_is_objc_ptr(g_livewp_home_layer)) {
++        r_msg2_main(g_livewp_home_layer, "setHidden:", 1, 0, 0, 0);
+         r_msg2_main(g_livewp_home_layer, "removeFromSuperlayer", 0, 0, 0, 0);
+-    if (r_is_objc_ptr(g_livewp_lock_layer))
++    }
++    if (r_is_objc_ptr(g_livewp_lock_layer)) {
++        r_msg2_main(g_livewp_lock_layer, "setHidden:", 1, 0, 0, 0);
+         r_msg2_main(g_livewp_lock_layer, "removeFromSuperlayer", 0, 0, 0, 0);
++    }
++    // Stop looping and drop the item so buffering/decoding ends with
++    // stop, not whenever the state dictionary happens to deallocate.
++    // After layer detach, so clearing the item cannot flash a frame.
++    if (r_is_objc_ptr(g_livewp_looper) && r_responds(g_livewp_looper, "disableLooping"))
++        r_msg2_main(g_livewp_looper, "disableLooping", 0, 0, 0, 0);
++    if (r_is_objc_ptr(g_livewp_player) &&
++        r_responds(g_livewp_player, "replaceCurrentItemWithPlayerItem:"))
++        r_msg2_main(g_livewp_player, "replaceCurrentItemWithPlayerItem:", 0, 0, 0, 0);
+ 
+     livewp_clear_published_state();
+     livewp_cleanup();
+@@ -881,6 +907,17 @@ static bool livewp_attach_and_play(void)
+ 
+ static void livewp_cleanup(void)
+ {
++    // Safety net for the attach-failure path (stop already detached):
++    // a partially attached layer must not stay in a SpringBoard window
++    // after its globals are zeroed. Idempotent when already detached.
++    if (r_is_objc_ptr(g_livewp_home_layer)) {
++        r_msg2_main(g_livewp_home_layer, "setHidden:", 1, 0, 0, 0);
++        r_msg2_main(g_livewp_home_layer, "removeFromSuperlayer", 0, 0, 0, 0);
++    }
++    if (r_is_objc_ptr(g_livewp_lock_layer)) {
++        r_msg2_main(g_livewp_lock_layer, "setHidden:", 1, 0, 0, 0);
++        r_msg2_main(g_livewp_lock_layer, "removeFromSuperlayer", 0, 0, 0, 0);
++    }
+     // Restore the audio category saved at create time (options 0: the
+     // mixWithOthers bit was ours). Runs on stop and on attach failure.
+     if (g_livewp_orig_audio_category) {
+diff --git a/Cyanide/tweaks/lockglyph.m b/Cyanide/tweaks/lockglyph.m
+index 4ac7cbf..fca9f7a 100644
+--- a/Cyanide/tweaks/lockglyph.m
++++ b/Cyanide/tweaks/lockglyph.m
+@@ -603,13 +603,34 @@ static bool lg_stop_locked(uint64_t iconView)
+         snprintf(key, sizeof(key), "view%d", s);
+         uint64_t view = lg_dict_get(state, key);
+         if (r_is_objc_ptr(view)) {
++            // Hide, drop the pulse animation, then detach: no state
++            // view stays in the icon view after stop.
++            r_msg2_main(view, "setHidden:", 1, 0, 0, 0);
++            uint64_t layer = r_msg2_main(view, "layer", 0, 0, 0, 0);
++            if (r_is_objc_ptr(layer) && r_responds(layer, "removeAllAnimations"))
++                r_msg2_main(layer, "removeAllAnimations", 0, 0, 0, 0);
+             r_msg2_main(view, "removeFromSuperview", 0, 0, 0, 0);
+         }
+         snprintf(key, sizeof(key), "player%d", s);
+         uint64_t player = lg_dict_get(state, key);
+         if (r_is_objc_ptr(player)) {
+             r_msg2_main(player, "pause", 0, 0, 0, 0);
++            // Drop the item (after the view is detached) so decoding
++            // ends with stop instead of at dictionary deallocation.
++            if (r_responds(player, "replaceCurrentItemWithPlayerItem:"))
++                r_msg2_main(player, "replaceCurrentItemWithPlayerItem:", 0, 0, 0, 0);
+         }
++        snprintf(key, sizeof(key), "looper%d", s);
++        uint64_t looper = lg_dict_get(state, key);
++        if (r_is_objc_ptr(looper) && r_responds(looper, "disableLooping")) {
++            r_msg2_main(looper, "disableLooping", 0, 0, 0, 0);
++        }
++    }
++    // A success sound already playing must not outlive stop/re-apply;
++    // removing the observers above only stops future triggers.
++    uint64_t soundPlayer = lg_dict_get(state, "soundPlayer");
++    if (r_is_objc_ptr(soundPlayer) && r_responds(soundPlayer, "stop")) {
++        r_msg2_main(soundPlayer, "stop", 0, 0, 0, 0);
+     }
+     uint64_t lockView = lg_dict_get(state, "origLockView");
+     if (r_is_objc_ptr(lockView)) {
+diff --git a/Cyanide/tweaks/mascot.m b/Cyanide/tweaks/mascot.m
+index c1d65b7..78d45eb 100644
+--- a/Cyanide/tweaks/mascot.m
++++ b/Cyanide/tweaks/mascot.m
+@@ -250,8 +250,34 @@ bool mascot_stop_in_session(void)
+     }
+     uint64_t view = m_dict_get(state, "view");
+     if (r_is_objc_ptr(view)) {
+-        uint64_t no = 0;
++        uint64_t no = 0, yes = 1;
+         r_msg2_main_raw(view, "setPlaying:", &no, 1, NULL, 0, NULL, 0, NULL, 0);
++        r_msg2_main_raw(view, "setHidden:", &yes, 1, NULL, 0, NULL, 0, NULL, 0);
++        // Detach fully, not just hide: the tap recognizer (target is an
++        // invocation that re-adds the jump animation), the scene (bob
++        // animation lives on its nodes) and the view's place in the
++        // window all go, so nothing of the overlay stays reachable
++        // after the state dictionary is cleared below. A later apply
++        // builds a fresh view/window/scene.
++        if (r_responds(view, "gestureRecognizers") &&
++            r_responds(view, "removeGestureRecognizer:")) {
++            uint64_t recognizers = r_msg2_main(view, "gestureRecognizers", 0, 0, 0, 0);
++            uint64_t count = r_is_objc_ptr(recognizers)
++                ? r_msg2_main(recognizers, "count", 0, 0, 0, 0) : 0;
++            // Backwards: safe whether the array is a copy or live.
++            for (uint64_t i = count; i > 0 && count - i < 8; i--) {
++                uint64_t recognizer = r_msg2_main(recognizers, "objectAtIndex:", i - 1, 0, 0, 0);
++                if (r_is_objc_ptr(recognizer))
++                    r_msg2_main(view, "removeGestureRecognizer:", recognizer, 0, 0, 0);
++            }
++        }
++        uint64_t viewLayer = r_msg2_main(view, "layer", 0, 0, 0, 0);
++        if (r_is_objc_ptr(viewLayer) && r_responds(viewLayer, "removeAllAnimations"))
++            r_msg2_main(viewLayer, "removeAllAnimations", 0, 0, 0, 0);
++        if (r_responds(view, "removeFromSuperview"))
++            r_msg2_main(view, "removeFromSuperview", 0, 0, 0, 0);
++        if (r_responds(view, "setScene:"))
++            r_msg2_main(view, "setScene:", 0, 0, 0, 0);
+     }
+     uint64_t window = m_dict_get(state, "window");
+     if (r_is_objc_ptr(window)) {
+diff --git a/Cyanide/tweaks/pt_domain_catalog.h b/Cyanide/tweaks/pt_domain_catalog.h
+new file mode 100644
+index 0000000..986afaa
+--- /dev/null
++++ b/Cyanide/tweaks/pt_domain_catalog.h
+@@ -0,0 +1,72 @@
++//
++//  pt_domain_catalog.h
++//  Cyanide
++//
++//  Single source for the PTDomain surface (Phase A, read-only):
++//  the 68 PTDomain subclasses found in the iOS 27.0.1 (24A446)
++//  binaries, grouped for the domain picker, plus the 29 curated
++//  properties the read-back probe may read. Both the Settings
++//  picker and the SpringBoard-side domain registration read this
++//  table; do not hand-maintain a second copy of either list.
++//
++//  Curated set (29, all confirmed in the 24A446 dump, none
++//  readonly): every Phase B bool from the curation plan (21),
++//  useCustomSizingForNewWindows (Phase B-eligible), and the seven
++//  legible Phase C doubles (Reachability yOffsetFactor, IdleTimer
++//  durationInterval, Spotlight minTranslationToShowSpotlight, PiP
++//  defaultContentSizeResetTimeout / inFlightHitTestPadding,
++//  AppSwitcher grid/deckSwitcherPageScale). Deliberately excluded:
++//  keep-alive/warn/cap timing doubles, center-window sizing
++//  doubles (stage_manager owns neighbouring geometry), home-gesture
++//  doubles (mistuning wedges navigation), enum/derived properties
++//  (switcherStyle, simplicityOptions, freePositioning,
++//  idleTimerDuration), navigation kill switches
++//  (homeGestureEnabled, disableSystemGestures) and *Outlet actions.
++//
++//  Phase A is read-only: nothing in this catalog is written to a
++//  settings object. No stock defaults are known for any curated
++//  property, so none are recorded here; a later write phase must
++//  capture the live value as the original before writing.
++//
++
++#ifndef pt_domain_catalog_h
++#define pt_domain_catalog_h
++
++#import <stdbool.h>
++#import <stddef.h>
++
++typedef enum {
++    PTDomainGroupSpringBoard = 0,
++    PTDomainGroupOtherFrameworks,
++    PTDomainGroupUIKitInSpringBoard,
++    PTDomainGroupCount,
++} PTDomainGroup;
++
++typedef struct {
++    const char *className;    // PTDomain subclass, e.g. "SBAppSwitcherDomain"
++    const char *friendlyName; // curated domains only; NULL otherwise
++    PTDomainGroup group;
++    bool curated;             // has curated properties below
++} PTDomainInfo;
++
++typedef struct {
++    const char *domainClassName; // "" = SpringBoard root (SBRootSettings)
++    const char *child;           // child settings getter, or NULL for root
++    const char *property;        // confirmed property / getter name
++    char type;                   // 'B' (BOOL) or 'd' (double)
++    const char *title;           // friendly row title
++    const char *note;            // caveat, or NULL
++} PTCuratedProperty;
++
++size_t pt_domain_catalog_count(void);
++const PTDomainInfo *pt_domain_catalog_at(size_t index);
++const PTDomainInfo *pt_domain_catalog_find(const char *className);
++const char *pt_domain_group_title(PTDomainGroup group);
++// Friendly name for a domain class, or the class name itself when the
++// domain is not curated. "" (root) maps to "SpringBoard root settings".
++const char *pt_domain_display_name(const char *className);
++
++size_t pt_curated_property_count(void);
++const PTCuratedProperty *pt_curated_property_at(size_t index);
++
++#endif /* pt_domain_catalog_h */
+diff --git a/Cyanide/tweaks/pt_domain_catalog.m b/Cyanide/tweaks/pt_domain_catalog.m
+new file mode 100644
+index 0000000..303a2f9
+--- /dev/null
++++ b/Cyanide/tweaks/pt_domain_catalog.m
+@@ -0,0 +1,215 @@
++//
++//  pt_domain_catalog.m
++//  Cyanide
++//
++//  See pt_domain_catalog.h. Domain list: 68 PTDomain subclasses in
++//  the iOS 27.0.1 (24A446) binaries (SpringBoard 37, CoverSheet 1,
++//  SpringBoardFoundation 5, SpringBoardHome 4, UIKitCore 20,
++//  UserNotificationsUIKit 1; _SBTestRecipeDomain excluded, its
++//  settings are empty). UIKit domains only affect UIKit inside
++//  SpringBoard; their Swift settings rendering is unverified.
++//
++
++#import "pt_domain_catalog.h"
++
++#import <string.h>
++
++static const PTDomainInfo kPTDomains[] = {
++    { "CSLockScreenDomain", NULL, PTDomainGroupOtherFrameworks, false },
++    { "NCUNUIKitPrototypeDomain", NULL, PTDomainGroupOtherFrameworks, false },
++    { "SBActionHardwareButtonDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBAlwaysOnDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBAmbientDomain", "Ambient", PTDomainGroupSpringBoard, true },
++    { "SBAppSwitcherDomain", "App Switcher", PTDomainGroupSpringBoard, true },
++    { "SBApplicationSceneRemovalAnimationDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBAssistantIslandDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBBannerTransitionDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBCameraHardwareButtonDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBCaptureApplicationDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBCaptureButtonDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBDeviceMotionEffectDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBDynamicFlashlightDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBElasticHUDDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBExternalDisplaySettingsDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBFHomeGrabberDomain", NULL, PTDomainGroupOtherFrameworks, false },
++    { "SBFLegibilityDomain", NULL, PTDomainGroupOtherFrameworks, false },
++    { "SBFSiriDomain", NULL, PTDomainGroupOtherFrameworks, false },
++    { "SBFTodayGestureDomain", NULL, PTDomainGroupOtherFrameworks, false },
++    { "SBFWakeAnimationDomain", NULL, PTDomainGroupOtherFrameworks, false },
++    { "SBHCredenzaDomain", NULL, PTDomainGroupOtherFrameworks, false },
++    { "SBHDisplayDomain", NULL, PTDomainGroupOtherFrameworks, false },
++    { "SBHFloatingDockDomain", NULL, PTDomainGroupOtherFrameworks, false },
++    { "SBHHomeScreenDomain", NULL, PTDomainGroupOtherFrameworks, false },
++    { "SBHUDDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBHardwareButtonHintPrototypeDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBHomeGestureDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBIdleTimerDomain", "Idle Timer", PTDomainGroupSpringBoard, true },
++    { "SBInCallDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBIndirectPanGestureDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBInteractiveScreenshotDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBLiveActivityDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBMedusaDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBMenuBarDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBPIPSettingsDomain", "Picture in Picture", PTDomainGroupSpringBoard, true },
++    { "SBProximityDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBReachabilityDomain", "Reachability", PTDomainGroupSpringBoard, true },
++    { "SBRecordingIndicatorDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBScreenLongevityDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBScreenSharingOverlayUIDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBSpotlightDomain", "Spotlight", PTDomainGroupSpringBoard, true },
++    { "SBSystemActionDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBSystemAnimationDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBSystemApertureDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBSystemGesturesDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBSystemNotesSettingsDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "SBSystemUISceneDomain", NULL, PTDomainGroupSpringBoard, false },
++    { "_TtC5UIKit20PocketSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_TtC5UIKit24_UIToolbarSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_TtC5UIKit30_UINavigationBarSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_TtC5UIKit31_UITabCrossFadeTransitionDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_TtC5UIKit31_UIZoomTransitionSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_TtC5UIKit32_UIFlexInteractionSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_TtC5UIKit32_UITabBarAnimationSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_TtC5UIKit35_UIDismissInteractionSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UIActivityIndicatorSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UIButtonSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UIDictationSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UIFluidNavigationTransitionsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UIFluidSliderSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UIHDRSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UIKBFeedbackGeneratorDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UIPointerSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UISceneLiveResizePrototypeSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UITopSearchTransitionDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UITypeSelectTimeoutSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++    { "_UIWindowSceneActivationSettingsDomain", NULL, PTDomainGroupUIKitInSpringBoard, false },
++};
++
++static const PTCuratedProperty kPTCuratedProperties[] = {
++    // SpringBoard root: SBRootSettings has exactly one property path.
++    { "", "attentionAwarenessSettings", "shouldUseAttentionSensor", 'B',
++      "Use Attention Sensor", NULL },
++    // Reachability (SBReachabilitySettings).
++    { "SBReachabilityDomain", NULL, "allowOnAllDevices", 'B',
++      "Allow Reachability on All Devices",
++      "Effect on this hardware is unverified." },
++    { "SBReachabilityDomain", NULL, "yOffsetFactor", 'd',
++      "Reachability Y Offset Factor", NULL },
++    // Idle timer (SBIdleTimerSettings).
++    { "SBIdleTimerDomain", NULL, "disableIdleTimer", 'B',
++      "Disable Idle Timer",
++      "Overlaps stock Auto-Lock; which wins is unknown." },
++    { "SBIdleTimerDomain", NULL, "overrideIdleTimer", 'B',
++      "Override Idle Timer",
++      "Overlaps stock Auto-Lock; which wins is unknown." },
++    { "SBIdleTimerDomain", NULL, "durationInterval", 'd',
++      "Idle Timer Duration", NULL },
++    // Picture in Picture (SBPIPInteractionSettings).
++    { "SBPIPSettingsDomain", "interactionSettings", "stashingEnabled", 'B',
++      "PiP Stashing", NULL },
++    { "SBPIPSettingsDomain", "interactionSettings",
++      "alwaysStartAtSmallestSize", 'B',
++      "PiP Always Starts at Smallest Size", NULL },
++    { "SBPIPSettingsDomain", "interactionSettings", "panGestureEnabled", 'B',
++      "PiP Pan Gesture", NULL },
++    { "SBPIPSettingsDomain", "interactionSettings", "pinchGestureEnabled", 'B',
++      "PiP Pinch Gesture", NULL },
++    { "SBPIPSettingsDomain", "interactionSettings",
++      "rotationGestureEnabled", 'B',
++      "PiP Rotation Gesture", NULL },
++    { "SBPIPSettingsDomain", "interactionSettings",
++      "shouldStashOnTransitionToSwitcher", 'B',
++      "Stash PiP on Switcher Transition", NULL },
++    { "SBPIPSettingsDomain", "interactionSettings",
++      "shouldStashOnTransitionToHomescreen", 'B',
++      "Stash PiP on Home Screen Transition", NULL },
++    { "SBPIPSettingsDomain", "interactionSettings",
++      "defaultContentSizeResetTimeout", 'd',
++      "PiP Content Size Reset Timeout", NULL },
++    { "SBPIPSettingsDomain", "interactionSettings",
++      "inFlightHitTestPadding", 'd',
++      "PiP In-Flight Hit Test Padding", NULL },
++    // App Switcher (SBAppSwitcherSettings). simplicityOptions itself
++    // is derived (Tq,D) and is never curated; only its bool leaves are.
++    { "SBAppSwitcherDomain", NULL, "showFloats", 'B',
++      "Switcher Show Floats", NULL },
++    { "SBAppSwitcherDomain", NULL, "simplicityOptionNoLabels", 'B',
++      "Minimal Switcher: No Labels", NULL },
++    { "SBAppSwitcherDomain", NULL, "simplicityOptionNoIcons", 'B',
++      "Minimal Switcher: No Icons", NULL },
++    { "SBAppSwitcherDomain", NULL, "simplicityOptionNoBlurs", 'B',
++      "Minimal Switcher: No Blurs", NULL },
++    { "SBAppSwitcherDomain", NULL, "simplicityOptionNoShadows", 'B',
++      "Minimal Switcher: No Shadows", NULL },
++    { "SBAppSwitcherDomain", NULL, "simplicityOptionNoControlCenter", 'B',
++      "Minimal Switcher: No Control Center", NULL },
++    { "SBAppSwitcherDomain", NULL, "simplicityOptionNoSnapshots", 'B',
++      "Minimal Switcher: No Snapshots", NULL },
++    { "SBAppSwitcherDomain", NULL, "simplicityOptionNoCrossfade", 'B',
++      "Minimal Switcher: No Crossfade", NULL },
++    { "SBAppSwitcherDomain", NULL, "simplicityOptionNoSnapshotBkg", 'B',
++      "Minimal Switcher: No Snapshot Background", NULL },
++    { "SBAppSwitcherDomain", NULL, "gridSwitcherPageScale", 'd',
++      "Grid Switcher Page Scale", NULL },
++    { "SBAppSwitcherDomain", NULL, "deckSwitcherPageScale", 'd',
++      "Deck Switcher Page Scale", NULL },
++    { "SBAppSwitcherDomain", "centerWindowSizingSettings",
++      "useCustomSizingForNewWindows", 'B',
++      "Custom Sizing for New Windows",
++      "Stage Manager writes neighbouring windowing geometry." },
++    // Ambient (SBAmbientSettings). idleTimerDuration is an enum
++    // (Tq) and stays out until its values are known.
++    { "SBAmbientDomain", NULL, "enableSuppression", 'B',
++      "Ambient Suppression", NULL },
++    // Spotlight (SBSpotlightSettings): only the legible double;
++    // the rest of the domain is rubberbanding.
++    { "SBSpotlightDomain", NULL, "minTranslationToShowSpotlight", 'd',
++      "Spotlight Show Threshold", NULL },
++};
++
++size_t pt_domain_catalog_count(void)
++{
++    return sizeof(kPTDomains) / sizeof(kPTDomains[0]);
++}
++
++const PTDomainInfo *pt_domain_catalog_at(size_t index)
++{
++    return index < pt_domain_catalog_count() ? &kPTDomains[index] : NULL;
++}
++
++const PTDomainInfo *pt_domain_catalog_find(const char *className)
++{
++    if (!className || !className[0]) return NULL;
++    for (size_t i = 0; i < pt_domain_catalog_count(); i++)
++        if (!strcmp(kPTDomains[i].className, className))
++            return &kPTDomains[i];
++    return NULL;
++}
++
++const char *pt_domain_group_title(PTDomainGroup group)
++{
++    switch (group) {
++    case PTDomainGroupSpringBoard: return "SpringBoard";
++    case PTDomainGroupOtherFrameworks: return "Other frameworks";
++    case PTDomainGroupUIKitInSpringBoard: return "UIKit in SpringBoard";
++    default: return "Other";
++    }
++}
++
++const char *pt_domain_display_name(const char *className)
++{
++    if (!className || !className[0]) return "SpringBoard root settings";
++    const PTDomainInfo *info = pt_domain_catalog_find(className);
++    return info && info->friendlyName ? info->friendlyName : className;
++}
++
++size_t pt_curated_property_count(void)
++{
++    return sizeof(kPTCuratedProperties) / sizeof(kPTCuratedProperties[0]);
++}
++
++const PTCuratedProperty *pt_curated_property_at(size_t index)
++{
++    return index < pt_curated_property_count()
++        ? &kPTCuratedProperties[index] : NULL;
++}
+diff --git a/Cyanide/tweaks/sb_internal_settings.h b/Cyanide/tweaks/sb_internal_settings.h
+index 26a3bbf..5cef1f5 100644
+--- a/Cyanide/tweaks/sb_internal_settings.h
++++ b/Cyanide/tweaks/sb_internal_settings.h
+@@ -21,6 +21,17 @@
+ // NULL shows the SpringBoard root settings.
+ bool sb_internal_settings_show_in_session(const char *domainClassName);
+ bool sb_internal_settings_hide_in_session(void);
++// PTDomain curation Phase A: read-only probe. Reads the 29 curated
++// properties in pt_domain_catalog.h from their live settings objects
++// (+[<Domain> rootSettings], or SBPrototypeController.rootSettings
++// for the root entry) and logs "[PTCUR] <domain>.<child>.<prop>=
++// <value> rootClass=<name> targetClass=<name>" per property, plus a
++// read/missing summary. Sends no setter and writes nothing; a
++// missing class/child/getter is logged as missing, never guessed.
++// Returns true when at least one curated property was read. Whether
++// +rootSettings returns the object SpringBoard actually consumes is
++// exactly what this probe's log is meant to settle on device.
++bool sb_internal_pt_curated_probe_in_session(void);
+ void sb_internal_settings_forget_remote_state(void);
+ 
+ // Screen Time settings (24A446, user request 2026-12-30): real
+diff --git a/Cyanide/tweaks/sb_internal_settings.m b/Cyanide/tweaks/sb_internal_settings.m
+index af098ec..9684e1e 100644
+--- a/Cyanide/tweaks/sb_internal_settings.m
++++ b/Cyanide/tweaks/sb_internal_settings.m
+@@ -22,6 +22,7 @@
+ //
+ 
+ #import "sb_internal_settings.h"
++#import "pt_domain_catalog.h"
+ #import "remote_objc.h"
+ #import "../LogTextView.h"
+ #import "../TaskRop/RemoteCall.h"
+@@ -313,6 +314,97 @@ void sb_internal_settings_forget_remote_state(void)
+     // State lives in SpringBoard; nothing app-side to forget.
+ }
+ 
++// PTDomain curation Phase A (read-only): resolve each curated
++// property's live settings object and read it back. No setter is
++// ever sent from here; see pt_domain_catalog.h for the 29-property
++// set and what was deliberately excluded.
++static uint64_t sbis_pt_curated_root(const char *domainClassName)
++{
++    if (domainClassName && domainClassName[0]) {
++        uint64_t domainCls = r_class(domainClassName);
++        if (!r_is_objc_ptr(domainCls) ||
++            !r_responds(domainCls, "rootSettings")) return 0;
++        uint64_t root = r_msg2_main(domainCls, "rootSettings", 0, 0, 0, 0);
++        return r_is_objc_ptr(root) ? root : 0;
++    }
++    uint64_t controllerCls = r_class("SBPrototypeController");
++    uint64_t controller = r_is_objc_ptr(controllerCls) &&
++                          r_responds(controllerCls, "sharedInstance")
++        ? r_msg2_main(controllerCls, "sharedInstance", 0, 0, 0, 0) : 0;
++    if (!r_is_objc_ptr(controller) ||
++        !r_responds(controller, "rootSettings")) return 0;
++    uint64_t root = r_msg2_main(controller, "rootSettings", 0, 0, 0, 0);
++    return r_is_objc_ptr(root) ? root : 0;
++}
++
++bool sb_internal_pt_curated_probe_in_session(void)
++{
++    size_t total = pt_curated_property_count();
++    size_t read = 0, missing = 0;
++    printf("[PTCUR] probe start: %zu curated properties (read-only)\n",
++           total);
++    for (size_t i = 0; i < total; i++) {
++        const PTCuratedProperty *entry = pt_curated_property_at(i);
++        const char *domain = entry->domainClassName[0]
++            ? entry->domainClassName : "SBRootSettings";
++        uint64_t root = sbis_pt_curated_root(entry->domainClassName);
++        char rootClass[128] = "";
++        sbis_class_name(root, rootClass, sizeof(rootClass));
++        uint64_t target = root;
++        if (target && entry->child) {
++            target = r_responds(target, entry->child)
++                ? r_msg2_main(target, entry->child, 0, 0, 0, 0) : 0;
++            if (!r_is_objc_ptr(target)) target = 0;
++        }
++        char targetClass[128] = "";
++        sbis_class_name(target, targetClass, sizeof(targetClass));
++        if (!target || !r_responds(target, entry->property)) {
++            missing++;
++            printf("[PTCUR] %s.%s%s%s=missing rootClass=%s "
++                   "targetClass=%s\n",
++                   domain, entry->child ? entry->child : "",
++                   entry->child ? "." : "", entry->property,
++                   rootClass[0] ? rootClass : "(none)",
++                   targetClass[0] ? targetClass : "(none)");
++            continue;
++        }
++        if (entry->type == 'd') {
++            double value = 0;
++            if (!r_msg2_main_struct_ret(target, entry->property,
++                                        &value, sizeof(value),
++                                        NULL, 0, NULL, 0, NULL, 0,
++                                        NULL, 0)) {
++                missing++;
++                printf("[PTCUR] %s.%s%s%s=missing (double read failed) "
++                       "rootClass=%s targetClass=%s\n",
++                       domain, entry->child ? entry->child : "",
++                       entry->child ? "." : "", entry->property,
++                       rootClass, targetClass);
++                continue;
++            }
++            read++;
++            printf("[PTCUR] %s.%s%s%s=%g rootClass=%s targetClass=%s\n",
++                   domain, entry->child ? entry->child : "",
++                   entry->child ? "." : "", entry->property, value,
++                   rootClass, targetClass);
++        } else {
++            uint64_t value = r_msg2_main(target, entry->property,
++                                         0, 0, 0, 0);
++            read++;
++            printf("[PTCUR] %s.%s%s%s=%d rootClass=%s targetClass=%s\n",
++                   domain, entry->child ? entry->child : "",
++                   entry->child ? "." : "", entry->property,
++                   (value & 0xff) ? 1 : 0, rootClass, targetClass);
++        }
++    }
++    printf("[PTCUR] probe done: read=%zu missing=%zu total=%zu\n",
++           read, missing, total);
++    log_user("[PTCUR] Curated PTDomain probe: read %zu of %zu "
++             "properties (read-only; see log for values).\n",
++             read, total);
++    return read > 0;
++}
++
+ // Build a PTModule from a PTSettings object's own key structure.
+ // This is the foundation the daemon normally provides through
+ // PTDomainServer/PTUIEditingServer proxy definitions; in-process we
+@@ -430,45 +522,8 @@ static uint64_t sbis_build_module(uint64_t settings)
+ //     equivalent (flat key rows, no domain grouping, no typed rows
+ //     from settingsControllerModule) and is only a last fallback,
+ //     announced in the log.
+-static const char *const sbis_domain_class_names[] = {
+-    "CSLockScreenDomain", "NCUNUIKitPrototypeDomain",
+-    "SBActionHardwareButtonDomain", "SBAlwaysOnDomain",
+-    "SBAmbientDomain", "SBAppSwitcherDomain",
+-    "SBApplicationSceneRemovalAnimationDomain", "SBAssistantIslandDomain",
+-    "SBBannerTransitionDomain", "SBCameraHardwareButtonDomain",
+-    "SBCaptureApplicationDomain", "SBCaptureButtonDomain",
+-    "SBDeviceMotionEffectDomain", "SBDynamicFlashlightDomain",
+-    "SBElasticHUDDomain", "SBExternalDisplaySettingsDomain",
+-    "SBFHomeGrabberDomain", "SBFLegibilityDomain", "SBFSiriDomain",
+-    "SBFTodayGestureDomain", "SBFWakeAnimationDomain",
+-    "SBHCredenzaDomain", "SBHDisplayDomain", "SBHFloatingDockDomain",
+-    "SBHHomeScreenDomain", "SBHUDDomain",
+-    "SBHardwareButtonHintPrototypeDomain", "SBHomeGestureDomain",
+-    "SBIdleTimerDomain", "SBInCallDomain",
+-    "SBIndirectPanGestureDomain", "SBInteractiveScreenshotDomain",
+-    "SBLiveActivityDomain", "SBMedusaDomain", "SBMenuBarDomain",
+-    "SBPIPSettingsDomain", "SBProximityDomain", "SBReachabilityDomain",
+-    "SBRecordingIndicatorDomain", "SBScreenLongevityDomain",
+-    "SBScreenSharingOverlayUIDomain", "SBSpotlightDomain",
+-    "SBSystemActionDomain", "SBSystemAnimationDomain",
+-    "SBSystemApertureDomain", "SBSystemGesturesDomain",
+-    "SBSystemNotesSettingsDomain", "SBSystemUISceneDomain",
+-    "_TtC5UIKit20PocketSettingsDomain",
+-    "_TtC5UIKit24_UIToolbarSettingsDomain",
+-    "_TtC5UIKit30_UINavigationBarSettingsDomain",
+-    "_TtC5UIKit31_UITabCrossFadeTransitionDomain",
+-    "_TtC5UIKit31_UIZoomTransitionSettingsDomain",
+-    "_TtC5UIKit32_UIFlexInteractionSettingsDomain",
+-    "_TtC5UIKit32_UITabBarAnimationSettingsDomain",
+-    "_TtC5UIKit35_UIDismissInteractionSettingsDomain",
+-    "_UIActivityIndicatorSettingsDomain", "_UIButtonSettingsDomain",
+-    "_UIDictationSettingsDomain", "_UIFluidNavigationTransitionsDomain",
+-    "_UIFluidSliderSettingsDomain", "_UIHDRSettingsDomain",
+-    "_UIKBFeedbackGeneratorDomain", "_UIPointerSettingsDomain",
+-    "_UISceneLiveResizePrototypeSettingsDomain",
+-    "_UITopSearchTransitionDomain", "_UITypeSelectTimeoutSettingsDomain",
+-    "_UIWindowSceneActivationSettingsDomain",
+-};
++// Domain class names live in pt_domain_catalog.m (single source
++// shared with the Settings picker); registration iterates it below.
+ 
+ // Returns the settingsEditingModule, or 0. domainServer/editingServer
+ // are returned through the out params so the caller can retain them
+@@ -493,14 +548,12 @@ static uint64_t sbis_build_daemon_module(const char *domainClassName,
+     // Register domains the way the XPC clients do, but in-process:
+     // PTDomain _sharedInstance -> _domainInfo -> registerDomainWithInfo:.
+     uint64_t attempted = 0, registered = 0;
+-    const char *single[] = {domainClassName, NULL};
+-    const char *const *names = (domainClassName && domainClassName[0])
+-        ? single : sbis_domain_class_names;
+-    uint64_t nameCount = (domainClassName && domainClassName[0])
+-        ? 1 : sizeof(sbis_domain_class_names) /
+-                  sizeof(sbis_domain_class_names[0]);
++    bool singleDomain = domainClassName && domainClassName[0];
++    uint64_t nameCount = singleDomain ? 1 : pt_domain_catalog_count();
+     for (uint64_t i = 0; i < nameCount; i++) {
+-        uint64_t cls = r_class(names[i]);
++        const char *name = singleDomain ? domainClassName
++                                        : pt_domain_catalog_at(i)->className;
++        uint64_t cls = r_class(name);
+         if (!r_is_objc_ptr(cls)) continue;
+         attempted++;
+         uint64_t domain = r_responds(cls, "_sharedInstance")
+diff --git a/Cyanide/tweaks/sb_materials.m b/Cyanide/tweaks/sb_materials.m
+index dd4a470..cab5f0a 100644
+--- a/Cyanide/tweaks/sb_materials.m
++++ b/Cyanide/tweaks/sb_materials.m
+@@ -539,12 +539,42 @@ static void sbmat_reload_home_backdrop(NSSet<NSString *> *names)
+     }
+     uint64_t material = r_is_objc_ptr(backdrop) ? r_ivar_value(backdrop, "_materialView") : 0;
+     NSString *recipe = r_is_objc_ptr(material) ? sbmat_recipe_name(r_msg2_main(material, "layer", 0, 0, 0, 0)) : nil;
++    // Also write the backdrop view itself, not only its material
++    // layer: setMaterialRecipeName: + _updateBackdropViewIfNeeded are
++    // on SBHomeScreenBackdropView in 24A446, and the backdrop owns
++    // recreating its material view -- a layer-only reload can be
++    // overwritten the next time it rebuilds. Re-assert its own
++    // current recipe name (falling back to the layer's), never a new
++    // value, and only for a recipe this apply manages. The update
++    // may replace _materialView, so re-read it before reloading.
++    bool backdropUpdated = false;
++    if (recipe && [names containsObject:recipe] && r_is_objc_ptr(backdrop) &&
++        r_responds_main(backdrop, "setMaterialRecipeName:")) {
++        NSString *own = nil;
++        if (r_responds_main(backdrop, "materialRecipeName")) {
++            uint64_t ownObj = r_msg2_main(backdrop, "materialRecipeName", 0, 0, 0, 0);
++            char buf[128] = {0};
++            if (r_is_objc_ptr(ownObj) && r_read_nsstring(ownObj, buf, sizeof(buf)) && buf[0])
++                own = @(buf);
++        }
++        uint64_t str = r_cfstr((own ?: recipe).UTF8String);
++        if (str) {
++            r_msg2_main(backdrop, "setMaterialRecipeName:", str, 0, 0, 0);
++            sbmat_cfrelease(str);
++            backdropUpdated = true;
++        }
++        if (r_responds_main(backdrop, "_updateBackdropViewIfNeeded"))
++            r_msg2_main(backdrop, "_updateBackdropViewIfNeeded", 0, 0, 0, 0);
++        material = r_ivar_value(backdrop, "_materialView");
++        recipe = r_is_objc_ptr(material) ? sbmat_recipe_name(r_msg2_main(material, "layer", 0, 0, 0, 0)) : nil;
++    }
+     bool reloaded = recipe && [names containsObject:recipe] && sbmat_reload_view(material, true);
+     if (r_is_objc_ptr(backdrop) && r_responds_main(backdrop, "_invalidateBackdropSnapshot"))
+         r_msg2_main(backdrop, "_invalidateBackdropSnapshot", 0, 0, 0, 0);
+-    printf("[SBMAT] home screen backdrop: %s via %s (scene=%d homeScreenController=%d material=%d), material %s (%s)\n",
++    printf("[SBMAT] home screen backdrop: %s via %s (scene=%d homeScreenController=%d material=%d), backdrop %s, material %s (%s)\n",
+            r_is_objc_ptr(backdrop) ? "found" : "not found", via,
+            r_is_objc_ptr(scene), r_is_objc_ptr(home), r_is_objc_ptr(material),
++           backdropUpdated ? "recipe re-asserted" : "not updated",
+            reloaded ? "reloaded" : "not reloaded", (recipe ?: @"none yet").UTF8String);
+ }
+ 
+diff --git a/tests/overlay-stop-cleanup/test_overlay_stop_cleanup.py b/tests/overlay-stop-cleanup/test_overlay_stop_cleanup.py
+new file mode 100644
+index 0000000..77c6292
+--- /dev/null
++++ b/tests/overlay-stop-cleanup/test_overlay_stop_cleanup.py
+@@ -0,0 +1,123 @@
++#!/usr/bin/env python3
++"""Static checks: overnight item 7 (overlay stop cleanup, applied to
++mascot/livewp/lockglyph) + item 10 small also-writes
++(control_center/sb_materials/appswitchergrid).
++
++Confirmed names only. Where a write has no confirmed value or signal
++(appswitchergrid metrics, control-center completion block), the check
++asserts the honest subset instead: diag-read / canBePresented gate,
++and explicitly no invented writes.
++"""
++import pathlib
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++T = ROOT / "Cyanide/tweaks"
++MASCOT = (T / "mascot.m").read_text()
++LIVEWP = (T / "livewp.m").read_text()
++LOCKGLYPH = (T / "lockglyph.m").read_text()
++CC = (T / "control_center.m").read_text()
++SBMAT = (T / "sb_materials.m").read_text()
++GRID = (T / "appswitchergrid.m").read_text()
++
++
++def segment(src, start, end):
++    i = src.index(start)
++    return src[i:src.index(end, i)]
++
++
++# --- Mascot stop: detach view/scene/recognizers, not just hide window ---
++stop = segment(MASCOT, "bool mascot_stop_in_session(void)",
++               "void mascot_forget_remote_state")
++for sel in ('"setPlaying:"', '"removeGestureRecognizer:"',
++            '"removeAllAnimations"', '"removeFromSuperview"',
++            '"setScene:"', '"setWindowScene:"'):
++    assert sel in stop, sel
++# view detached before the state dictionary is cleared
++assert stop.index('"removeFromSuperview"') \
++    < stop.index('m_assoc_set(app, "cyanideMascotState", 0)')
++assert stop.index('"setScene:"') \
++    < stop.index('m_assoc_set(app, "cyanideMascotState", 0)')
++# new sends are responds-guarded
++assert 'r_responds(view, "removeFromSuperview")' in stop
++assert 'r_responds(view, "setScene:")' in stop
++assert 'r_responds(view, "removeGestureRecognizer:")' in stop
++
++# --- LiveWP stop: hide+detach layers, end looping/buffering ---
++stop = segment(LIVEWP, "bool livewp_stop_in_session(void)",
++               "bool livewp_repair_in_session")
++assert stop.count('"removeFromSuperlayer"') >= 2
++assert '"setHidden:"' in stop
++assert '"disableLooping"' in stop
++assert '"replaceCurrentItemWithPlayerItem:"' in stop
++# item cleared only after layers detached (no black-frame flash)
++assert stop.index('"removeFromSuperlayer"') \
++    < stop.index('"replaceCurrentItemWithPlayerItem:"')
++# partial published state (no player) still detaches its layers
++assert "livewp_dict_get(dict, \"homeLayer\")" in stop
++assert stop.index("livewp_state_dict()") \
++    < stop.index("reason=not-configured")
++# attach-failure cleanup is also a detach safety net
++cleanup = segment(LIVEWP, "static void livewp_cleanup(void)\n{", "\n}\n")
++assert cleanup.count('"removeFromSuperlayer"') == 2
++assert cleanup.index('"removeFromSuperlayer"') \
++    < cleanup.index("g_livewp_home_layer = 0")
++
++# --- LockGlyph stop: hide+detach views, stop sound, drop items ---
++stop = segment(LOCKGLYPH, "static bool lg_stop_locked",
++               "bool lockglyph_stop_in_session")
++for sel in ('"setHidden:"', '"removeAllAnimations"',
++            '"removeFromSuperview"', '"pause"',
++            '"replaceCurrentItemWithPlayerItem:"', '"disableLooping"'):
++    assert sel in stop, sel
++assert 'lg_dict_get(state, "soundPlayer")' in stop
++assert 'r_responds(soundPlayer, "stop")' in stop
++# stock glyph alpha/hidden restore still present, after view detach
++assert '"origAlpha"' in stop and '"origHidden"' in stop
++assert stop.index('"removeFromSuperview"') < stop.index('"origLockView"')
++# state cleared last
++assert stop.index('"soundPlayer"') \
++    < stop.index('lg_assoc_set(iconView, "cyanideLockGlyphState", 0)')
++
++# --- Control Center: dead fallback gone, canBePresented gate ---
++# (the name may remain in the explanatory comment, never as a send)
++assert '"sharedInstanceIfExists"' not in CC
++assert 'cc_bool(cc, "canBePresented") == 0' in CC
++# already-presented does not trip the gate; unknown (-1) does not gate
++assert 'cc_bool(cc, "isPresented") != 1' in CC
++# 1-arg forms + state-poll verdict kept (nil completion unconfirmed)
++assert '"presentAnimated:"' in CC and '"dismissAnimated:"' in CC
++assert '"presentAnimated:completion:"' not in CC
++assert "isPresentedOrDismissing" in CC and "canBePresented=%d" in CC
++
++# --- sb_materials: backdrop view also-write, same recipe name ---
++backdrop = segment(SBMAT, "static void sbmat_reload_home_backdrop",
++                   "#pragma mark - Items and apply")
++assert '"setMaterialRecipeName:"' in backdrop
++assert '"_updateBackdropViewIfNeeded"' in backdrop
++assert '"materialRecipeName"' in backdrop  # re-asserts its own name
++assert 'r_responds_main(backdrop, "setMaterialRecipeName:")' in backdrop
++# only for a recipe this apply manages
++assert "[names containsObject:recipe]" in backdrop
++# material view re-read after the update (it may have been replaced),
++# before the layer reload
++assert backdrop.index('"_updateBackdropViewIfNeeded"') \
++    < backdrop.index('material = r_ivar_value(backdrop, "_materialView")') \
++    < backdrop.index("sbmat_reload_view(material, true)")
++# snapshot invalidation kept
++assert '"_invalidateBackdropSnapshot"' in backdrop
++
++# --- AppSwitcherGrid: diag-read metrics, no invented writes ---
++for getter in ('"gridSwitcherPageScale"', '"deckSwitcherPageScale"',
++               '"gridSwitcherHorizontalInterpageSpacingPortrait"',
++               '"gridSwitcherHorizontalInterpageSpacingLandscape"',
++               '"gridSwitcherVerticalNaturalSpacingPortrait"',
++               '"gridSwitcherVerticalNaturalSpacingLandscape"'):
++    assert getter in GRID, getter
++assert "asg_diag_grid_metrics();" in GRID
++assert '"_switcherController"' in GRID and '"appSwitcherSettings"' in GRID
++for setter in ("setGridSwitcherPageScale", "setDeckSwitcherPageScale",
++               "setGridSwitcherHorizontalInterpageSpacing",
++               "setGridSwitcherVerticalNaturalSpacing"):
++    assert setter not in GRID, setter
++
++print("overlay stop cleanup + item10 static checks passed")
+diff --git a/tests/ptdomain-curation/test_ptdomain_curation.py b/tests/ptdomain-curation/test_ptdomain_curation.py
+new file mode 100644
+index 0000000..8349d46
+--- /dev/null
++++ b/tests/ptdomain-curation/test_ptdomain_curation.py
+@@ -0,0 +1,221 @@
++#!/usr/bin/env python3
++"""PTDomain curation Phase A (item 2): catalog, grouped picker,
++curated rows, read-only probe.
++
++Static only. The catalog is the single source for the 68 domains
++and the 29 curated properties; the picker and the SpringBoard-side
++registration both iterate it, and the probe sends no setter.
++"""
++import pathlib, re, sys
++from collections import Counter
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++CY = ROOT / "Cyanide"
++catalog_h = (CY / "tweaks/pt_domain_catalog.h").read_text()
++catalog_m = (CY / "tweaks/pt_domain_catalog.m").read_text()
++sb_h = (CY / "tweaks/sb_internal_settings.h").read_text()
++sb_m = (CY / "tweaks/sb_internal_settings.m").read_text()
++settings = (CY / "SettingsViewController.m").read_text()
++pbxproj = (ROOT / "Cyanide.xcodeproj/project.pbxproj").read_text()
++
++failures = []
++def check(name, ok):
++    if not ok:
++        failures.append(name)
++
++# --- Domain table: 68 unique, grouped 37 / 11 / 20, 6 curated.
++domains = re.findall(
++    r'\{\s*"([A-Za-z0-9_]+)",\s*(?:"([^"]+)"|NULL),\s*'
++    r'(PTDomainGroup\w+),\s*(true|false)\s*\}', catalog_m)
++check("68 domains in catalog", len(domains) == 68)
++check("domain names unique", len({d[0] for d in domains}) == 68)
++check("group counts SpringBoard/Other/UIKit = 37/11/20",
++      Counter(d[2] for d in domains) == {
++          "PTDomainGroupSpringBoard": 37,
++          "PTDomainGroupOtherFrameworks": 11,
++          "PTDomainGroupUIKitInSpringBoard": 20})
++curated_domains = {d[0] for d in domains if d[3] == "true"}
++check("curated domains are the six with curated properties",
++      curated_domains == {"SBAmbientDomain", "SBAppSwitcherDomain",
++                          "SBIdleTimerDomain", "SBPIPSettingsDomain",
++                          "SBReachabilityDomain", "SBSpotlightDomain"})
++check("curated domains have friendly names, others do not",
++      all(bool(d[1]) == (d[3] == "true") for d in domains))
++# Spot-check the SBH/SBF classification trap: SBHUD/SBHomeGesture are
++# SpringBoard, SBHHomeScreen/SBFHomeGrabber are other frameworks.
++by_name = {d[0]: d for d in domains}
++for name, group in (("SBHUDDomain", "PTDomainGroupSpringBoard"),
++                    ("SBHomeGestureDomain", "PTDomainGroupSpringBoard"),
++                    ("SBHHomeScreenDomain", "PTDomainGroupOtherFrameworks"),
++                    ("SBFHomeGrabberDomain", "PTDomainGroupOtherFrameworks"),
++                    ("CSLockScreenDomain", "PTDomainGroupOtherFrameworks"),
++                    ("_UIWindowSceneActivationSettingsDomain",
++                     "PTDomainGroupUIKitInSpringBoard")):
++    check(f"{name} in {group}", by_name[name][2] == group)
++
++# --- Curated properties: exactly the 29 confirmed entries.
++curated_block = catalog_m[catalog_m.index("kPTCuratedProperties"):]
++curated_block = curated_block[:curated_block.index("\n};")]
++entries = re.findall(
++    r'\{\s*"([^"]*)",\s*(?:"([^"]+)"|NULL),\s*\n?\s*"([^"]+)",\s*'
++    r"'([Bd])',", curated_block)
++# Some entries wrap child/property across lines differently; fall
++# back to a whitespace-tolerant parse if the strict one undercounts.
++if len(entries) != 29:
++    entries = [(d, c or None, p, t) for d, c, p, t in re.findall(
++        r'\{\s*"([^"]*)",\s*(?:"([^"]+)"|NULL),?\s*"([^"]+)",\s*'
++        r"'([Bd])',", curated_block, re.S)]
++got = {(d, c or None, p, t) for d, c, p, t in entries}
++pip = ("SBPIPSettingsDomain", "interactionSettings")
++app = ("SBAppSwitcherDomain", None)
++expected = {
++    ("", "attentionAwarenessSettings", "shouldUseAttentionSensor", "B"),
++    ("SBReachabilityDomain", None, "allowOnAllDevices", "B"),
++    ("SBReachabilityDomain", None, "yOffsetFactor", "d"),
++    ("SBIdleTimerDomain", None, "disableIdleTimer", "B"),
++    ("SBIdleTimerDomain", None, "overrideIdleTimer", "B"),
++    ("SBIdleTimerDomain", None, "durationInterval", "d"),
++    (*pip, "stashingEnabled", "B"),
++    (*pip, "alwaysStartAtSmallestSize", "B"),
++    (*pip, "panGestureEnabled", "B"),
++    (*pip, "pinchGestureEnabled", "B"),
++    (*pip, "rotationGestureEnabled", "B"),
++    (*pip, "shouldStashOnTransitionToSwitcher", "B"),
++    (*pip, "shouldStashOnTransitionToHomescreen", "B"),
++    (*pip, "defaultContentSizeResetTimeout", "d"),
++    (*pip, "inFlightHitTestPadding", "d"),
++    (*app, "showFloats", "B"),
++    (*app, "simplicityOptionNoLabels", "B"),
++    (*app, "simplicityOptionNoIcons", "B"),
++    (*app, "simplicityOptionNoBlurs", "B"),
++    (*app, "simplicityOptionNoShadows", "B"),
++    (*app, "simplicityOptionNoControlCenter", "B"),
++    (*app, "simplicityOptionNoSnapshots", "B"),
++    (*app, "simplicityOptionNoCrossfade", "B"),
++    (*app, "simplicityOptionNoSnapshotBkg", "B"),
++    (*app, "gridSwitcherPageScale", "d"),
++    (*app, "deckSwitcherPageScale", "d"),
++    ("SBAppSwitcherDomain", "centerWindowSizingSettings",
++     "useCustomSizingForNewWindows", "B"),
++    ("SBAmbientDomain", None, "enableSuppression", "B"),
++    ("SBSpotlightDomain", None, "minTranslationToShowSpotlight", "d"),
++}
++check("29 curated properties", len(entries) == 29 and len(expected) == 29)
++check("curated set is exactly the confirmed 29", got == expected)
++if got != expected:
++    print("  missing:", sorted(expected - got))
++    print("  extra:", sorted(got - expected))
++check("22 bool + 7 double curated properties",
++      Counter(t for *_x, t in got) == {"B": 22, "d": 7})
++excluded = {"homeGestureEnabled", "disableSystemGestures", "switcherStyle",
++            "simplicityOptions", "freePositioning", "idleTimerDuration",
++            "reachabilityDefaultKeepAlive", "reachabilityInteractiveKeepAlive",
++            "warnInterval", "unlockedIdleTimerCap",
++            "fullWidthScaleFactor", "fullHeightScaleFactor",
++            "minimumYDistanceForHomeOrAppSwitcher"}
++check("excluded/unknown properties are not curated",
++      not ({p for _d, _c, p, _t in got} & excluded)
++      and not any(p.endswith("Outlet") for _d, _c, p, _t in got))
++check("catalog records no invented defaults",
++      "default" not in curated_block.lower().replace(
++          "defaultcontentsizeresettimeout", ""))
++
++# --- Single source: picker + registration iterate the catalog.
++check("Settings imports the catalog",
++      '#import "tweaks/pt_domain_catalog.h"' in settings)
++check("sb_internal imports the catalog",
++      '#import "pt_domain_catalog.h"' in sb_m)
++check("no hand-maintained domain list in Settings",
++      "SBAppSwitcherDomain" not in settings
++      and "_UIWindowSceneActivationSettingsDomain" not in settings)
++check("no hand-maintained domain list in sb_internal",
++      "sbis_domain_class_names" not in sb_m)
++check("registration iterates the catalog",
++      "pt_domain_catalog_count()" in sb_m
++      and "pt_domain_catalog_at(i)->className" in sb_m)
++
++# --- Grouped picker: Curated first, then the three groups.
++i = settings.index("- (void)presentSBInternalDomainPicker\n")
++picker = settings[i:settings.index("\n}\n", i)]
++check("picker offers Curated before the catalog groups",
++      picker.index('@"Curated (%lu)"')
++      < picker.index("pt_domain_group_title"))
++check("picker counts come from the catalog",
++      "pt_domain_catalog_count()" in picker
++      and "groupCounts[info->group]++" in picker)
++i = settings.index("- (void)presentSBInternalDomainPickerForGroup:")
++group_picker = settings[i:settings.index("\n}\n", i)]
++check("group picker filters by curated flag / group",
++      "group < 0 ? !info->curated" in group_picker
++      and "info->group != (PTDomainGroup)group" in group_picker)
++check("group picker includes root in Curated",
++      'if (group < 0) addDomain(@"");' in group_picker)
++check("selection goes through selectSBInternalDomain:",
++      "[weakSelf selectSBInternalDomain:domain];" in group_picker
++      and "- (void)selectSBInternalDomain:(NSString *)domain" in settings)
++
++# --- Curated rows at the top of sbInternalSettingsRows + probe row.
++i = settings.index("- (NSArray<NSDictionary *> *)sbInternalSettingsRows")
++rows = settings[i:settings.index("\n}\n", i)]
++check("curated rows come before Open/Close",
++      rows.index("Curated PTDomain properties (read-only)")
++      < rows.index("Open SpringBoard Internal Settings"))
++check("probe row present", '@"sbinternal-ptprobe"' in rows
++      and "Probe Curated Properties (read-only)" in rows)
++check("curated domain rows built from the catalog",
++      "pt_curated_property_count()" in rows
++      and '@"sbinternal-curated:"' in rows
++      and "pt_domain_display_name" in rows)
++check("rows offer no curated toggle (Phase A is read-only)",
++      '@"kind": @"toggle"' not in rows)
++
++# --- Probe: declared, read-only, logs class + value per property.
++check("probe declared in sb_internal_settings.h",
++      "bool sb_internal_pt_curated_probe_in_session(void);" in sb_h)
++i = sb_m.index("static uint64_t sbis_pt_curated_root")
++probe = sb_m[i:sb_m.index("\n}\n", sb_m.index(
++    "bool sb_internal_pt_curated_probe_in_session(void)"))]
++check("probe iterates the curated catalog",
++      "pt_curated_property_count()" in probe
++      and "pt_curated_property_at(i)" in probe)
++check("probe resolves +rootSettings / SBPrototypeController root",
++      '"rootSettings"' in probe and '"SBPrototypeController"' in probe)
++check("probe reads bool via &0xff and double via struct_ret",
++      "(value & 0xff)" in probe
++      and "r_msg2_main_struct_ret(target, entry->property" in probe)
++check("probe logs [PTCUR] value + root/target class + summary",
++      "[PTCUR] %s." in probe and "rootClass=%s" in probe
++      and "targetClass=%s" in probe
++      and "probe done: read=%zu missing=%zu total=%zu" in probe)
++check("probe sends no setter and touches no defaults/gates",
++      not re.search(r'"(?:_)?set[A-Z][A-Za-z]*:"', probe)
++      and "PTDefaults" not in probe and "sbis_log_gates" not in probe
++      and "NSUserDefaults" not in probe)
++
++# --- Probe action wiring: dispatch + scoped run.
++check("probe action constant",
++      'kSettingsSBInternalPTProbeAction = @"SBInternalPTProbeAction"'
++      in settings)
++check("dispatch handles probe + curated selection",
++      '@"sbinternal-ptprobe"' in settings
++      and 'hasPrefix:@"sbinternal-curated:"' in settings
++      and "sb_internal_pt_curated_probe_in_session()" in settings)
++check("scoped run knows the probe action",
++      settings.count("runPTDomainProbe") >= 5
++      and '@"ptdomain-probe"' in settings
++      and "Probing curated PTDomain properties" in settings)
++
++# --- Xcode project: synchronized group auto-includes new files, so
++# no pbxproj edit is needed (or present) for the catalog.
++check("Cyanide folder is a synchronized root group",
++      "PBXFileSystemSynchronizedRootGroup" in pbxproj
++      and "path = Cyanide;" in pbxproj)
++check("catalog not hand-listed in pbxproj (auto-included)",
++      "pt_domain_catalog" not in pbxproj)
++
++if failures:
++    print("ptdomain curation FAIL:")
++    for name in failures:
++        print(f"  - {name}")
++    sys.exit(1)
++print("ptdomain curation ok")
+-- 
+2.43.0
+
