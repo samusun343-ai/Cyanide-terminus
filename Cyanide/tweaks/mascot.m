@@ -257,6 +257,10 @@ bool mascot_stop_in_session(void)
     if (r_is_objc_ptr(window)) {
         uint64_t yes = 1;
         r_msg2_main_raw(window, "setHidden:", &yes, 1, NULL, 0, NULL, 0, NULL, 0);
+        // Detach from the scene so the hidden window does not linger in
+        // SpringBoard until respring (a later apply builds a fresh one).
+        if (r_responds(window, "setWindowScene:"))
+            r_msg2_main(window, "setWindowScene:", 0, 0, 0, 0);
         uint64_t layer = r_msg2_main(window, "layer", 0, 0, 0, 0);
         if (r_is_objc_ptr(layer)) r_msg2_main(layer, "removeAllAnimations", 0, 0, 0, 0);
     }
@@ -1057,6 +1061,12 @@ bool mascot_apply_in_session(MascotConfig config)
     uint64_t fps = 30;
     r_msg2_main(view, "setPreferredFramesPerSecond:", fps, 0, 0, 0);
     r_msg2_main_raw(view, "setAllowsCameraControl:", &no, 1, NULL, 0, NULL, 0, NULL, 0);
+    // Built-in character has no other camera: make ours the point of view
+    // instead of relying on SceneKit picking one. A user model may bring
+    // its own camera, so leave its choice alone there.
+    if (!userModel && r_is_objc_ptr(cameraNode) &&
+        r_responds(view, "setPointOfView:"))
+        r_msg2_main(view, "setPointOfView:", cameraNode, 0, 0, 0);
 
     uint64_t windowCls = r_class("UIWindow");
     uint64_t windowAlloc = r_is_objc_ptr(windowCls) ? r_msg2_main(windowCls, "alloc", 0, 0, 0, 0) : 0;

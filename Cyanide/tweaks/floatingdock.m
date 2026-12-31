@@ -583,9 +583,10 @@ static uint64_t floatingdock_ensure_modal_library_controller(uint64_t iconContro
         r_msg2_main(dockViewController, "configureForPresentingLibraryViewController:",
                     libraryViewController, 0, 0, 0);
     }
-    uint64_t presenter = r_is_objc_ptr(dockViewController) &&
-        r_responds(dockViewController, "libraryPresenter")
-        ? r_msg2_main(dockViewController, "libraryPresenter", 0, 0, 0, 0) : 0;
+    // 24A446: libraryPresenter is on SBModalLibraryController, not dock VC.
+    uint64_t presenter = r_is_objc_ptr(modalController) &&
+        r_responds(modalController, "libraryPresenter")
+        ? r_msg2_main(modalController, "libraryPresenter", 0, 0, 0, 0) : 0;
     printf("[FLOATING-DOCK] modal Library wiring libraryVC=0x%llx presenter=0x%llx\n",
            libraryViewController, presenter);
     return r_is_objc_ptr(libraryViewController) && r_is_objc_ptr(presenter)

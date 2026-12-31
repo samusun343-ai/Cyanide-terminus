@@ -119,6 +119,8 @@ static bool patch_dock(uint64_t iconCtrl, int dockIcons)
             r_msg2(cfg, "setNumberOfPortraitColumns:", (uint64_t)dockIcons, 0, 0, 0);
             cfgOK = r_last_call_ok();
             printf("[SBC] dock: portraitColumns -> %d%s\n", dockIcons, cfgOK ? "" : " (reply lost)");
+            if (r_responds(cfg, "setNumberOfLandscapeColumns:"))
+                r_msg2(cfg, "setNumberOfLandscapeColumns:", (uint64_t)dockIcons, 0, 0, 0);
         }
     }
 
@@ -1032,9 +1034,11 @@ static bool patch_homescreen_grid(uint64_t iconCtrl, int cols, int rows, bool hi
                         r_msg2(cfg, "setNumberOfLandscapeRows:", (uint64_t)cols, 0, 0, 0);
                     printf("[SBC] hs: provider cols=%d rows=%d\n", cols, rows);
 
-                    if (hideLabels && r_responds(cfg, "setShowsLabels:")) {
-                        r_msg2(cfg, "setShowsLabels:", 0, 0, 0, 0);
-                        printf("[SBC] hs: showsLabels=NO\n");
+                    // Write both ways: turning Hide Labels off must put
+                    // showsLabels back, not leave the earlier NO behind.
+                    if (r_responds(cfg, "setShowsLabels:")) {
+                        r_msg2(cfg, "setShowsLabels:", hideLabels ? 0 : 1, 0, 0, 0);
+                        printf("[SBC] hs: showsLabels=%s\n", hideLabels ? "NO" : "YES");
                     }
                 }
             }
@@ -1042,9 +1046,7 @@ static bool patch_homescreen_grid(uint64_t iconCtrl, int cols, int rows, bool hi
 
         // Root (home screen) is done above. Folders have their own layout
         // configuration, so extend the label switch to the folder location too.
-        if (hideLabels) {
-            set_shows_labels_for_location(provider, "SBIconLocationFolder", false);
-        }
+        set_shows_labels_for_location(provider, "SBIconLocationFolder", !hideLabels);
         if (kSBCWidgetPageLayoutEnabled &&
             [[NSProcessInfo processInfo] operatingSystemVersion].majorVersion >= 26)
             patch_widget_page_layout(provider, cols, rows, hideLabels);

@@ -52,14 +52,14 @@ typedef NS_ENUM(NSInteger, PackageQueueIntent) {
 // 10-minute handoff timeout in case that run never reports completion).
 @property (nonatomic, readonly) BOOL isCommitting;
 
-// Writes the persisted state for every queued package, then triggers
-// settings_run_actions() once. Clears the queue afterwards. Returns NO
-// (and does nothing) when a commit is already running.
+// Writes the persisted state for every explicitly queued package (not
+// enabled tweaks that only need applying again), then runs pending actions
+// scoped to just those packages. Clears the explicit queue afterwards.
+// Returns NO (and does nothing) when a commit is already running.
 - (BOOL)commit;
 
-// Same as -commit, but commits only the packages the user toggled and the
-// run it starts applies only those, not every enabled tweak that isn't marked
-// applied yet.
+// Right-away variant of -commit: same explicit-only scope, but refuses
+// (NO) unless every queued package is a plain toggle tweak.
 - (BOOL)commitOnlyQueuedPackages;
 
 // Commits and runs just this toggle tweak; everything else stays queued. Turns

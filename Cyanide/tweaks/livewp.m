@@ -31,6 +31,7 @@ static uint64_t g_livewp_home_window = 0;
 static uint64_t g_livewp_lock_window = 0;
 static bool g_livewp_configured = false;
 static bool g_livewp_paused = false;
+static uint64_t g_livewp_orig_audio_category = 0; // retained remote NSString
 
 // Manually flip to true when collecting detailed LiveWP timing logs.
 static const bool kLiveWPDebugLogging = false;
@@ -154,6 +155,11 @@ static bool livewp_reacquire_state(void)
     g_livewp_lock_layer = livewp_dict_get(dict, "lockLayer");
     g_livewp_home_window = livewp_dict_get(dict, "homeWindow");
     g_livewp_lock_window = livewp_dict_get(dict, "lockWindow");
+    if (!g_livewp_orig_audio_category) {
+        uint64_t category = livewp_dict_get(dict, "origAudioCategory");
+        if (r_is_objc_ptr(category))
+            g_livewp_orig_audio_category = r_msg2_main(category, "retain", 0, 0, 0, 0);
+    }
     g_livewp_configured = true;
     printf("[LIVEWP] reacquired SpringBoard state player=0x%llx homeLayer=0x%llx lockLayer=0x%llx\n",
            (unsigned long long)g_livewp_player,
@@ -238,6 +244,7 @@ static bool livewp_publish_state(void)
     livewp_dict_set(dict, "lockLayer", g_livewp_lock_layer);
     livewp_dict_set(dict, "homeWindow", g_livewp_home_window);
     livewp_dict_set(dict, "lockWindow", g_livewp_lock_window);
+    livewp_dict_set(dict, "origAudioCategory", g_livewp_orig_audio_category);
 
     uint64_t pauseInv = livewp_noarg_invocation(g_livewp_player, "pause");
     uint64_t resumeInv = livewp_noarg_invocation(g_livewp_player, "play");
@@ -539,6 +546,7 @@ out:
 
 void livewp_forget_remote_state(void)
 {
+    g_livewp_orig_audio_category = 0;
     g_livewp_player = 0;
     g_livewp_home_layer = 0;
     g_livewp_lock_layer = 0;
@@ -569,6 +577,8 @@ static uint64_t livewp_make_layer(uint64_t player)
         r_msg2_main(layer, "setVideoGravity:", gravity, 0, 0, 0);
         r_msg2(gravity, "release", 0, 0, 0, 0);
     }
+    if (r_responds(layer, "setMasksToBounds:"))
+        r_msg2_main(layer, "setMasksToBounds:", 1, 0, 0, 0);
     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][make-layer] end ok=1 layer=0x%llx gravityOK=%d total=%llums\n",
                      layer, r_is_objc_ptr(gravity) ? 1 : 0, livewp_elapsed_ms_since(startUs));
     return layer;
@@ -636,6 +646,8 @@ static bool livewp_create_player(NSString *videoPath)
     uint64_t playerConfigStartUs = livewp_now_us();
     double zero = 0.0;
     r_msg2_main_raw(player, "setVolume:", &zero, sizeof(zero), NULL, 0, NULL, 0, NULL, 0);
+    if (r_responds(player, "setMuted:"))
+        r_msg2_main(player, "setMuted:", 1, 0, 0, 0);
     r_msg2_main(player, "setPreventsDisplaySleepDuringVideoPlayback:", 0, 0, 0, 0);
     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][create] player-config elapsed=%llums\n",
                      livewp_elapsed_ms_since(playerConfigStartUs));
@@ -663,6 +675,14 @@ static bool livewp_create_player(NSString *videoPath)
     uint64_t audioStartUs = livewp_now_us();
     uint64_t session = r_msg2_main(r_class("AVAudioSession"), "sharedInstance", 0, 0, 0, 0);
     if (r_is_objc_ptr(session)) {
+        // Save SpringBoard's category so stop can restore it instead of
+        // leaving ambient+mixWithOthers behind. Only the first save counts:
+        // a re-apply stops (and restores) before creating again.
+        if (!g_livewp_orig_audio_category && r_responds(session, "category")) {
+            uint64_t orig = r_msg2_main(session, "category", 0, 0, 0, 0);
+            if (r_is_objc_ptr(orig))
+                g_livewp_orig_audio_category = r_msg2_main(orig, "retain", 0, 0, 0, 0);
+        }
         uint64_t cat = r_nsstr_retained("AVAudioSessionCategoryAmbient");
         if (r_is_objc_ptr(cat)) {
             r_dlsym_call(R_TIMEOUT, "objc_msgSend", session, r_sel("setCategory:withOptions:error:"),
@@ -861,6 +881,17 @@ static bool livewp_attach_and_play(void)
 
 static void livewp_cleanup(void)
 {
+    // Restore the audio category saved at create time (options 0: the
+    // mixWithOthers bit was ours). Runs on stop and on attach failure.
+    if (g_livewp_orig_audio_category) {
+        uint64_t session = r_msg2_main(r_class("AVAudioSession"), "sharedInstance", 0, 0, 0, 0);
+        if (r_is_objc_ptr(session)) {
+            r_dlsym_call(R_TIMEOUT, "objc_msgSend", session, r_sel("setCategory:withOptions:error:"),
+                         g_livewp_orig_audio_category, (uint64_t)0, (uint64_t)0, 0, 0, 0);
+        }
+        r_msg2(g_livewp_orig_audio_category, "release", 0, 0, 0, 0);
+        g_livewp_orig_audio_category = 0;
+    }
     g_livewp_player = 0;
     g_livewp_player_item = 0;
     g_livewp_home_layer = 0;

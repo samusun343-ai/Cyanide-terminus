@@ -444,6 +444,8 @@ static uint64_t lg_make_state_view(LGState state, NSString *mediaPath,
             double zero = 0.0;
             r_msg2_main_raw(player, "setVolume:", &zero, sizeof(zero),
                             NULL, 0, NULL, 0, NULL, 0);
+            if (r_responds(player, "setMuted:"))
+                r_msg2_main(player, "setMuted:", 1, 0, 0, 0);
             r_msg2_main(player, "setPreventsDisplaySleepDuringVideoPlayback:",
                         0, 0, 0, 0);
             uint64_t looper = 0;
@@ -619,6 +621,16 @@ static bool lg_stop_locked(uint64_t iconView)
         }
         r_msg2_main_raw(lockView, "setAlpha:", &alpha, sizeof(alpha),
                         NULL, 0, NULL, 0, NULL, 0);
+        // Restore hidden too (state written before origHidden existed
+        // only ever set alpha, so the stock value there is visible).
+        double hidden = 0.0;
+        uint64_t savedHidden = lg_dict_get(state, "origHidden");
+        if (r_is_objc_ptr(savedHidden) && r_responds(savedHidden, "doubleValue")) {
+            r_msg2_main_struct_ret(savedHidden, "doubleValue", &hidden, sizeof(hidden),
+                                   NULL, 0, NULL, 0, NULL, 0, NULL, 0);
+        }
+        if (r_responds(lockView, "setHidden:"))
+            r_msg2_main(lockView, "setHidden:", hidden != 0.0 ? 1 : 0, 0, 0, 0);
     }
     lg_assoc_set(iconView, "cyanideLockGlyphState", 0);
     return true;
@@ -757,9 +769,17 @@ bool lockglyph_apply_in_session(LockGlyphConfig config)
                                              NULL, 0, NULL, 0, NULL, 0);
             lg_dict_set(state, "origLockView", lockView);
             lg_dict_set(state, "origAlpha", saved);
+            double origHidden = (r_responds(lockView, "isHidden") &&
+                                 r_msg2_main(lockView, "isHidden", 0, 0, 0, 0)) ? 1.0 : 0.0;
+            uint64_t savedHidden = r_msg2_main_raw(numberCls, "numberWithDouble:",
+                                                   &origHidden, sizeof(origHidden),
+                                                   NULL, 0, NULL, 0, NULL, 0);
+            lg_dict_set(state, "origHidden", savedHidden);
             double zero = 0.0;
             r_msg2_main_raw(lockView, "setAlpha:", &zero, sizeof(zero),
                             NULL, 0, NULL, 0, NULL, 0);
+            if (r_responds(lockView, "setHidden:"))
+                r_msg2_main(lockView, "setHidden:", 1, 0, 0, 0);
         }
     }
 

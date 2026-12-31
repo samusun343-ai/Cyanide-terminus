@@ -87,6 +87,19 @@ static BOOL PackageEnabledKeyIsRepoDriven(NSString *enabledKey)
     return NO;
 }
 
+// The settings key a commit run must be scoped to for this package: a
+// toggle's own key, a native repo tweak's bridged key, or QuickLoader for
+// a repo tweak that runs through it. DirectTools never queue (nil).
+static NSString *PackageRunKey(Package *package)
+{
+    if (package.kind == PackageInstallKindRepoTweak) {
+        return package.repoNativeEnabledKey.length
+            ? package.repoNativeEnabledKey : kSettingsQuickLoaderEnabled;
+    }
+    if (package.kind == PackageInstallKindToggle) return package.enabledKey;
+    return nil;
+}
+
 static BOOL PackageShouldAutoQueueForApply(Package *package)
 {
     // Repo tweak updates are intentionally user-driven: refresh should only
@@ -371,11 +384,16 @@ static BOOL PackageShouldAutoQueueForApply(Package *package)
 
 - (BOOL)commit
 {
-    return [self commitExplicitOnly:NO];
+    // Explicit queue only. Enabled tweaks that merely need applying again
+    // (auto-queued in -queuedInstalls for display) are not swept into a
+    // commit the user queued for something else; each can still be applied
+    // by itself (-commitOnlyPackage:) or queued explicitly.
+    return [self commitExplicitOnly:YES];
 }
 
 // explicitOnly: just the packages the user toggled, not the enabled tweaks
-// waiting to be applied again (the right-away path).
+// waiting to be applied again. The run it hands off to is scoped to those
+// packages' keys, never an unscoped pending run over every enabled tweak.
 - (BOOL)commitExplicitOnly:(BOOL)explicitOnly
 {
     if (self.isCommitting || settings_run_in_flight()) {
@@ -387,6 +405,15 @@ static BOOL PackageShouldAutoQueueForApply(Package *package)
 
     NSArray<Package *> *toInstall   = explicitOnly ? [self.installs copy] : self.queuedInstalls;
     NSArray<Package *> *toUninstall = explicitOnly ? [self.uninstalls copy] : self.queuedUninstalls;
+
+    if (explicitOnly) {
+        NSMutableSet<NSString *> *keys = [NSMutableSet set];
+        for (Package *pkg in [toInstall arrayByAddingObjectsFromArray:toUninstall]) {
+            NSString *key = PackageRunKey(pkg);
+            if (key.length) [keys addObject:key];
+        }
+        self.runOnlyKeys = keys.count ? [keys copy] : nil;
+    }
 
     // Split packages into "stateful" (toggle: just flips an NSUserDefaults
     // BOOL — fast, safe to call on main) and "heavy" (OTA / NanoRegistry /

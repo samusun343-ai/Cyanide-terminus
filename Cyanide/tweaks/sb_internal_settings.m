@@ -192,7 +192,7 @@ static void sbis_log_gates(uint64_t controller)
         // same defaults the internal settings UI would set.
         const char *setters[] = { "setPrototypeSettingsEnabled:",
                                   "setActivePrototypingEnabled:",
-                                  "setRemotePrototypingEnabled:",
+                                  // setRemotePrototypingEnabled: absent in 24A446 DSC; omitted.
                                   "setVolumeUpShowsUI:" };
         for (unsigned i = 0; i < sizeof(setters) / sizeof(setters[0]); i++)
             if (r_responds(defaults, setters[i]))

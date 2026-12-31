@@ -1708,10 +1708,10 @@ static CozyBadgesConfig settings_cozybadges_config_from_defaults(NSUserDefaults 
     config.hideDockLabels = [d boolForKey:kSettingsCozyBadgesHideDockLabels];
     config.backgroundEnabled = [d boolForKey:kSettingsCozyBadgesBgEnabled];
     config.backgroundAutoColor = [d boolForKey:kSettingsCozyBadgesBgAuto];
-    config.backgroundAlpha = 1.0;
+    config.backgroundRed = 1.0; config.backgroundAlpha = 1.0; // manual default: stock red badge, not black
     config.textColorEnabled = [d boolForKey:kSettingsCozyBadgesTextEnabled];
     config.textAutoColor = [d boolForKey:kSettingsCozyBadgesTextAuto];
-    config.textAlpha = 1.0;
+    config.textRed = config.textGreen = config.textBlue = 1.0; config.textAlpha = 1.0; // manual default white
     config.textReplacementEnabled = [d boolForKey:kSettingsCozyBadgesTextReplacement];
     config.singularText = [d stringForKey:kSettingsCozyBadgesSingular];
     config.pluralText = [d stringForKey:kSettingsCozyBadgesPlural];
@@ -6476,7 +6476,10 @@ static void settings_reset_sbc_defaults(void)
     }
 
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    [d setBool:YES forKey:kSettingsSBCEnabled];
+    // Resetting the configuration must not enable the tweak. The live
+    // apply below is gated on kSettingsSBCEnabled in
+    // settings_apply_sbc_from_defaults_locked, so it only re-applies
+    // when SBC was already activated.
     [d setInteger:kSBCDefaultDockIcons forKey:kSettingsSBCDockIcons];
     [d setInteger:kSBCDefaultCols forKey:kSettingsSBCCols];
     [d setInteger:kSBCDefaultRows forKey:kSettingsSBCRows];
@@ -9877,6 +9880,12 @@ static void settings_note_package_configuration_changed(NSString *key)
     else if ([key hasPrefix:@"CozyBadges"]) packageKey = kSettingsCozyBadgesEnabled;
     else if ([key hasPrefix:@"StageManager"]) packageKey = kSettingsStageManagerPersistent;
     else if ([key hasPrefix:@"Mascot"]) packageKey = kSettingsMascotEnabled;
+    else if ([key hasPrefix:@"LockGlyph"]) packageKey = kSettingsLockGlyphEnabled;
+    else if ([key hasPrefix:@"LiveWP"]) packageKey = kSettingsLiveWPEnabled;
+    else if ([key hasPrefix:@"StatBar"]) packageKey = kSettingsStatBarEnabled;
+    else if ([key hasPrefix:@"NSBar"]) packageKey = kSettingsNSBarEnabled;
+    else if ([key hasPrefix:@"NiceBarLite"]) packageKey = kSettingsNiceBarLiteEnabled;
+    else if ([key hasPrefix:@"SwitcherAutoClose"]) packageKey = kSettingsSwitcherAutoCloseEnabled;
     else if ([key hasPrefix:@"SBInternal"]) packageKey = kSettingsSBInternalSettingsEnabled;
     if (packageKey && ![key isEqualToString:packageKey] &&
         [NSUserDefaults.standardUserDefaults boolForKey:packageKey]) {
@@ -10530,6 +10539,12 @@ static void settings_schedule_live_apply_for_key_internal(NSString *key);
 static void settings_schedule_live_apply_for_key(NSString *key)
 {
     if (!key) return;
+    // Every caller is a user configuration edit (toggle/slider/picker/
+    // import/clear). Mark apply-pending first: with no session the edit
+    // then enters the Installer queue instead of being dropped behind a
+    // stale applied marker; a successful live apply re-marks it applied.
+    // The enabled key itself is excluded inside the note function.
+    settings_note_package_configuration_changed(key);
     static NSMutableDictionary<NSString *, NSNumber *> *generations;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ generations = [NSMutableDictionary dictionary]; });
@@ -11689,7 +11704,13 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                                   !ios27_unavailable_key(kSettingsCarPlayWithoutSiriEnabled);
             BOOL forceSpringBoardRefresh = (runPowercuff || runCarPlaySiri) &&
                                            settings_has_persistent_springboard_remote_call_user();
-            BOOL springBoardPendingOnly = pendingOnly && !forceSpringBoardRefresh;
+            // A forced refresh re-runs every enabled SpringBoard tweak only
+            // on an unscoped pending run. A key-scoped run keeps its scope:
+            // dropping it here swept unrelated enabled tweaks into e.g. a
+            // Powercuff-only or CarPlay-only run. needsSpringBoard below
+            // still forces the session open either way.
+            BOOL springBoardPendingOnly = pendingOnly &&
+                !(forceSpringBoardRefresh && !settings_run_only_keys());
             BOOL statBarEnabled = [d boolForKey:kSettingsStatBarEnabled];
             BOOL nsBarEnabled = [d boolForKey:kSettingsNSBarEnabled];
             BOOL niceBarLiteEnabled = [d boolForKey:kSettingsNiceBarLiteEnabled];
@@ -13323,7 +13344,9 @@ void settings_run_pending_actions(void)
 
 void settings_run_pending_actions_for_keys(NSSet<NSString *> *keys)
 {
-    settings_run_actions_internal(YES, keys.count ? keys : nil, YES);
+    // An empty/nil key set is a run scoped to nothing, not an unscoped
+    // pending run over every enabled tweak that needs applying.
+    settings_run_actions_internal(YES, keys ?: [NSSet set], YES);
 }
 
 BOOL settings_run_in_flight(void)
@@ -19676,9 +19699,12 @@ static const NSInteger kPasscodePreviewRow = 1;
 {
     // Settings page URLs confirmed as literal strings in the 24A446
     // Preferences/SpringBoard/CoverSheet/DeveloperSettings binaries and
-    // preference search manifests (137 URLs). Opening is by URL
-    // only; Preferences itself is not reachable as a process. Pages
-    // behind a capability gate may refuse, which is logged and shown.
+    // preference search manifests (157 URLs), including the ScreenTime
+    // child, Safari and Wi-Fi routes from the DSC route scan. Opening
+    // is by URL only; Preferences itself is not reachable as a
+    // process. Pages behind a capability gate may refuse, which is
+    // logged and shown; any Screen Time passcode prompt is
+    // Preferences' own, unchanged.
     NSArray<NSString *> *urls = @[
         @"prefs:root=ACCESSIBILITY", @"prefs:root=ACCESSIBILITY&path=CommandAndControlTitle",
         @"prefs:root=ACCESSIBILITY&path=DISPLAY_AND_TEXT#INVERT_COLORS", @"prefs:root=ACCESSIBILITY&path=GUIDED_ACCESS_TITLE",
@@ -19749,6 +19775,19 @@ static const NSInteger kPasscodePreviewRow = 1;
         @"settings-navigation://com.apple.Settings.Display/LIQUID_GLASS", @"settings-navigation://com.apple.Settings.General/SCREEN_CAPTURE",
         @"settings-navigation://com.apple.Settings.General/SCREEN_CAPTURE#HighQuality", @"settings-navigation://com.apple.Settings.General/SCREEN_CAPTURE#StandardQuality",
         @"settings-navigation://com.apple.Settings.PrivacyAndSecurity/SAFETY_CHECK",
+        @"settings-navigation://com.apple.Settings.ScreenTime/ALWAYS_ALLOWED", @"settings-navigation://com.apple.Settings.ScreenTime/APP_LIMITS",
+        @"settings-navigation://com.apple.Settings.ScreenTime/COMMUNICATION_LIMITS", @"settings-navigation://com.apple.Settings.ScreenTime/COMMUNICATION_SAFETY",
+        @"settings-navigation://com.apple.Settings.ScreenTime/CONTENT_PRIVACY", @"settings-navigation://com.apple.Settings.ScreenTime/CONTENT_PRIVACY/ALLOWED_APPS",
+        @"settings-navigation://com.apple.Settings.ScreenTime/CONTENT_PRIVACY/CONTENT_RESTRICTIONS/APP_RATING",
+        @"settings-navigation://com.apple.Settings.ScreenTime/APPS_AND_WEBSITES/APP_PERMISSIONS/AGE_RATING",
+        @"settings-navigation://com.apple.Settings.ScreenTime/DEVICE_USAGE_LAST_WEEK", @"settings-navigation://com.apple.Settings.ScreenTime/DOWNTIME",
+        @"settings-navigation://com.apple.Settings.ScreenTime/EYE_DISTANCE", @"settings-navigation://com.apple.Settings.ScreenTime/SCREEN_TIME_SUMMARY",
+        @"prefs:root=SAFARI&path=SEARCH_ENGINE_SETTING", @"prefs:root=SAFARI&path=AUTO_FILL/CreditCardList",
+        @"settings-navigation://com.apple.Settings.Apps/com.apple.mobilesafari/NOTIFY_ME_WHEN",
+        @"settings-navigation://com.apple.Settings.Apps/com.apple.mobilesafari/SAFARI#EXPORT_BUTTON",
+        @"settings-navigation://com.apple.Settings.Apps/com.apple.mobilesafari/SAFARI#IMPORT_BUTTON",
+        @"settings-navigation://com.apple.Settings.Apps/com.apple.mobilesafari/SAFARI#NEW_PROFILE",
+        @"prefs:root=WIFI&path=Credentials", @"prefs:root=WIFI&path=WIRELESS_APP_DATA_USAGE_ID",
     ];
     UIAlertController *sheet = [UIAlertController
         alertControllerWithTitle:@"Settings Page" message:nil
@@ -21621,6 +21660,9 @@ static NSString *settings_bundle_row_unavailable(NSDictionary *row)
     [self reloadSectionOrAll:SectionLiveWP];
 
     BOOL applied = settings_tweak_is_applied(kSettingsLiveWPEnabled);
+    // New video is new desired state: pending until the swap below (or a
+    // later queued run, when there is no session) actually applies it.
+    settings_note_package_configuration_changed(kSettingsLiveWPVideoPath);
     log_user("[LIVEWP] import: applied=%d rc_ready=%d\n", applied, g_springboard_rc_ready);
     if (!applied || !g_springboard_rc_ready) {
         settings_notify_package_queue_changed_async();
@@ -24257,9 +24299,11 @@ void cyanide_present_contact(UIViewController *host)
                 log_user("[OK] Gravity Lite deactivated%s.\n", stopped ? "; icons put back" : "");
                 return YES;
             }
-            [d setBool:YES forKey:kSettingsGravityLiteEnabled];
             GravityLiteConfig config = settings_gravitylite_config_from_defaults(d);
             bool ok = gravitylite_apply_in_session(config);
+            // Activate is explicit, but a failed apply must not persist
+            // enabled=YES: that left it auto-queued for later sweeps.
+            if (ok) [d setBool:YES forKey:kSettingsGravityLiteEnabled];
             // Applied before the tool closes the SpringBoard channel: an active
             // Gravity keeps it open for its tilt feed.
             settings_mark_tweak_applied(kSettingsGravityLiteEnabled, ok);
@@ -25358,12 +25402,14 @@ void cyanide_present_contact(UIViewController *host)
                         flxMessage = ok ? @"FastLockX Lite Always On disabled."
                                         : @"FastLockX Lite Always On could not be disabled; respring will stop it.";
                     } else if (enableAlways) {
-                        [d setBool:YES forKey:kSettingsFastLockXLiteEnabled];
-                        [d synchronize];
                         FastLockXLiteConfig config = settings_fastlockx_lite_config_from_defaults(d, YES, YES);
                         config.diagnosticLogging = NO;
                         bool ok = fastlockx_lite_enable_always_on_in_session(config);
                         if (ok) {
+                            // Explicit enable, persisted only once it took:
+                            // a failed enable left enabled=YES auto-queued.
+                            [d setBool:YES forKey:kSettingsFastLockXLiteEnabled];
+                            [d synchronize];
                             (void)settings_refresh_screen_awake_state("fastlockx direct enable");
                             (void)settings_refresh_screen_lock_state("fastlockx direct enable");
                             BOOL active = !settings_screen_awake_cached() && settings_screen_locked_cached();
@@ -25493,16 +25539,37 @@ void cyanide_present_contact(UIViewController *host)
                 return;
             }
             NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-            [d setBool:YES forKey:kSettingsNiceBarLiteEnabled];
-            [d synchronize];
+            // "Apply Now" is not Activate: the apply helper and live loop
+            // gate on the enabled key, so enable it only for this apply
+            // and restore the previous state afterwards. Persisting YES
+            // here left NiceBar auto-queued for every later commit/run.
+            BOOL wasEnabled = [d boolForKey:kSettingsNiceBarLiteEnabled];
+            if (!wasEnabled) {
+                [d setBool:YES forKey:kSettingsNiceBarLiteEnabled];
+                [d synchronize];
+            }
             log_user("[NICEBAR] Manual apply requested.\n");
             [self refreshNiceBarWeatherForce:YES];
             dispatch_async(dispatch_get_global_queue(0, 0), ^{
                 bool ok = false;
                 @synchronized (settings_rc_lock()) {
-                    if (settings_cleanup_in_progress() || !g_springboard_rc_ready) return;
+                    if (settings_cleanup_in_progress() || !g_springboard_rc_ready) {
+                        if (!wasEnabled) {
+                            [d setBool:NO forKey:kSettingsNiceBarLiteEnabled];
+                            [d synchronize];
+                        }
+                        return;
+                    }
                     ok = settings_apply_nicebarlite_from_defaults_locked(d);
-                    settings_mark_tweak_applied(kSettingsNiceBarLiteEnabled, ok);
+                    if (!wasEnabled) {
+                        [d setBool:NO forKey:kSettingsNiceBarLiteEnabled];
+                        [d synchronize];
+                    }
+                    // One-shot apply is not an activation: only an already
+                    // enabled tweak earns the applied marker (and live loop,
+                    // which re-checks the enabled key below).
+                    settings_mark_tweak_applied(kSettingsNiceBarLiteEnabled,
+                                                wasEnabled && ok);
                 }
                 log_user("%s NiceBar Lite applied now.\n", ok ? "[OK]" : "[WARN]");
                 if (ok) settings_start_nicebarlite_live_loop();
@@ -25698,13 +25765,21 @@ void cyanide_present_contact(UIViewController *host)
             [self reloadSectionOrAll:SectionStageManager];
         } else if ([row[@"action"] isEqualToString:@"stagemgr-official-page"]) {
             // Gate writes must run in SpringBoard, not Cyanide's
-            // guest container. Enable (persistent bundle) first,
-            // then open the stock page.
+            // guest container. Enable in session first, then open the
+            // stock page. Opening the page must not activate the
+            // Stage Manager package: kSettingsStageManagerPersistent is
+            // only written by an Installer queue commit, so this stays a
+            // one-shot enable (the scoped EnableAction run and the direct
+            // in-session path below both run without it).
             NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            BOOL rcReady = g_springboard_rc_ready;
             if ([d integerForKey:@"StageManagerMode"] == 0)
                 [d setInteger:1 forKey:@"StageManagerMode"];
-            [d setBool:YES forKey:kSettingsStageManagerPersistent];
-            [d setBool:YES forKey:@"StageManagerOpenOfficialPage"];
+            // The flag is only consumed by the scoped-run path; the direct
+            // path opens the page itself and never cleared it, so a later
+            // unrelated Stage Manager enable would reopen the page.
+            if (!rcReady)
+                [d setBool:YES forKey:@"StageManagerOpenOfficialPage"];
             printf("[STAGEMGR] official-page requested rcReady=%d\n",
                    g_springboard_rc_ready);
             // Fundamental entrance oversight (2026-12-31): the
@@ -25738,7 +25813,7 @@ void cyanide_present_contact(UIViewController *host)
                     printf("[STAGEMGR] official-page MG capability ok=%d %s\n",
                            ok, message ? message.UTF8String : "");
                 });
-            if (!g_springboard_rc_ready) {
+            if (!rcReady) {
                 settings_run_pending_actions_for_keys([NSSet setWithObject:
                     kSettingsStageManagerEnableAction]);
             } else {
@@ -25927,7 +26002,10 @@ void cyanide_present_contact(UIViewController *host)
             [d setBool:YES forKey:kSettingsQuickLoaderEnabled];
             settings_mark_tweak_needs_apply(kSettingsQuickLoaderEnabled);
             [d synchronize];
-            settings_run_pending_actions();
+            // Run only this tweak: an unscoped pending run swept in every
+            // other enabled tweak that needed applying.
+            settings_run_pending_actions_for_keys(
+                [NSSet setWithObject:kSettingsQuickLoaderEnabled]);
             [self.tableView reloadData];
             return;
         } else if ([action isEqualToString:@"quickloader-apply-dynamic"]) {
