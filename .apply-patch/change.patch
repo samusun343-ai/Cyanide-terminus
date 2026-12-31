@@ -1,0 +1,25 @@
+From e12d4c3b23a2680b92efcbbb1fc3ae72f307c74e Mon Sep 17 00:00:00 2001
+From: Cyanide dev <dev@localhost>
+Date: Thu, 31 Dec 2026 10:42:13 +0900
+Subject: [PATCH] ci: build IPA on queue-ui-rewire too
+
+---
+ .github/workflows/main.yml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/.github/workflows/main.yml b/.github/workflows/main.yml
+index 00a5a63..7702e41 100644
+--- a/.github/workflows/main.yml
++++ b/.github/workflows/main.yml
+@@ -2,7 +2,7 @@ name: build-ipa
+ 
+ on:
+   push:
+-    branches: [ upstream-jetsam-18-5 ]
++    branches: [ upstream-jetsam-18-5, queue-ui-rewire ]
+   workflow_dispatch:
+ 
+ permissions:
+-- 
+2.43.0
+
