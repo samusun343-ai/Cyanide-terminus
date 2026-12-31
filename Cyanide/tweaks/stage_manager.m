@@ -403,22 +403,28 @@ static void sm_apply_phone_geometry(uint64_t state, bool saveOriginals)
     double shortSide = w < h ? w : h;
     double longSide = w < h ? h : w;
     struct { const char *name; double value; } doubles[] = {
-        {"minimumWindowWidth", shortSide * 0.46},
-        {"minimumWindowHeight", longSide * 0.34},
-        {"switcherCornerRadius", 28},
-        {"threeDotsTopAffordanceLeadingEdgeOffset", 14},
-        {"threeDotsTopAffordanceTopEdgeOffset", 10},
-        {"windowControlsInlineLeadingEdgeOffset", 14},
-        {"windowControlsInlineTopNoSafeAreaEdgeOffset", 10},
-        {"windowControlsInlineTopWithSafeAreaEdgeOffset", 10},
-        {"partiallyOffscreenWindowMargin", 4},
+        // iPhone-tuned (390x844 measured, 2026-12-31): min window is
+        // 168x260 in portrait -- clearly below the 180pt half tile so
+        // two-up Split has a usable step, instead of the old 179x287
+        // which sat 12pt under the tile and fought the grid.
+        {"minimumWindowWidth", shortSide * 0.431},
+        {"minimumWindowHeight", longSide * 0.308},
+        // Corner 28 is 8.2% of a 343pt window (iPad: 2.8% of ~1000pt);
+        // 20 keeps the same visual ratio class on Phone width.
+        {"switcherCornerRadius", 20},
+        {"threeDotsTopAffordanceLeadingEdgeOffset", 10},
+        {"threeDotsTopAffordanceTopEdgeOffset", 8},
+        {"windowControlsInlineLeadingEdgeOffset", 10},
+        {"windowControlsInlineTopNoSafeAreaEdgeOffset", 8},
+        {"windowControlsInlineTopWithSafeAreaEdgeOffset", 8},
+        {"partiallyOffscreenWindowMargin", 16},
         {"rimShadowOpacity", 0},
         {"rimShadowRadius", 0},
         {"diffuseShadowOpacity", 0},
         {"diffuseShadowRadius", 0},
-        {"windowControlsModalLeadingEdgeOffset", 14},
-        {"windowControlsModalTopNoSafeAreaEdgeOffset", 10},
-        {"windowControlsModalTopWithSafeAreaEdgeOffset", 10},
+        {"windowControlsModalLeadingEdgeOffset", 10},
+        {"windowControlsModalTopNoSafeAreaEdgeOffset", 8},
+        {"windowControlsModalTopWithSafeAreaEdgeOffset", 8},
         {NULL, 0},
     };
     for (int i = 0; doubles[i].name; i++) {
@@ -796,9 +802,15 @@ static void sm_restore_controls(uint64_t state)
 // do not resize existing/default windows: the configuration object
 // carries iPad defaultWindowSize/grid/strip. Mutate the live
 // configuration after regeneration to 17e usable bounds
-// (390x844, notch top47/bottom34; landscape side47/bottom20):
-// default 88% usable width, half-width tile for Split, strip 56,
-// corner 28, no square rim/diffuse frame.
+// (390x844, notch top47/bottom34; landscape side47/bottom20).
+// iPhone-tuned 2026-12-31 from measured screenshots: strip (48) and
+// dock (72) are subtracted from usable bounds FIRST (the old values
+// ignored both, so default 343 + strip 56 overflowed the 390 width
+// and windows slid under the dock); side margin 12pt; default
+// 366x676 portrait; grid 180/366/378 x 330/500/676; min 168x260;
+// corner 20; edge/inter-item 6 so two 180 tiles + 6 gap + 12 margin
+// = 378 exactly. Values are read back in the phone verdict log;
+// stock-enforced minimums, if any, show up there.
 static void sm_set_size(uint64_t obj, const char *name, double w, double h)
 {
     char setter[128];
@@ -853,10 +865,10 @@ static void sm_apply_outline_and_relayout(uint64_t fluid)
         sm_set_double(container, "shadowAlpha", 0);
         uint64_t layer = sm_call(container, "layer");
         if (r_is_objc_ptr(layer)) {
-            sm_set_double(layer, "cornerRadius", 28);
+            sm_set_double(layer, "cornerRadius", 20);
             sm_set_double(layer, "borderWidth", 0);
             sm_set_float(layer, "shadowOpacity", 0);
-            if (sm_double(layer, "cornerRadius") == 28) rounded++;
+            if (sm_double(layer, "cornerRadius") == 20) rounded++;
         }
         if (r_responds(container, "setClipsToBounds:"))
             r_msg2_main(container, "setClipsToBounds:", 1, 0, 0, 0);
@@ -889,18 +901,25 @@ static void sm_apply_phone_configuration(void)
     double w = bounds[2] > 0 ? bounds[2] : 390;
     double h = bounds[3] > 0 ? bounds[3] : 844;
     bool portrait = h >= w;
-    double usableW = portrait ? w : w - 94;   // landscape notch sides
-    double usableH = portrait ? h - 81 : h - 20;
-    double defW = usableW * 0.88, defH = usableH * 0.82;
+    // Strip and dock come out of usable bounds first (see header).
+    double stripW = 48, dockH = 72, edge = 6;
+    double usableW = portrait ? w - 12 : w - 94;  // landscape notch sides
+    double usableH = portrait ? h - 81 - dockH : h - 20;
+    double defW = portrait ? usableW - 12 : usableW * 0.933;
+    double defH = portrait ? usableH - 15 : usableH * 0.892;
+    double minW = portrait ? 168 : 320;
+    double minH = portrait ? 260 : 170;
     sm_set_size(config, "defaultWindowSize", defW, defH);
-    sm_set_size(config, "minimumDefaultWindowSize",
-                usableW * 0.46, usableH * 0.38);
-    sm_set_size(config, "minimumResizablePhoneAppOnPadSize",
-                usableW * 0.46, usableH * 0.38);
-    sm_set_size(config, "maximumResizablePhoneAppOnPadSize", defW, defH);
+    sm_set_size(config, "minimumDefaultWindowSize", minW, minH);
+    sm_set_size(config, "minimumResizablePhoneAppOnPadSize", minW, minH);
+    // Phone apps may grow to the largest grid step, not just default.
+    sm_set_size(config, "maximumResizablePhoneAppOnPadSize",
+                usableW, portrait ? h - 81 - 16 : usableH - 24);
     sm_set_double(config, "maximumWindowHeightWithDock", usableH);
-    double gw[3] = {(usableW - 8) / 2, defW, usableW - 16};
-    double gh[3] = {(usableH - 8) / 2, usableH * 0.62, usableH - 16};
+    double gw[3] = {portrait ? 180 : 360, portrait ? defW : 560,
+                    usableW};
+    double gh[3] = {portrait ? 330 : 170, portrait ? 500 : 260,
+                    portrait ? defH : usableH - 24};
     uint64_t widths = sm_number_array(gw, 3);
     uint64_t heights = sm_number_array(gh, 3);
     if (r_is_objc_ptr(widths) && r_responds(config, "setGridWidths:"))
@@ -908,14 +927,15 @@ static void sm_apply_phone_configuration(void)
     if (r_is_objc_ptr(heights) && r_responds(config, "setGridHeights:"))
         r_msg2_main(config, "setGridHeights:", heights, 0, 0, 0);
     struct { const char *n; double v; } vals[] = {
-        {"stripWidth", 56}, {"screenEdgePadding", 8},
-        {"stageInterItemSpacing", 8}, {"minimumOnscreenWindowMargin", 8},
-        {"maximumWindowWidthForOverlapping", usableW - 16},
-        {"solariumStageCornerRadii", 28},
-        {"nonSolariumStageCornerRadii", 28},
-        {"stripCornerRadii", 16}, {"slideOverBorderWidth", 0},
-        {"minimumWindowWidth", usableW * 0.46},
-        {"minimumWindowHeight", usableH * 0.38}, {NULL, 0}};
+        {"stripWidth", stripW}, {"screenEdgePadding", edge},
+        {"stageInterItemSpacing", edge},
+        {"minimumOnscreenWindowMargin", 16},
+        {"maximumWindowWidthForOverlapping", usableW},
+        {"solariumStageCornerRadii", 20},
+        {"nonSolariumStageCornerRadii", 20},
+        {"stripCornerRadii", 12}, {"slideOverBorderWidth", 0},
+        {"minimumWindowWidth", minW},
+        {"minimumWindowHeight", minH}, {NULL, 0}};
     for (int i = 0; vals[i].n; i++) sm_set_double(config, vals[i].n, vals[i].v);
     double ds[2] = {-1,-1};
     if (r_responds(config, "defaultWindowSize"))

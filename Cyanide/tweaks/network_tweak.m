@@ -107,18 +107,26 @@ static const char *kProbeSysctls[] = {
     "net.inet.tcp.path_mtu_discovery", "net.inet.tcp.mssdflt",
     "net.inet.tcp.ecn", "net.inet.tcp.always_keepalive",
     "net.inet.tcp.blackhole",
+    // Ceiling for the autotune buffers + autotune switches: without
+    // these, whether an 8MiB autorcv/autosnd write can take effect
+    // is unknowable from the probe.
+    "kern.ipc.maxsockbuf", "net.inet.tcp.doautorcvbuf",
+    "net.inet.tcp.doautosndbuf", "net.inet.tcp.win_scale_factor",
 };
 #define kProbeCount (sizeof(kProbeSysctls) / sizeof(kProbeSysctls[0]))
 
 typedef struct { const char *name; int value; } NetSysctlWrite;
+// Values audited 2026-12-31 against Darwin defaults: fastopen=1 was
+// a DOWNGRADE (Darwin default 3 = client+server; 1 is the Linux
+// client-only value), path_mtu_discovery=1 was a no-op (default 1),
+// delayed_ack=0 trades uplink ACK volume/battery for latency and is
+// no longer bundled into "tuning". Only the autotune ceilings are
+// raised, capped at kern.ipc.maxsockbuf at write time (below).
+// sendspace/recvspace initial buffers are left alone until the iOS
+// 27.0.1 defaults are measured by Probe on device.
 static const NetSysctlWrite kTCPTuning[] = {
-    { "net.inet.tcp.sendspace", 262144 },
-    { "net.inet.tcp.recvspace", 262144 },
     { "net.inet.tcp.autorcvbufmax", 8388608 },
     { "net.inet.tcp.autosndbufmax", 8388608 },
-    { "net.inet.tcp.delayed_ack", 0 },
-    { "net.inet.tcp.fastopen", 1 },
-    { "net.inet.tcp.path_mtu_discovery", 1 },
 };
 #define kTCPCount (sizeof(kTCPTuning) / sizeof(kTCPTuning[0]))
 
@@ -264,14 +272,25 @@ bool network_tweak_in_session(NetworkAction action)
         NSMutableDictionary *orig =
             [[d dictionaryForKey:@"NetworkOriginalSysctls"] mutableCopy]
             ?: [NSMutableDictionary dictionary];
+        int maxsockbuf = 0;
+        bool haveMax = net_sysctl_local_read("kern.ipc.maxsockbuf",
+                                             &maxsockbuf);
+        printf("[NETWORK] tcp-tuning maxsockbuf=%s%d\n",
+               haveMax ? "" : "unreadable/", maxsockbuf);
         int done = 0;
         for (size_t i = 0; i < kTCPCount; i++) {
             int v = 0;
             if (!orig[@(kTCPTuning[i].name)] &&
                 net_sysctl_local_read(kTCPTuning[i].name, &v))
                 orig[@(kTCPTuning[i].name)] = @(v);
-            if (net_sysctl_set_verified(kTCPTuning[i].name,
-                                        kTCPTuning[i].value))
+            int target = kTCPTuning[i].value;
+            if (haveMax && maxsockbuf > 0 && target > maxsockbuf)
+                target = maxsockbuf;
+            // Persist originals BEFORE writing, so a crash mid-loop
+            // cannot lose the restore values.
+            [d setObject:orig forKey:@"NetworkOriginalSysctls"];
+            [d synchronize];
+            if (net_sysctl_set_verified(kTCPTuning[i].name, target))
                 done++;
         }
         [d setObject:orig forKey:@"NetworkOriginalSysctls"];
@@ -364,7 +383,9 @@ bool network_tweak_in_session(NetworkAction action)
         uint64_t sa2 = net_ct_get_obj(client,
             "getSupports5GStandalone:error:", ctx);
         net_log_obj("supports5GStandaloneAfter", sa2);
-        ok = a && b && c && low2 == 0 && smart2 == 0 && save2 == 0;
+        // SA setter result is part of the verdict now; it used to be
+        // logged only, so Full5G reported success with SA refused.
+        ok = a && b && c && e && low2 == 0 && smart2 == 0 && save2 == 0;
         printf("[NETWORK] full5g verdict low=%d smart=%d save=%d "
                "saSetOk=%d ok=%d (carrier speed unverified)\n",
                low2, smart2, save2, e, ok);

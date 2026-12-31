@@ -19250,6 +19250,23 @@ static const NSInteger kPasscodePreviewRow = 1;
                        : UIAlertActionStyleDestructive
         handler:^(UIAlertAction *_) {
             NSString *current = alert.textFields[0].text ?: @"";
+            // Never send a malformed PIN to the daemon: it may count
+            // as a failed attempt. Screen Time passcodes are 4 digits.
+            BOOL currentWellFormed = current.length == 4 &&
+                [current rangeOfCharacterFromSet:
+                    NSCharacterSet.decimalDigitCharacterSet.invertedSet]
+                    .location == NSNotFound;
+            if (!changing && !currentWellFormed) {
+                log_user("[SCREENTIME] Passcode must be exactly 4 digits; "
+                         "nothing was sent to the daemon.\n");
+                return;
+            }
+            if (changing && current.length && !currentWellFormed) {
+                log_user("[SCREENTIME] Current passcode must be exactly "
+                         "4 digits (or blank if none is set); nothing "
+                         "was sent to the daemon.\n");
+                return;
+            }
             if (!changing) {
                 [weakSelf runScreenTimeSettingsAction:action
                                          currentPin:current newPin:nil];
@@ -19273,7 +19290,7 @@ static const NSInteger kPasscodePreviewRow = 1;
 {
     UIAlertController *alert = [UIAlertController
         alertControllerWithTitle:@"Show Stored Passcode / Hash?"
-        message:@"Reads this device's own stored Screen Time passcode (Keychain) and legacy hash/salt from inside SpringBoard, cross-checks the stored value once with the daemon, and shows the result in the Screen Time section only. It is held in memory and never logged or saved; writing it to pas.txt or the log is the separate Export button. Clear Shown Passcode Result removes it from the screen."
+        message:@"Reads this device's own stored Screen Time passcode (Keychain) and legacy hash/salt from inside SpringBoard, cross-checks the stored value once with the daemon (if that stored value is stale, this counts as one failed attempt toward the daemon limit), and shows the result in the Screen Time section only. It is held in memory and never logged or saved; writing it to pas.txt or the log is the separate Export button. Clear Shown Passcode Result removes it from the screen."
         preferredStyle:UIAlertControllerStyleAlert];
     __weak __typeof__(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
@@ -19618,10 +19635,10 @@ static const NSInteger kPasscodePreviewRow = 1;
 {
     return @[
         @{ @"kind": @"info", @"title": @"Network speed / cellular",
-           @"subtitle": @"TTL and TCP sysctls are written in SpringBoard (net.inet.ip.ttl / net.inet6.ip6.hlim exist in the 24A446 kernelcache); errno and readback are logged per key, and originals are saved for Restore. TTL 63 is the requested value; TTL 65 makes forwarded tethering packets arrive as 64. Which value a carrier keys on is carrier-dependent and unverified here. Data modes and 5G Standalone go through SpringBoard's CoreTelephonyClient to CommCenter; carrier entitlement and actual speed are not claimed until measured. APN is read-only (a wrong APN breaks data)." },
+           @"subtitle": @"TTL and TCP sysctls are written in SpringBoard (net.inet.ip.ttl / net.inet6.ip6.hlim exist in the 24A446 kernelcache); errno and readback are logged per key, and originals are saved for Restore. TTL here is this iPhone\u2019s OWN initial TTL (default 64). It does NOT change tethered clients: a client starting at 64 still arrives at the carrier as 63 after forwarding, whatever this is set to; fixing that is a client-side setting (client 65 \u2192 arrives 64) or packet rewriting, which sysctl cannot do. 63 makes this iPhone itself look forwarded. Treat both as experiments and measure arrival TTL at your own server. Data modes and 5G Standalone go through SpringBoard's CoreTelephonyClient to CommCenter; carrier entitlement and actual speed are not claimed until measured. APN is read-only (a wrong APN breaks data)." },
         @{ @"kind": @"button", @"title": @"Probe Network State (Read-Only)", @"action": @"network-probe" },
-        @{ @"kind": @"button", @"title": @"Set TTL / Hop Limit 63", @"action": @"network-ttl63" },
-        @{ @"kind": @"button", @"title": @"Set TTL / Hop Limit 65 (Tethering)", @"action": @"network-ttl65" },
+        @{ @"kind": @"button", @"title": @"Set Own TTL / Hop Limit 63 (Experiment)", @"action": @"network-ttl63" },
+        @{ @"kind": @"button", @"title": @"Set Own TTL / Hop Limit 65 (Experiment)", @"action": @"network-ttl65" },
         @{ @"kind": @"button", @"title": @"Restore Original TTL", @"action": @"network-ttl-restore" },
         @{ @"kind": @"button", @"title": @"Full 5G (Low/Save/Smart Data Off, 5G SA On)", @"action": @"network-full5g" },
         @{ @"kind": @"button", @"title": @"Restore Data Modes", @"action": @"network-datamode-restore" },

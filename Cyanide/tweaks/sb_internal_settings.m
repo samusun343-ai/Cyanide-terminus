@@ -1497,12 +1497,24 @@ static bool st_err_read(uint64_t slot, char *out, size_t outLen)
     if (out && outLen) out[0] = '\0';
     uint64_t error = slot ? remote_read64(slot) : 0;
     if (!r_is_objc_ptr(error)) return false;
-    if (out && outLen && r_responds(error, "description")) {
-        uint64_t desc = r_msg2_main(error, "description", 0, 0, 0, 0);
-        if (r_is_objc_ptr(desc)) r_read_nsstring(desc, out, outLen);
+    // Domain + code first: classification must not depend on finding
+    // digits inside a localized description string.
+    char domain[96] = {0};
+    long code = -1;
+    if (r_responds(error, "domain")) {
+        uint64_t d = r_msg2_main(error, "domain", 0, 0, 0, 0);
+        if (r_is_objc_ptr(d)) r_read_nsstring(d, domain, sizeof(domain));
     }
-    if (out && outLen && !out[0])
-        snprintf(out, outLen, "NSError 0x%llx", (unsigned long long)error);
+    if (r_responds(error, "code"))
+        code = (long)r_msg2_main(error, "code", 0, 0, 0, 0);
+    char desc[192] = {0};
+    if (r_responds(error, "description")) {
+        uint64_t d = r_msg2_main(error, "description", 0, 0, 0, 0);
+        if (r_is_objc_ptr(d)) r_read_nsstring(d, desc, sizeof(desc));
+    }
+    if (out && outLen)
+        snprintf(out, outLen, "%s code=%ld %s",
+                 domain[0] ? domain : "NSError", code, desc);
     return true;
 }
 
@@ -1960,8 +1972,14 @@ static int st_verify_pin(uint64_t settings, const char *pin,
     int ret = st_call_bool_error_ex(settings, "verifyPIN:error:", pinStr,
                                     true, errorOut, errorOutLen, false);
     r_release(pinStr);
-    // A dropped connection is not a wrong PIN.
-    if (ret == 0 && errorOut && st_is_interrupted(errorOut)) return -1;
+    // Only a clean NO with no error is a wrong PIN. Any error --
+    // lockout, not configured, entitlement, XPC drop -- means the
+    // answer is unknown; reporting it as "does NOT match" sends the
+    // user to retry during lockout and burn attempts. (If a wrong
+    // PIN on 24A446 also sets an error, this reports unknown with
+    // the domain/code shown, never a false mismatch.)
+    if (ret == 0 && errorOut && errorOut[0]) return -1;
+    if (ret == 1 && errorOut && errorOut[0]) return -1;
     return ret;
 }
 
