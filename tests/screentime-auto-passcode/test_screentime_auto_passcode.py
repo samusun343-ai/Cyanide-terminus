@@ -43,4 +43,28 @@ assert 'currentPin:nil newPin:@"2009"' in SVC
 assert "currentWellFormed" in SVC
 assert 'sb_screentime_change_passcode_in_session(' in SVC
 assert 'sb_screentime_clear_passcode_in_session(' in SVC
+# Phase 2: the search must not burn daemon attempts. Offline
+# legacy PBKDF2 match first; otherwise the PIN attempt counter
+# (UserDefaults store) is reset+verified before any verifyPIN:,
+# re-reset after every mismatch, and the search REFUSES to run
+# when a reset cannot be verified.
+assert "st_legacy_find_pin_offline" in ST
+assert "st_pbkdf2_hmac_sha1" in ST
+assert "st_hmac_sha1" in ST
+assert "st_attempts_scan_and_clean" in ST
+assert "st_attempts_clean_known" in ST
+assert "UserDefaultsPINAuthenticationAttemptsStore" in ST
+assert "REFUSED without burning " in ST
+assert "attempt counter is reset to zero and verified" in ST
+auto = ST[ST.index("static int st_auto_find_current_pin"):]
+auto = auto[:auto.index("// === st-phase2-end ===")]
+# Offline and counter-reset phases run BEFORE the verify loop;
+# the loop itself re-resets after each mismatch.
+assert auto.index("st_legacy_find_pin_offline(") < auto.index("st_verify_pin(settings, candidate")
+assert auto.index("st_attempts_scan_and_clean(") < auto.index("st_verify_pin(settings, candidate")
+assert "st_attempts_clean_known() != 1" in auto
+assert "wrong tries count toward" not in ST
+assert "Wrong tries count toward the daemon attempt limit" not in SVC
+assert "daemon PIN attempt counter is reset to zero and re-verified" in SVC
+
 print("screentime auto passcode ok")

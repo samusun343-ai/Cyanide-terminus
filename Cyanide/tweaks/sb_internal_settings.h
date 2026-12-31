@@ -72,15 +72,23 @@ bool sb_screentime_read_state_in_session(ScreenTimeSettingsState *out);
 bool sb_screentime_probe_in_session(void);
 // Change/clear auto search (no entered current passcode): when
 // currentPin is NULL/empty and a passcode is set, the change/clear
-// path itself tries 0000-9999 against verifyPIN: until one matches,
-// then performs the change/clear it was asked for. This is NOT the
-// verify-only action. foundPinOut (either may be NULL) receives the
-// matched current passcode for explicit caller-side result display;
-// it stays empty when no passcode is set or none matched. Wrong
-// candidates are never logged; the search stops on lockout /
-// timeout / unknown daemon answers instead of continuing to burn
-// attempts. With an entered currentPin the old single-check
-// behaviour is kept and foundPinOut receives that PIN on success.
+// path itself finds the current passcode, then performs the
+// change/clear it was asked for. This is NOT the verify-only
+// action. foundPinOut (either may be NULL) receives the matched
+// current passcode for explicit caller-side result display; it
+// stays empty when no passcode is set or none matched. The search
+// is no-count by construction (Phase 2): it first tries an offline
+// PBKDF2-HMAC-SHA1 match against the legacy hash+salt when those
+// exist; otherwise it locates the daemon PIN attempt counter
+// (UserDefaultsPINAuthenticationAttemptsStore), resets it to zero
+// and re-reads/verifies the reset BEFORE spending any verifyPIN:,
+// then resets+re-verifies after every mismatch, so attempts never
+// accumulate toward lockout. If the counter cannot be reset and
+// verified, the search refuses to run instead of burning attempts.
+// Wrong candidates are never logged; the search also stops on
+// lockout / timeout / unknown daemon answers. With an entered
+// currentPin the old single-check behaviour is kept and
+// foundPinOut receives that PIN on success.
 bool sb_screentime_change_passcode_in_session(const char *currentPin,
                                               const char *newPin,
                                               char *foundPinOut,
