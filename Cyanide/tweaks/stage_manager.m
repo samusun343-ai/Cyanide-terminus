@@ -727,7 +727,7 @@ static void sm_apply_controls(uint64_t state)
             topPresent++;
             uint64_t m = 0;
             remote_read(topVC + 0x3f8, &m, sizeof(m));
-            if (!m) { m = 0x63ff0; remote_write(topVC + 0x3f8, &m, sizeof(m)); }
+            if (!m) { m = 0x5063ff2; remote_write(topVC + 0x3f8, &m, sizeof(m)); } // full mask incl conditional bits (24A446 floor modifier)
             if (m) maskNonzero++;
             // SBWindowControlsLayout {style, underlaps, margin{x,y}}
             struct { int64_t style; uint64_t underlaps;
@@ -756,8 +756,8 @@ static void sm_apply_controls(uint64_t state)
                 r_responds(presence, "setAutoHideAffordance:"))
                 r_msg2_main(presence, "setAutoHideAffordance:",
                             0, 0, 0, 0);
-            if (r_responds(topVC, "setHidden:"))
-                r_msg2_main(topVC, "setHidden:", 0, 0, 0, 0);
+            // NOTE: -[SBTopAffordanceViewController setHidden:] is an
+            // assertion failure in 24A446; never call it.
             unsigned char hid = 0xFF;
             remote_read(topVC + 0x440, &hid, 1);
             if (hid == 0) shown++;
