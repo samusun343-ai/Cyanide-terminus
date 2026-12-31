@@ -389,14 +389,11 @@ bool network_tweak_in_session(NetworkAction action)
     // spellings are probed with responds= first; only responding
     // getters are called, and every result is logged verbatim.
     static const char *kRadioGetters[] = {
-        "getCurrentRadioAccessTechnology:error:",
-        "currentRadioAccessTechnology:error:",
-        "getRadioAccessTechnology:error:",
-        "getSignalStrength:error:", "signalStrength:error:",
-        "getCarrierName:error:", "carrierName:error:",
-        "getMobileCountryCode:error:", "getMobileNetworkCode:error:",
-        "getDataRat:error:", "dataRat:error:",
-        "getNrBand:error:", "getBandInfo:error:", NULL };
+        // 24A446 CoreTelephonyClient, all synchronous:
+        "getCurrentRat:error:", "getBandInfo:error:",
+        "getSignalStrengthMeasurements:error:",
+        "getMaxDataRate:error:", "getRatSelectionMask:error:",
+        NULL };
     for (int i = 0; kRadioGetters[i]; i++) {
         int resp = r_responds(client, kRadioGetters[i]);
         printf("[NETWORK] radioGetter %s responds=%d\n",
@@ -447,8 +444,10 @@ bool network_tweak_in_session(NetworkAction action)
         // logged only, so Full5G reported success with SA refused.
         // High mode counts only when the carrier offers it; if
         // supported but no setter took, Full5G is not full.
-        ok = a && b && c && e && low2 == 0 && smart2 == 0 && save2 == 0
-             && (high != 1 || highSet);
+        // No high-data-mode setter exists in 24A446 (only
+        // isHighDataModeSupported); Allow More Data cannot be set
+        // via CoreTelephonyClient, so it does not gate ok.
+        ok = a && b && c && e && low2 == 0 && smart2 == 0 && save2 == 0;
         printf("[NETWORK] full5g verdict low=%d smart=%d save=%d "
                "saSetOk=%d highSupported=%d highSetOk=%d ok=%d "
                "(5G On + Allow More Data + SA; carrier recognition/"

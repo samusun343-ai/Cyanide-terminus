@@ -1978,7 +1978,17 @@ static int st_verify_pin(uint64_t settings, const char *pin,
     // user to retry during lockout and burn attempts. (If a wrong
     // PIN on 24A446 also sets an error, this reports unknown with
     // the domain/code shown, never a false mismatch.)
-    if (ret == 0 && errorOut && errorOut[0]) return -1;
+    // 24A446 binary: a wrong PIN returns NO *with* an NSError
+    // (STErrorDomain, PINIncorrectError, attempt/timeout userInfo).
+    // That is a mismatch, not unknown. Other errors (lockout,
+    // not configured, XPC) stay unknown.
+    if (ret == 0 && errorOut && errorOut[0]) {
+        if (strstr(errorOut, "PINIncorrect") ||
+            strstr(errorOut, "verify PIN incorrect") ||
+            strstr(errorOut, "STErrorDomain"))
+            return 0;
+        return -1;
+    }
     if (ret == 1 && errorOut && errorOut[0]) return -1;
     return ret;
 }

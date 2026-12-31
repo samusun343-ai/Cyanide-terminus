@@ -18,6 +18,6 @@ assert "ok = a && b && c && e" in NET
 assert "Set Own TTL" in SVC and "(Tethering)" not in SVC
 # screentime: domain/code, unknown on error, PIN form check
 assert 'r_responds(error, "domain")' in ST
-assert "if (ret == 0 && errorOut && errorOut[0]) return -1;" in ST
+assert "PINIncorrect" in ST
 assert "currentWellFormed" in SVC
 print("iphone tuning ok")

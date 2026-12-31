@@ -316,7 +316,7 @@ static void sm_class_name(uint64_t obj, char *out, size_t outLen)
 static uint64_t sm_windowing_settings(void)
 {
     uint64_t switcher = sm_call(sm_app(), "_switcherController");
-    uint64_t settings = sm_call(switcher, "switcherSettings");
+    uint64_t settings = sm_call(switcher, "settings");
     if (!r_is_objc_ptr(settings)) {
         uint64_t defaultsCls = r_class("SBDefaults");
         uint64_t defaults = r_is_objc_ptr(defaultsCls)
@@ -467,7 +467,7 @@ static void sm_apply_phone_geometry(uint64_t state, bool saveOriginals)
                (unsigned long long)sm_call(ws, bools[i].name));
     }
     uint64_t switcherSettings = sm_call(sm_call(sm_app(), "_switcherController"),
-                                        "switcherSettings");
+                                        "settings");
     struct { const char *name; uint64_t value; } sbools[] = {
         {"liveResizeUsesGrid", 1},
         {"liveResizeSendsAnimatedSceneSizeUpdates", 1},
@@ -552,7 +552,7 @@ static void sm_restore_phone_geometry(uint64_t state)
             r_msg2_main(ws, setter, v, 0, 0, 0);
     }
     uint64_t switcherSettings = sm_call(sm_call(sm_app(), "_switcherController"),
-                                        "switcherSettings");
+                                        "settings");
     const char *sboolNames[] = {"liveResizeUsesGrid",
         "liveResizeSendsAnimatedSceneSizeUpdates", NULL};
     for (int i = 0; sboolNames[i]; i++) {
@@ -956,11 +956,11 @@ static void sm_diag_decoration(const char *when)
     uint64_t app = sm_app();
     uint64_t switcher = sm_call(app, "_switcherController");
     uint64_t context = sm_call(switcher, "windowManagementContext");
-    uint64_t personality = sm_call(switcher, "personality");
+    uint64_t personality = sm_call(sm_call(switcher, "switcherViewController"), "personality");
     char personalityName[96];
     sm_class_name(personality, personalityName, sizeof(personalityName));
     uint64_t asd = sm_app_switcher_defaults();
-    uint64_t settings = sm_call(switcher, "switcherSettings");
+    uint64_t settings = sm_call(switcher, "settings");
     uint64_t windowing = 0;
     if (!r_is_objc_ptr(settings)) {
         uint64_t defaultsCls = r_class("SBDefaults");
