@@ -34,7 +34,8 @@ BOOL settings_passcode_import_folder_named(NSURL *url,
 // Digit art of a theme: digit -> PNG data. Digits without art are omitted.
 NSDictionary<NSString *, NSData *> *settings_passcode_theme_digit_images(NSDictionary *theme);
 // Whether the keypad cache currently holds the selected style. One digit is
-// compared, which is enough for a status line. `Unknown` means the cache could
+// compared across every TelephonyUI-<n> folder, which is enough for a status
+// line. `Unknown` means the cache could
 // not be read at all (no kernel access yet): after a reboot the style is still
 // applied on disk, but nothing can be claimed either way.
 typedef NS_ENUM(NSInteger, PTPasscodeStyleState) {
@@ -83,15 +84,19 @@ NSUInteger settings_passcode_keypad_file_count(NSString *basePath);
 NSDictionary<NSString *, NSData *> *settings_passcode_current_digit_images(void);
 
 // Backs up the first originals into Cyanide's app container, writes each
-// digit's art over every keypad file for that digit, and verifies each write
-// by reading it back. A write that cannot be verified rolls back to the
-// previous art; original backups are never overwritten, and a file that already
-// holds the art being written is never filed as an original.
+// digit's art over every keypad file for that digit in every existing
+// TelephonyUI-<n> cache folder (not only the first holding digits), and
+// verifies each write by reading it back. A write that cannot be verified
+// rolls back to the previous art; original backups are never overwritten, and
+// a file that already holds the art being written is never filed as an
+// original.
 bool settings_passcode_apply_digits(NSDictionary<NSString *, NSData *> *digits);
-// Writes every backed-up original digit back and verifies each restore. Pass nil
-// (or an empty string) to resolve the keypad cache path inside, after
-// /private/var has been unlocked — probing it while the sandbox is still closed
-// makes every candidate directory look absent.
+// Writes every backed-up original digit back into every TelephonyUI-<n>
+// folder that has one and verifies each restore. Pass nil (or an empty
+// string) to resolve the keypad cache folders inside, after /private/var has
+// been unlocked — probing while the sandbox is still closed makes every
+// candidate directory look absent. A non-empty basePath is included as an
+// additional folder, never as a limit on the others.
 bool settings_passcode_restore_originals(NSString *basePath);
 
 // ---------------------------------------------------------------------------

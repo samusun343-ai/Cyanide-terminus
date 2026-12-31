@@ -431,11 +431,13 @@ static bool cb_stop_locked(void)
             }
         }
     }
-    // Remove pills and restore every saved alpha (complete restoration).
+    // Remove pills and restore every saved alpha and the accessory
+    // view's captured hidden state (complete restoration).
     uint64_t views = cb_dict_get(state, "views");
     uint64_t pills = cb_dict_get(state, "pills");
     uint64_t labelAlphas = cb_dict_get(state, "origLabelAlphas");
     uint64_t accessoryAlphas = cb_dict_get(state, "origAccessoryAlphas");
+    uint64_t accessoryHidden = cb_dict_get(state, "origAccessoryHidden");
     if (r_is_objc_ptr(views)) {
         uint64_t n = r_msg2_main(views, "count", 0, 0, 0, 0);
         for (uint64_t i = 0; i < n && i < CB_VIEW_CAP; i++) {
@@ -470,11 +472,24 @@ static bool cb_stop_locked(void)
                                 &alpha, sizeof(alpha),
                                 NULL, 0, NULL, 0, NULL, 0);
             }
-            // Fallback badge hiding (accessory view hidden directly) is
-            // undone by letting SpringBoard refresh the accessory.
-            uint64_t accessory = cb_msg0_main(view, "accessoryView");
-            if (accessory && r_responds(accessory, "setHidden:")) {
-                r_msg2_main(accessory, "setHidden:", 0, 0, 0, 0);
+            // Restore the accessory view's captured hidden state, never
+            // a blanket unhide: an accessory that was already hidden at
+            // apply (no badge, or the alpha path never hid it) must stay
+            // hidden. -1 means no accessory existed at apply, so we hid
+            // nothing and touch nothing; a state dictionary from before
+            // this capture existed has no array and likewise leaves the
+            // hidden flag to the SpringBoard refresh below.
+            if (r_is_objc_ptr(accessoryHidden) &&
+                i < r_msg2_main(accessoryHidden, "count", 0, 0, 0, 0)) {
+                uint64_t saved = r_msg2_main(accessoryHidden,
+                                             "objectAtIndex:", i, 0, 0, 0);
+                double hidden = cb_read_double(saved, "doubleValue", -1.0);
+                uint64_t accessory = cb_msg0_main(view, "accessoryView");
+                if (hidden >= 0 && accessory &&
+                    r_responds(accessory, "setHidden:")) {
+                    r_msg2_main(accessory, "setHidden:",
+                                hidden > 0.5 ? 1 : 0, 0, 0, 0);
+                }
             }
             if (r_responds(view, "_updateAccessoryViewAnimated:")) {
                 r_msg2_main(view, "_updateAccessoryViewAnimated:", 0, 0, 0, 0);
@@ -570,6 +585,7 @@ bool cozybadges_apply_in_session(CozyBadgesConfig config)
     uint64_t pillsArray = cb_remote_array(NULL, 0);
     uint64_t labelAlphasArray = cb_remote_array(NULL, 0);
     uint64_t accessoryAlphasArray = cb_remote_array(NULL, 0);
+    uint64_t accessoryHiddenArray = cb_remote_array(NULL, 0);
 
     int installed = 0, badgedCount = 0, autoColorCount = 0, skipped = 0;
     for (int i = 0; i < viewCount; i++) {
@@ -625,6 +641,17 @@ bool cozybadges_apply_in_session(CozyBadgesConfig config)
             cb_read_double(view, "iconLabelAlpha", 1.0), 1.0);
         double origAccessoryAlpha = cb_clamp01(
             cb_read_double(view, "iconAccessoryAlpha", 1.0), 1.0);
+        // Captured before any suppression below (and after the previous
+        // install was restored above), so stop can put the accessory
+        // view's hidden flag back exactly. -1 = no accessory view (or
+        // no isHidden) at apply: nothing of ours to undo for it.
+        uint64_t origAccessory = cb_msg0_main(view, "accessoryView");
+        double origAccessoryHidden = -1.0;
+        if (origAccessory && r_responds(origAccessory, "isHidden")) {
+            origAccessoryHidden =
+                (r_msg2_main(origAccessory, "isHidden", 0, 0, 0, 0) & 0xff)
+                    ? 1.0 : 0.0;
+        }
         bool hideThisLabel = isDock[i] ? config.hideDockLabels
                                        : config.hideLabels;
 
@@ -716,6 +743,12 @@ bool cozybadges_apply_in_session(CozyBadgesConfig config)
         uint64_t textStr = r_nsstr_retained(pillText.UTF8String ?: "");
         if (r_is_objc_ptr(textStr)) {
             r_msg2_main(pill, "setText:", textStr, 0, 0, 0);
+            // The stock label is alpha-hidden under a visible pill, so
+            // the pill carries the same words for accessibility.
+            if (r_responds(pill, "setAccessibilityLabel:")) {
+                r_msg2_main(pill, "setAccessibilityLabel:", textStr,
+                            0, 0, 0);
+            }
             r_msg2(textStr, "release", 0, 0, 0, 0);
         }
         uint64_t font = cb_msg0_main(view, "displayedLabelFont");
@@ -752,6 +785,14 @@ bool cozybadges_apply_in_session(CozyBadgesConfig config)
             }
         }
         r_msg2_main(pill, "setUserInteractionEnabled:", 0, 0, 0, 0);
+        // Flexible margins on all sides: the pill keeps its fitted size
+        // and stays centred in the label area when the icon view is
+        // resized between repair ticks (rotation, folder open/close).
+        // UIViewAutoresizingFlexible{Left,Right,Top,Bottom}Margin.
+        if (r_responds(pill, "setAutoresizingMask:")) {
+            r_msg2_main(pill, "setAutoresizingMask:",
+                        (1 | 4 | 8 | 32), 0, 0, 0);
+        }
         // Size to text, pad, cap at the icon view width, center on the
         // label area (or the bottom of the icon view for the Dock).
         if (r_responds(pill, "sizeToFit")) {
@@ -844,6 +885,8 @@ bool cozybadges_apply_in_session(CozyBadgesConfig config)
         cb_array_add(labelAlphasArray, cb_number_double(origLabelAlpha));
         cb_array_add(accessoryAlphasArray,
                      cb_number_double(origAccessoryAlpha));
+        cb_array_add(accessoryHiddenArray,
+                     cb_number_double(origAccessoryHidden));
         r_msg2_main(pill, "release", 0, 0, 0, 0);
         installed++;
         if (badged) badgedCount++;
@@ -858,6 +901,7 @@ bool cozybadges_apply_in_session(CozyBadgesConfig config)
         if (r_is_objc_ptr(pillsArray)) r_msg2_main(pillsArray, "release", 0, 0, 0, 0);
         if (r_is_objc_ptr(labelAlphasArray)) r_msg2_main(labelAlphasArray, "release", 0, 0, 0, 0);
         if (r_is_objc_ptr(accessoryAlphasArray)) r_msg2_main(accessoryAlphasArray, "release", 0, 0, 0, 0);
+        if (r_is_objc_ptr(accessoryHiddenArray)) r_msg2_main(accessoryHiddenArray, "release", 0, 0, 0, 0);
         return false;
     }
 
@@ -885,6 +929,8 @@ bool cozybadges_apply_in_session(CozyBadgesConfig config)
                 cb_dict_set(rollback, "origLabelAlphas", labelAlphasArray);
                 cb_dict_set(rollback, "origAccessoryAlphas",
                             accessoryAlphasArray);
+                cb_dict_set(rollback, "origAccessoryHidden",
+                            accessoryHiddenArray);
                 cb_assoc_set(owner, "cyanideCozyBadgesState", rollback);
                 r_msg2_main(rollback, "release", 0, 0, 0, 0);
                 cb_stop_locked();
@@ -896,6 +942,7 @@ bool cozybadges_apply_in_session(CozyBadgesConfig config)
         if (r_is_objc_ptr(pillsArray)) r_msg2_main(pillsArray, "release", 0, 0, 0, 0);
         if (r_is_objc_ptr(labelAlphasArray)) r_msg2_main(labelAlphasArray, "release", 0, 0, 0, 0);
         if (r_is_objc_ptr(accessoryAlphasArray)) r_msg2_main(accessoryAlphasArray, "release", 0, 0, 0, 0);
+        if (r_is_objc_ptr(accessoryHiddenArray)) r_msg2_main(accessoryHiddenArray, "release", 0, 0, 0, 0);
         return false;
     }
     {
@@ -907,6 +954,7 @@ bool cozybadges_apply_in_session(CozyBadgesConfig config)
     cb_dict_set(state, "pills", pillsArray);
     cb_dict_set(state, "origLabelAlphas", labelAlphasArray);
     cb_dict_set(state, "origAccessoryAlphas", accessoryAlphasArray);
+    cb_dict_set(state, "origAccessoryHidden", accessoryHiddenArray);
     cb_dict_set(state, "repairProgram", repairArray);
     cb_dict_set(state, "repairInv", repairInv);
     cb_dict_set(state, "observers", observers);
@@ -969,6 +1017,7 @@ bool cozybadges_apply_in_session(CozyBadgesConfig config)
     if (r_is_objc_ptr(pillsArray)) r_msg2_main(pillsArray, "release", 0, 0, 0, 0);
     if (r_is_objc_ptr(labelAlphasArray)) r_msg2_main(labelAlphasArray, "release", 0, 0, 0, 0);
     if (r_is_objc_ptr(accessoryAlphasArray)) r_msg2_main(accessoryAlphasArray, "release", 0, 0, 0, 0);
+    if (r_is_objc_ptr(accessoryHiddenArray)) r_msg2_main(accessoryHiddenArray, "release", 0, 0, 0, 0);
     r_msg2_main(repairArray, "release", 0, 0, 0, 0);
     r_msg2_main(repairInv, "release", 0, 0, 0, 0);
     return true;

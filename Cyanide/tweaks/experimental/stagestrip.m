@@ -1079,8 +1079,12 @@ static bool stagestrip_bid_is_self(const char *bid)
     return bid && strcmp(bid, "com.zeroxjf.ios-cyanide1") == 0;
 }
 
-// Get the main display SBSceneManager via SBSceneManagerCoordinator. Used to
-// resolve a persistence identifier into a live SBApplicationSceneHandle.
+// Get the main display SBSceneManager. Used to resolve a persistence
+// identifier into a live SBApplicationSceneHandle. The coordinator route
+// is 24A446-dead but legacy-primary (Dynamic Stage Lite is live-gated off
+// on iOS 27 and SpringBoard.sceneManager is unverified pre-27), so it is
+// kept until a min-OS decision; the sceneManager route below is the
+// iOS 27 successor.
 static uint64_t stagestrip_main_scene_manager(void)
 {
     uint64_t cls = r_class("SBSceneManagerCoordinator");

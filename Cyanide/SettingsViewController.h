@@ -64,6 +64,8 @@ typedef NS_ENUM(NSInteger, SettingsSection) {
     SectionCameraHidden,
     SectionHiddenProbe,
     SectionNetwork,
+    // Appended last so existing section indices do not shift.
+    SectionStageStrip,
     SectionCount,
 };
 

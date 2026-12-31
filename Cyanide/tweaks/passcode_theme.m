@@ -797,6 +797,97 @@ NSDictionary<NSString *, NSArray<NSString *> *> *settings_passcode_targets_by_di
     return scanned;
 }
 
+// Every TelephonyUI-<n> folder that actually exists, newest first.
+// `extraPath` (a caller-resolved restore base) is included even when it
+// is not a standard candidate, so an explicit argument keeps working
+// alongside the all-folders write below instead of narrowing it.
+static NSArray<NSString *> *pt_existing_telephony_base_paths(NSString *extraPath)
+{
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSString *> *candidates =
+        [pt_telephony_cache_candidates() mutableCopy];
+    if (extraPath.length > 0 && ![candidates containsObject:extraPath]) {
+        [candidates addObject:extraPath];
+    }
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSString *path in candidates) {
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:path isDirectory:&isDir] && isDir &&
+            ![out containsObject:path]) {
+            [out addObject:path];
+        }
+    }
+    return out;
+}
+
+// Digit targets merged across every existing TelephonyUI-<n> folder,
+// not only the first one holding digits: the system may read a
+// different version folder than the newest one present, and writing
+// only that folder left the others stock. Folders with no recognisable
+// digit files contribute nothing (their filenames are unknown, so
+// there is nothing safe to write there). Backups are keyed by full
+// target path, so each folder's originals stay distinct, and the
+// per-directory mode widen/restore already keys on the folder.
+// `contributingOut` receives the folders that supplied targets;
+// `existingCountOut` counts every existing folder, so callers can tell
+// "no cache at all" from "cache folder(s) with no digit files".
+static NSDictionary<NSString *, NSArray<NSString *> *> *pt_all_targets_by_digit(
+    NSString *extraPath,
+    NSArray<NSString *> **contributingOut,
+    NSUInteger *existingCountOut)
+{
+    NSArray<NSString *> *existing =
+        pt_existing_telephony_base_paths(extraPath);
+    if (existingCountOut) *existingCountOut = existing.count;
+
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *byDigit =
+        [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *contributing = [NSMutableArray array];
+    for (NSString *basePath in existing) {
+        NSDictionary<NSString *, NSArray<NSString *> *> *targets =
+            pt_scan_targets(basePath);
+        if (targets.count == 0) continue;
+        [contributing addObject:basePath];
+        for (NSString *digit in targets) {
+            NSMutableArray<NSString *> *paths = byDigit[digit];
+            if (!paths) {
+                paths = [NSMutableArray array];
+                byDigit[digit] = paths;
+            }
+            for (NSString *path in targets[digit]) {
+                if (![paths containsObject:path]) [paths addObject:path];
+            }
+        }
+    }
+    if (contributingOut) *contributingOut = contributing;
+
+    NSMutableDictionary<NSString *, NSArray<NSString *> *> *out =
+        [NSMutableDictionary dictionary];
+    for (NSString *digit in byDigit) {
+        out[digit] = [byDigit[digit] copy];
+    }
+    return out;
+}
+
+static NSUInteger pt_targets_file_count(
+    NSDictionary<NSString *, NSArray<NSString *> *> *targets)
+{
+    NSUInteger total = 0;
+    for (NSString *digit in targets) total += targets[digit].count;
+    return total;
+}
+
+// "TelephonyUI-15, TelephonyUI-14" for the run log: which folders a
+// write actually covered, in one line.
+static NSString *pt_folder_names(NSArray<NSString *> *basePaths)
+{
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSString *path in basePaths) {
+        [names addObject:path.lastPathComponent ?: path];
+    }
+    return [names componentsJoinedByString:@", "];
+}
+
 static NSDictionary<NSString *, NSData *> *pt_compute_current_images(void)
 {
     NSString *basePath = settings_passcode_telephony_base_path();
@@ -1598,26 +1689,28 @@ bool settings_passcode_apply_digits(NSDictionary<NSString *, NSData *> *digits)
         return false;
     }
 
-    NSString *basePath = settings_passcode_telephony_base_path();
-    if (basePath.length == 0) {
+    // Every existing TelephonyUI-<n> folder, not only the first one
+    // holding digits (see pt_all_targets_by_digit).
+    NSArray<NSString *> *basePaths = nil;
+    NSUInteger existingFolders = 0;
+    NSDictionary<NSString *, NSArray<NSString *> *> *targets =
+        pt_all_targets_by_digit(nil, &basePaths, &existingFolders);
+    if (existingFolders == 0) {
         pt_set_summary(@"No TelephonyUI keypad cache was found on this device.");
         log_user("[PASSCODE] Failed: no TelephonyUI keypad cache was found.\n");
         return false;
     }
-
-    NSDictionary<NSString *, NSArray<NSString *> *> *targets =
-        settings_passcode_targets_by_digit(basePath);
     if (targets.count == 0) {
         pt_set_summary(@"No keypad digit files were found in the cache.");
-        log_user("[PASSCODE] Failed: no keypad digit files matched in %s.\n",
-                 basePath.UTF8String);
+        log_user("[PASSCODE] Failed: no keypad digit files matched in %lu TelephonyUI folder(s).\n",
+                 (unsigned long)existingFolders);
         return false;
     }
 
     log_user("[PASSCODE] Applying %lu digit(s) over %lu keypad file(s) in %s.\n",
              (unsigned long)digits.count,
-             (unsigned long)settings_passcode_keypad_file_count(basePath),
-             basePath.lastPathComponent.UTF8String);
+             (unsigned long)pt_targets_file_count(targets),
+             pt_folder_names(basePaths).UTF8String);
 
     // Snapshot every file this run may write, before the first write, so one
     // failed digit can put the whole keypad back instead of leaving it half
@@ -1756,25 +1849,29 @@ bool settings_passcode_restore_originals(NSString *basePath)
         return false;
     }
 
-    if (basePath.length == 0) {
-        basePath = settings_passcode_telephony_base_path();
-    }
-    if (basePath.length == 0) {
+    // Restore mirrors apply: originals go back into every existing
+    // TelephonyUI-<n> folder that has them. A caller-resolved basePath
+    // is honoured as an additional folder, never as a limit — backups
+    // are keyed by full path, so folders without a backup for a file
+    // are simply skipped below.
+    NSArray<NSString *> *basePaths = nil;
+    NSUInteger existingFolders = 0;
+    NSDictionary<NSString *, NSArray<NSString *> *> *targets =
+        pt_all_targets_by_digit(basePath, &basePaths, &existingFolders);
+    if (existingFolders == 0) {
         pt_set_summary(@"No TelephonyUI keypad cache was found on this device.");
         log_user("[PASSCODE] Failed: no TelephonyUI keypad cache was found.\n");
         return false;
     }
-
-    NSDictionary<NSString *, NSArray<NSString *> *> *targets =
-        settings_passcode_targets_by_digit(basePath);
     if (targets.count == 0) {
         pt_set_summary(@"No keypad digit files were found in the cache.");
-        log_user("[PASSCODE] Failed: no keypad digit files matched in %s.\n",
-                 basePath.UTF8String);
+        log_user("[PASSCODE] Failed: no keypad digit files matched in %lu TelephonyUI folder(s).\n",
+                 (unsigned long)existingFolders);
         return false;
     }
 
-    log_user("[PASSCODE] Restoring the original digits in %s.\n", basePath.lastPathComponent.UTF8String);
+    log_user("[PASSCODE] Restoring the original digits in %s.\n",
+             pt_folder_names(basePaths).UTF8String);
 
     NSFileManager *fm = NSFileManager.defaultManager;
     NSUInteger restored = 0;
@@ -2089,18 +2186,20 @@ static PTPasscodeStyleState pt_compute_style_state(void)
     if (digits.count == 0) return PTPasscodeStyleStateNotApplied;
 
     NSString *themeDir = pt_theme_digits_dir();
-    NSString *basePath = settings_passcode_telephony_base_path();
-    if (themeDir.length == 0 || basePath.length == 0) return PTPasscodeStyleStateUnknown;
+    if (themeDir.length == 0) return PTPasscodeStyleStateUnknown;
 
+    // Apply writes every TelephonyUI-<n> folder, so the status line
+    // must check every folder too: "applied" from the newest folder
+    // alone would hide a stock older folder the system may read.
     NSDictionary<NSString *, NSArray<NSString *> *> *targets =
-        settings_passcode_targets_by_digit(basePath);
+        pt_all_targets_by_digit(nil, NULL, NULL);
     // An empty listing after a fresh boot means the cache is unreadable without
     // kernel access, not that the keypad has no art: the style is still applied
     // on disk. Report Unknown instead of guessing "not applied".
     if (targets.count == 0) return PTPasscodeStyleStateUnknown;
 
     // One digit is enough for a status line: compare the first digit the style
-    // covers against the first keypad file for it.
+    // covers against every keypad file for it, across all folders.
     NSArray<NSString *> *ordered = [digits.allObjects sortedArrayUsingSelector:@selector(compare:)];
     for (NSString *digit in ordered) {
         NSArray<NSString *> *paths = targets[digit];
@@ -2109,10 +2208,14 @@ static PTPasscodeStyleState pt_compute_style_state(void)
         NSData *wanted = pt_read_style_digit(pt_digit_path_in_dir(themeDir, digit));
         if (wanted.length == 0) continue;
 
-        NSData *installed = pt_read_file(paths.firstObject);
-        if (installed.length == 0) return PTPasscodeStyleStateUnknown;
-        return [installed isEqualToData:wanted] ? PTPasscodeStyleStateApplied
-                                                : PTPasscodeStyleStateNotApplied;
+        for (NSString *path in paths) {
+            NSData *installed = pt_read_file(path);
+            if (installed.length == 0) return PTPasscodeStyleStateUnknown;
+            if (![installed isEqualToData:wanted]) {
+                return PTPasscodeStyleStateNotApplied;
+            }
+        }
+        return PTPasscodeStyleStateApplied;
     }
     return PTPasscodeStyleStateUnknown;
 }

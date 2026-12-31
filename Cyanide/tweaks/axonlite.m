@@ -220,11 +220,9 @@ typedef enum {
     AXNSelObjectForKey,
     AXNSelMainPageContentViewController,
     AXNSelCombinedListViewController,
-    AXNSelStructuredListViewController,
     AXNSelNotificationListViewController,
     AXNSelRevealNotificationHistory,
     AXNSelAllNotificationRequests,
-    AXNSelRemoveNotificationRequestCoalesced,
     AXNSelRemoveNotificationRequest,
     AXNSelMax
 } AXNSelSlot;
@@ -423,12 +421,10 @@ static bool axn_is_kind_of_named_class(uint64_t obj, const char *className)
 static bool gAxonControllerProbedOnce = false;
 static bool gAxonClvcCanRemove = false;
 static bool gAxonClvcCanInsert = false;
-static bool gAxonClvcCanToggleFilter = false;
 static bool gAxonClvcCanReveal = false;
 static bool gAxonClvcCanListView = false;
 static bool gAxonModelProbed = false;
 static uint64_t gAxonModelProbedPtr = 0;
-static bool gAxonModelCanToggleFilter = false;
 static bool gAxonModelCanPrivateInsert = false;
 static bool gAxonModelCanNotifyContentChange = false;
 static bool gAxonCombinedProbedOnce = false;
@@ -442,7 +438,6 @@ static void axn_probe_list_model(uint64_t model)
     if (!r_is_objc_ptr(model)) {
         gAxonModelProbed = false;
         gAxonModelProbedPtr = 0;
-        gAxonModelCanToggleFilter = false;
         gAxonModelCanPrivateInsert = false;
         gAxonModelCanNotifyContentChange = false;
         return;
@@ -451,16 +446,13 @@ static void axn_probe_list_model(uint64_t model)
 
     gAxonModelProbed = true;
     gAxonModelProbedPtr = model;
-    gAxonModelCanToggleFilter = r_responds_main(model,
-        "toggleFilteringForSectionIdentifier:shouldFilter:");
     gAxonModelCanPrivateInsert = r_responds_main(model, "_insertNotificationRequest:");
     gAxonModelCanNotifyContentChange = r_responds_main(model, "_notificationListDidChangeContent");
 
     char cls[96];
     axn_object_class_name(model, cls, sizeof(cls));
-    printf("[AXONLITE] probe listModel=0x%llx class=%s toggleFilter=%d privateInsert=%d notifyChange=%d\n",
+    printf("[AXONLITE] probe listModel=0x%llx class=%s privateInsert=%d notifyChange=%d\n",
            (unsigned long long)model, cls,
-           gAxonModelCanToggleFilter,
            gAxonModelCanPrivateInsert,
            gAxonModelCanNotifyContentChange);
 }
@@ -473,15 +465,14 @@ static void axn_probe_controller_methods(uint64_t clvc, uint64_t combined)
 
         gAxonClvcCanRemove        = r_responds_main(clvc, "removeNotificationRequest:");
         gAxonClvcCanInsert        = r_responds_main(clvc, "insertNotificationRequest:");
-        gAxonClvcCanToggleFilter  = r_responds_main(clvc, "toggleFilteringForSectionIdentifier:shouldFilter:");
         gAxonClvcCanReveal        = r_responds_main(clvc, "revealNotificationHistory:animated:");
         gAxonClvcCanListView      = r_responds_main(clvc, "listView");
 
         axn_object_class_name(clvc, cls, sizeof(cls));
-        printf("[AXONLITE] probe clvc=0x%llx class=%s remove=%d insert=%d toggleFilter=%d reveal=%d listView=%d\n",
+        printf("[AXONLITE] probe clvc=0x%llx class=%s remove=%d insert=%d reveal=%d listView=%d\n",
                (unsigned long long)clvc, cls,
                gAxonClvcCanRemove, gAxonClvcCanInsert,
-               gAxonClvcCanToggleFilter, gAxonClvcCanReveal,
+               gAxonClvcCanReveal,
                gAxonClvcCanListView);
     }
 
@@ -508,14 +499,17 @@ static bool axn_vc_looks_like_notification_list(uint64_t vc)
     // iOS 27: NCNotificationCombinedListViewController is gone from the
     // 24A446 binaries; CSCombinedListViewController is its successor
     // (CoverSheet), still wrapping NCNotificationStructuredListViewController.
+    // The old class name is kept deliberately: Axon Lite is live-gated off
+    // on iOS 27, so pre-27 -- where the NC name is the primary route -- is
+    // the only place it runs. Deleting it with the other 24A446-dead names
+    // would kill the tweak everywhere; revisit if the min OS reaches 27.
     if (axn_is_kind_of_named_class(vc, "NCNotificationStructuredListViewController") ||
         axn_is_kind_of_named_class(vc, "NCNotificationCombinedListViewController") ||
         axn_is_kind_of_named_class(vc, "CSCombinedListViewController")) {
         return true;
     }
 
-    return axn_responds_sel_main(vc, AXNSelRemoveNotificationRequestCoalesced, "removeNotificationRequest:forCoalescedNotification:") ||
-           axn_responds_sel_main(vc, AXNSelRemoveNotificationRequest, "removeNotificationRequest:");
+    return axn_responds_sel_main(vc, AXNSelRemoveNotificationRequest, "removeNotificationRequest:");
 }
 
 static uint64_t axn_accept_list_controller(uint64_t vc, const char *via)
@@ -541,10 +535,6 @@ static uint64_t axn_structured_from_combined(uint64_t combined)
 
     list = r_ivar_value(combined, "_structuredListViewController");
     hit = axn_accept_list_controller(list, "combined._structuredListViewController");
-    if (hit) { gAxonCombined = combined; return hit; }
-
-    list = r_ivar_value(combined, "_notificationListViewController");
-    hit = axn_accept_list_controller(list, "combined._notificationListViewController");
     if (hit) { gAxonCombined = combined; return hit; }
 
     return 0;
@@ -607,14 +597,11 @@ static uint64_t axn_targeted_controller_from_vc(uint64_t vc, const char *source,
         if (hit) return hit;
     }
 
-    if (axn_responds_sel_main(vc, AXNSelStructuredListViewController, "structuredListViewController") ||
-        axn_responds_sel_main(vc, AXNSelRevealNotificationHistory, "revealNotificationHistory:animated:")) {
-        uint64_t structured = 0;
-        if (axn_responds_sel_main(vc, AXNSelStructuredListViewController, "structuredListViewController")) {
-            structured = axn_msg0_main_cached(vc, AXNSelStructuredListViewController, "structuredListViewController");
-        }
-        if (!r_is_objc_ptr(structured)) structured = r_ivar_value(vc, "_structuredListViewController");
-        hit = axn_accept_list_controller(structured, "wrapper.structuredListViewController");
+    if (axn_responds_sel_main(vc, AXNSelRevealNotificationHistory, "revealNotificationHistory:animated:")) {
+        // No structuredListViewController selector in 24A446; the ivar
+        // (present there) is the route to the wrapped list controller.
+        uint64_t structured = r_ivar_value(vc, "_structuredListViewController");
+        hit = axn_accept_list_controller(structured, "wrapper._structuredListViewController");
         if (hit) return hit;
     }
 
@@ -955,7 +942,6 @@ static void axn_reset_model_cache_for_clvc(uint64_t clvc)
     gAxonCellsForRequests = 0;
     gAxonModelProbed = false;
     gAxonModelProbedPtr = 0;
-    gAxonModelCanToggleFilter = false;
     gAxonModelCanPrivateInsert = false;
     gAxonModelCanNotifyContentChange = false;
 }
@@ -2875,15 +2861,10 @@ static void axn_section_id_cache_clear(void)
     gAxonSectionIdCount = 0;
 }
 
-// Drive section-level filtering via
-// toggleFilteringForSectionIdentifier:shouldFilter:. This is the only
-// reversible primitive stock SB exposes on
-// NCNotificationStructuredListViewController — removeNotificationRequest:
-// works one-way but insertNotificationRequest: no-ops on a previously-
-// removed request, so the old remove/insert path could hide but never
-// restore. Section identifier is taken to be the bundle ID
-// (axn_section_id_for_bundle wraps it as an NSString).
-// Per-request hide/restore. Hide uses removeNotificationRequest: on the
+// Per-request hide/restore. (Section-level toggleFiltering was probed
+// here before but never called; the probe and its state were removed
+// rather than calling an unmeasured filtering primitive.)
+// Hide uses removeNotificationRequest: on the
 // controller — empirically the only primitive that visually removes cells
 // on iOS 18's NCNotificationRootModernList listView. Restore tries
 // _insertNotificationRequest: directly on the listModel (the underscore
@@ -3259,12 +3240,10 @@ bool axonlite_stop_in_session(void)
     gAxonControllerProbedOnce = false;
     gAxonClvcCanRemove = false;
     gAxonClvcCanInsert = false;
-    gAxonClvcCanToggleFilter = false;
     gAxonClvcCanReveal = false;
     gAxonClvcCanListView = false;
     gAxonModelProbed = false;
     gAxonModelProbedPtr = 0;
-    gAxonModelCanToggleFilter = false;
     gAxonModelCanPrivateInsert = false;
     gAxonModelCanNotifyContentChange = false;
     gAxonCombinedCanForceReveal = false;
@@ -3356,12 +3335,10 @@ void axonlite_forget_remote_state(void)
     gAxonControllerProbedOnce = false;
     gAxonClvcCanRemove = false;
     gAxonClvcCanInsert = false;
-    gAxonClvcCanToggleFilter = false;
     gAxonClvcCanReveal = false;
     gAxonClvcCanListView = false;
     gAxonModelProbed = false;
     gAxonModelProbedPtr = 0;
-    gAxonModelCanToggleFilter = false;
     gAxonModelCanPrivateInsert = false;
     gAxonModelCanNotifyContentChange = false;
     gAxonCombinedCanForceReveal = false;

@@ -867,67 +867,6 @@ static bool statbar_install_overlay(NSString *text, bool showNet, bool showCPU, 
     return true;
 }
 
-// Recursive walk of the SpringBoard status-bar wrapper subview tree, looking
-// for STUIStatusBarStringView (iOS 17+) / _UIStatusBarStringView (iOS 16).
-// Stops when the first label whose -text contains ":" is found (clock).
-static uint64_t __attribute__((unused)) walk_for_clock(uint64_t view, uint64_t cls17, uint64_t cls16,
-                                                       uint64_t selIsKind, uint64_t selSubviews,
-                                                       uint64_t selCount, uint64_t selObjAtIdx,
-                                                       uint64_t selText, uint64_t selContains,
-                                                       uint64_t colonStr, int depth, int *visited)
-{
-    if (depth > 10) return 0;
-    if (!r_is_objc_ptr(view)) return 0;
-    (*visited)++;
-
-    if (cls17) {
-        usleep(20000);
-        if ((r_msg(view, selIsKind, cls17, 0, 0, 0) & 0xff) != 0) goto found;
-    }
-    if (cls16) {
-        usleep(20000);
-        if ((r_msg(view, selIsKind, cls16, 0, 0, 0) & 0xff) != 0) goto found;
-    }
-    goto recurse;
-
-found: {
-        if (!colonStr) return view;
-        usleep(20000);
-        uint64_t txt = r_msg(view, selText, 0, 0, 0, 0);
-        if (!r_is_objc_ptr(txt)) return view;
-        usleep(20000);
-        if ((r_msg(txt, selContains, colonStr, 0, 0, 0) & 0xff) != 0) return view;
-        return view;
-    }
-
-recurse: {
-        usleep(20000);
-        uint64_t subs = r_msg(view, selSubviews, 0, 0, 0, 0);
-        if (!r_is_objc_ptr(subs)) return 0;
-        usleep(20000);
-        uint64_t cnt = r_msg(subs, selCount, 0, 0, 0, 0);
-        if (cnt == 0 || cnt > 64) return 0;
-        for (uint64_t i = 0; i < cnt; i++) {
-            usleep(20000);
-            uint64_t sub = r_msg(subs, selObjAtIdx, i, 0, 0, 0);
-            if (!r_is_objc_ptr(sub)) continue;
-            uint64_t hit = walk_for_clock(sub, cls17, cls16, selIsKind, selSubviews,
-                                          selCount, selObjAtIdx, selText, selContains,
-                                          colonStr, depth + 1, visited);
-            if (hit) {
-                if (!colonStr) return hit;
-                usleep(20000);
-                uint64_t txt = r_msg(hit, selText, 0, 0, 0, 0);
-                if (r_is_objc_ptr(txt)) {
-                    usleep(20000);
-                    if ((r_msg(txt, selContains, colonStr, 0, 0, 0) & 0xff) != 0) return hit;
-                }
-            }
-        }
-        return 0;
-    }
-}
-
 bool statbar_apply_in_session(bool celsius, bool showNet, bool showCPU, bool showLabels, bool networkOnly)
 {
     gStatBarApplyTick++;

@@ -21,8 +21,8 @@
 //  (present in the 27.0.1 SpringBoard binary) — re-asserts badge
 //  suppression, pill frame/z-order and label alpha. State lives in a
 //  dictionary associated with UIApplication, so stop works from a later
-//  session after detach and restores every saved alpha; a respring
-//  discards all of it.
+//  session after detach and restores every saved alpha and the accessory
+//  view's captured hidden state; a respring discards all of it.
 //
 //  Known limits of the frozen-program model (documented, not hidden):
 //  badge counts that change after apply do not recompute pill text or
@@ -70,7 +70,7 @@ bool cozybadges_apply_in_session(CozyBadgesConfig config);
 // Idempotent re-apply (recompute badge text/colors, pick up new icons).
 bool cozybadges_refresh_in_session(CozyBadgesConfig config);
 // Remove pills/timer/observers and restore every saved label/accessory
-// alpha. Safe when nothing is installed.
+// alpha and accessory hidden state. Safe when nothing is installed.
 bool cozybadges_stop_in_session(void);
 void cozybadges_forget_remote_state(void);
 

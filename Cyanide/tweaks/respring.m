@@ -10,13 +10,6 @@
 #import <Foundation/Foundation.h>
 #import <stdio.h>
 
-// Older no-argument relaunch selectors on SpringBoard's application object
-// (gone on iOS 18.5, kept as a fallback).
-static const char *const kAppRelaunchSelectors[] = {
-    "_relaunchSpringBoardNow",
-    "relaunchSpringBoard",
-};
-
 static ASRemovalResult respring_result(int r)
 {
     return r == R_DELAY_SCHEDULED ? ASRemovalScheduled
@@ -46,22 +39,11 @@ ASRemovalResult respring_schedule_in_session(double delaySeconds)
         printf("[RESPRING] FBSystemService not found\n");
     }
 
-    uint64_t appClass = r_class("UIApplication");
-    uint64_t app = r_is_objc_ptr(appClass) ? r_msg2_main(appClass, "sharedApplication", 0, 0, 0, 0) : 0;
-    if (!r_is_objc_ptr(app)) {
-        printf("[RESPRING] SpringBoard's application object not found\n");
-        return ASRemovalNotScheduled;
-    }
-    for (size_t i = 0; i < sizeof(kAppRelaunchSelectors) / sizeof(kAppRelaunchSelectors[0]); i++) {
-        if (!r_responds(app, kAppRelaunchSelectors[i])) continue;
-        int r = r_invoke_after_delay(app, kAppRelaunchSelectors[i], NULL, 0, delaySeconds);
-        printf("[RESPRING] -[SpringBoard %s] %s (in %.2fs)\n", kAppRelaunchSelectors[i],
-               r == R_DELAY_SCHEDULED ? "scheduled" :
-               r == R_DELAY_UNKNOWN ? "result UNKNOWN (treated as scheduled)" : "could not be scheduled",
-               delaySeconds);
-        if (r != R_DELAY_NOT_SCHEDULED) return respring_result(r);
-    }
-    printf("[RESPRING] no relaunch method found in SpringBoard\n");
+    // No fallback relaunch selectors: the no-argument SpringBoard
+    // relaunch names probed here before are absent from 24A446 (gone
+    // since iOS 18.5), so that branch could only miss. FBSystemService
+    // above is the route; if it is unusable, say so.
+    printf("[RESPRING] no relaunch route available; nothing scheduled\n");
     return ASRemovalNotScheduled;
 }
 

@@ -58,7 +58,7 @@ static BOOL sbmat_load_corematerial(void)
 static NSURL *sbmat_system_recipe_url(NSString *name)
 {
     for (NSString *framework in @[ @"SpringBoardHome", @"SpringBoard", @"SpringBoardFoundation", @"PlatterKit",
-                                   @"ControlCenterUI", @"ControlCenterUIKit", @"CoverSheet" ]) {
+                                   @"ControlCenterUI", @"CoverSheet" ]) {
         NSString *path = [NSString stringWithFormat:@"/System/Library/PrivateFrameworks/%@.framework/%@.materialrecipe",
                           framework, name];
         if ([NSFileManager.defaultManager fileExistsAtPath:path]) return [NSURL fileURLWithPath:path];
@@ -76,7 +76,7 @@ static NSURL *sbmat_system_recipe_url(NSString *name)
 static NSDictionary *sbmat_system_descendant(NSString *name)
 {
     NSURL *url = nil;
-    for (NSString *framework in @[ @"CoreMaterial", @"SpringBoardHome", @"SpringBoard", @"ControlCenterUI", @"ControlCenterUIKit" ]) {
+    for (NSString *framework in @[ @"CoreMaterial", @"SpringBoardHome", @"SpringBoard", @"ControlCenterUI" ]) {
         NSString *path = [NSString stringWithFormat:@"/System/Library/PrivateFrameworks/%@.framework/%@.descendantrecipe",
                           framework, name];
         if ([NSFileManager.defaultManager fileExistsAtPath:path]) { url = [NSURL fileURLWithPath:path]; break; }
@@ -531,6 +531,10 @@ static void sbmat_reload_home_backdrop(NSSet<NSString *> *names)
         // Older iOS: SBUIController owned the same ivar. Kept as a fallback
         // so those versions keep working; on iOS 27 the class is absent and
         // this only costs the failed lookup, after the scene path missed.
+        // (24A446-dead but legacy-primary: deleting it before a min-OS
+        // decision would break backdrop reload on pre-27. The recipe-search
+        // candidate ControlCenterUIKit, by contrast, never existed as a
+        // framework name and was removed.)
         uint64_t uiCls = r_class("SBUIController");
         uint64_t ui = r_is_objc_ptr(uiCls) && r_responds_main(uiCls, "sharedInstance")
             ? r_msg2_main(uiCls, "sharedInstance", 0, 0, 0, 0) : 0;

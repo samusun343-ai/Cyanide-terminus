@@ -845,7 +845,6 @@ static uint64_t gl_root_folder_controller(uint64_t ctrl, uint64_t mgr)
     const char *sels[] = {
         "rootFolderController",
         "_rootFolderController",
-        "rootFolderViewController",
         NULL,
     };
     for (int i = 0; i < 2; i++) {

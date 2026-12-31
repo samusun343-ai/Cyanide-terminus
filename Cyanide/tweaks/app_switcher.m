@@ -10,17 +10,13 @@
 #import <Foundation/Foundation.h>
 #import <stdio.h>
 
-// The switcher's owner and its delete-by-bundle selector, newest first:
-// iOS 16+ moved the switcher model into SBMainSwitcherControllerCoordinator;
-// earlier releases kept it on SBMainSwitcherViewController.
-static const char *const kSwitcherClasses[] = {
-    "SBMainSwitcherControllerCoordinator",
-    "SBMainSwitcherViewController",
-};
-static const char *const kDeleteSelectors[] = {
-    "_deleteAppLayoutsMatchingBundleIdentifier:",
-    "deleteAppLayoutsMatchingBundleIdentifier:",
-};
+// The switcher's owner and its delete-by-bundle selector. iOS 16+ (the
+// deployment floor) keeps the switcher model on
+// SBMainSwitcherControllerCoordinator; the pre-16 view-controller class
+// and the non-underscore delete selector (no such method in 24A446)
+// were dead candidates and were removed.
+static const char *const kSwitcherClass = "SBMainSwitcherControllerCoordinator";
+static const char *const kDeleteSelector = "_deleteAppLayoutsMatchingBundleIdentifier:";
 
 ASRemovalResult appswitcher_schedule_remove_in_session(const char *bundleID, double delaySeconds)
 {
@@ -36,18 +32,13 @@ ASRemovalResult appswitcher_schedule_remove_in_session(const char *bundleID, dou
 
     uint64_t owner = 0;
     const char *deleteSel = NULL;
-    for (size_t c = 0; c < sizeof(kSwitcherClasses) / sizeof(kSwitcherClasses[0]) && !deleteSel; c++) {
-        uint64_t cls = r_class(kSwitcherClasses[c]);
-        if (!r_is_objc_ptr(cls) || !r_responds(cls, accessor)) continue;
+    uint64_t cls = r_class(kSwitcherClass);
+    if (r_is_objc_ptr(cls) && r_responds(cls, accessor)) {
         uint64_t inst = r_msg2_main(cls, accessor, 0, 0, 0, 0);
-        if (!r_is_objc_ptr(inst)) continue;
-        for (size_t s = 0; s < sizeof(kDeleteSelectors) / sizeof(kDeleteSelectors[0]); s++) {
-            if (r_responds(inst, kDeleteSelectors[s])) {
-                owner = inst;
-                deleteSel = kDeleteSelectors[s];
-                printf("[SWITCHER] using -[%s %s]\n", kSwitcherClasses[c], deleteSel);
-                break;
-            }
+        if (r_is_objc_ptr(inst) && r_responds(inst, kDeleteSelector)) {
+            owner = inst;
+            deleteSel = kDeleteSelector;
+            printf("[SWITCHER] using -[%s %s]\n", kSwitcherClass, deleteSel);
         }
     }
     if (!deleteSel) {

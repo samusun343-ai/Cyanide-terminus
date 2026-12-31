@@ -18693,7 +18693,64 @@ static NSUInteger settings_tab_index_for_title(UITabBarController *tab, NSString
 
 - (NSArray<NSDictionary *> *)axonLiteRows
 {
-    return @[];
+    // No configuration: grouping is automatic. The info rows exist so the
+    // package's Customize button and the Settings bundle land on a page
+    // that explains the live-session behaviour instead of an empty table
+    // (zero rows also filtered the bundle out of the Settings root).
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *unavailable = ios27_unavailable_key(kSettingsAxonLiteEnabled);
+    NSMutableArray<NSDictionary *> *rows = [NSMutableArray arrayWithArray:@[
+        @{ @"kind": @"info",
+           @"title": @"Grouping",
+           @"subtitle": @"Notification Center requests are grouped by app automatically; there is nothing to configure." },
+        @{ @"kind": @"info",
+           @"title": @"Status",
+           @"subtitle": settings_tweak_is_applied(kSettingsAxonLiteEnabled)
+               ? @"Running in the current SpringBoard session."
+               : ([d boolForKey:kSettingsAxonLiteEnabled]
+                      ? @"Enabled; applies on the next Cyanide run."
+                      : @"Off. Activate it from the Installer tab.") },
+        @{ @"kind": @"info",
+           @"title": @"Session",
+           @"subtitle": @"Axon Lite runs only while Cyanide keeps the SpringBoard session alive; a respring or ending the session restores stock grouping." },
+    ]];
+    if (unavailable) {
+        [rows addObject:@{ @"kind": @"info",
+                           @"title": @"Unavailable on iOS 27",
+                           @"subtitle": unavailable }];
+    }
+    return rows;
+}
+
+- (NSArray<NSDictionary *> *)stageStripRows
+{
+    // Dynamic Stage Lite had a package but no Settings section at all, so
+    // its package page had no Customize link. No configuration exists yet
+    // (window count/geometry are hardcoded); these rows explain use and
+    // status, mirroring axonLiteRows.
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *unavailable = ios27_unavailable_key(kSettingsStageStripEnabled);
+    NSMutableArray<NSDictionary *> *rows = [NSMutableArray arrayWithArray:@[
+        @{ @"kind": @"info",
+           @"title": @"Floating windows",
+           @"subtitle": @"Tap the dot in the bottom-right corner to open the picker, then tap two apps to launch them side by side. Drag the top bar to move a window, any corner to resize, and the X to close it." },
+        @{ @"kind": @"info",
+           @"title": @"Status",
+           @"subtitle": settings_tweak_is_applied(kSettingsStageStripEnabled)
+               ? @"Running in the current SpringBoard session."
+               : ([d boolForKey:kSettingsStageStripEnabled]
+                      ? @"Enabled; applies on the next Cyanide run."
+                      : @"Off. Activate it from the Installer tab.") },
+        @{ @"kind": @"info",
+           @"title": @"Limits",
+           @"subtitle": @"Up to 4 window slots; window geometry is fixed. Touch routing into hosted apps is not wired, so windows are for viewing and switching." },
+    ]];
+    if (unavailable) {
+        [rows addObject:@{ @"kind": @"info",
+                           @"title": @"Unavailable on iOS 27",
+                           @"subtitle": unavailable }];
+    }
+    return rows;
 }
 
 
@@ -20294,6 +20351,14 @@ static const NSInteger kPasscodePreviewRow = 1;
         [out addObject:@{@"title": @"Video", @"value": settings_livewp_video_detail()}];
     } else if (section == SectionLocationSim) {
         [out addObject:@{@"title": @"Target", @"value": settings_location_sim_target_summary(d)}];
+    } else if (section == SectionAxonLite) {
+        [out addObject:@{@"title": @"Grouping",
+                         @"value": settings_tweak_is_applied(kSettingsAxonLiteEnabled) ? @"By app (running)" : @"By app"}];
+        [out addObject:@{@"title": @"Configuration", @"value": @"None needed"}];
+    } else if (section == SectionStageStrip) {
+        [out addObject:@{@"title": @"Windows",
+                         @"value": settings_tweak_is_applied(kSettingsStageStripEnabled) ? @"Running" : @"Floating, up to 4 slots"}];
+        [out addObject:@{@"title": @"Configuration", @"value": @"None yet"}];
     } else if (section == SectionGravityLite) {
         [out addObject:@{@"title": @"Dock",         @"value": [d boolForKey:kSettingsGravityLiteDockEnabled] ? @"Included" : @"Home only"}];
         [out addObject:@{@"title": @"Strength",     @"value": [NSString stringWithFormat:@"%ld%%", (long)[d integerForKey:kSettingsGravityLiteMagnitudePct]]}];
@@ -20324,6 +20389,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         case SectionNSBar:     return self.nsbarRows;
         case SectionNiceBarLite: return self.nicebarLiteRows;
         case SectionAxonLite:  return self.axonLiteRows;
+        case SectionStageStrip: return self.stageStripRows;
         case SectionAppSwitcherGrid: return self.appSwitcherGridRows;
         case SectionFloatingDock: return self.floatingDockRows;
         case SectionFastLockXLite: return settings_fastlockx_lite_install_allowed() ? self.fastLockXLiteRows : @[];
@@ -20386,6 +20452,9 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"App Switcher Grid",  @"icon": @"square.grid.2x2.fill",                @"color": [UIColor systemOrangeColor], @"section": @(SectionAppSwitcherGrid) },
         @{ @"title": @"iPad Dock",          @"icon": @"dock.rectangle",                      @"color": [UIColor systemBlueColor],   @"section": @(SectionFloatingDock) },
         @{ @"title": @"Stage Manager",      @"icon": @"rectangle.3.group.fill",              @"color": [UIColor systemPurpleColor], @"section": @(SectionStageManager) },
+#if CYANIDE_EXPERIMENTAL_TWEAKS_AVAILABLE
+        @{ @"title": @"Dynamic Stage Lite", @"icon": @"sidebar.left",                        @"color": [UIColor systemPurpleColor], @"section": @(SectionStageStrip) },
+#endif
         @{ @"title": @"Auto-Close Switcher Cards", @"icon": @"rectangle.stack.badge.minus",  @"color": [UIColor systemRedColor],    @"section": @(SectionSwitcherAutoClose) },
         @{ @"title": @"Location Simulator", @"icon": @"location.fill",                       @"color": [UIColor systemGreenColor],  @"section": @(SectionLocationSim) },
         @{ @"title": @"Icon Theme Engine",  @"icon": @"paintpalette.fill",                   @"color": [UIColor systemPinkColor],   @"section": @(SectionThemer) },
@@ -20816,6 +20885,9 @@ static BOOL settings_is_mte_hidden_tool(NSDictionary *row)
     }
     if (s == SectionAxonLite) {
         return @"RemoteCall-only Axon port. It uses a live app-side loop rather than substrate hooks, so it lasts for the active Cyanide SpringBoard session.";
+    }
+    if (s == SectionStageStrip) {
+        return @"Two floating app windows, iPad-style, hosted over SpringBoard while the Cyanide session is alive. First Run is slow while the picker enumerates installed apps; re-runs reuse the cache.";
     }
     if (s == SectionAppSwitcherGrid) {
         return @"Runtime patch. It changes SpringBoard's app switcher style in memory, writes no system files, and a respring restores stock. Unsupported builds may glitch the app switcher or crash SpringBoard.";

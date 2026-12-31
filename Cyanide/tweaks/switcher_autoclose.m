@@ -47,16 +47,11 @@
 // stepped, which made the state look stale and left observers unremovable.
 static NSString *const kACStateKey = @"CyanideSwitcherAutoCloseObservers";
 
-// The switcher's owner and its delete-by-bundle selector, newest first
-// (same lookup as app_switcher.m).
-static const char *const kACSwitcherClasses[] = {
-    "SBMainSwitcherControllerCoordinator",
-    "SBMainSwitcherViewController",
-};
-static const char *const kACDeleteSelectors[] = {
-    "_deleteAppLayoutsMatchingBundleIdentifier:",
-    "deleteAppLayoutsMatchingBundleIdentifier:",
-};
+// The switcher's owner and its delete-by-bundle selector (same lookup
+// as app_switcher.m; pre-16 class and non-underscore selector removed
+// as dead candidates).
+static const char *const kACSwitcherClass = "SBMainSwitcherControllerCoordinator";
+static const char *const kACDeleteSelector = "_deleteAppLayoutsMatchingBundleIdentifier:";
 
 static uint64_t ac_boot_time(void)
 {
@@ -114,27 +109,20 @@ static uint64_t ac_application(const char *bundleID)
 
 static uint64_t ac_switcher(const char **deleteSelOut)
 {
-    for (size_t c = 0; c < sizeof(kACSwitcherClasses) / sizeof(kACSwitcherClasses[0]); c++) {
-        uint64_t cls = r_class(kACSwitcherClasses[c]);
-        if (!r_is_objc_ptr(cls)) continue;
-        // iOS 27 has +sharedInstanceIfExists, which never starts the switcher's
-        // heavy init; there, don't fall back to the creating accessor.
-        uint64_t inst = 0;
-        if (r_responds(cls, "sharedInstanceIfExists"))
-            inst = r_msg2_main(cls, "sharedInstanceIfExists", 0, 0, 0, 0);
-        if (!r_is_objc_ptr(inst) && NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 &&
-            r_responds(cls, "sharedInstance"))
-            inst = r_msg2_main(cls, "sharedInstance", 0, 0, 0, 0);
-        if (!r_is_objc_ptr(inst)) continue;
-        for (size_t s = 0; s < sizeof(kACDeleteSelectors) / sizeof(kACDeleteSelectors[0]); s++) {
-            if (r_responds(inst, kACDeleteSelectors[s])) {
-                *deleteSelOut = kACDeleteSelectors[s];
-                printf("[AUTOCLOSE] using -[%s %s]\n", kACSwitcherClasses[c], kACDeleteSelectors[s]);
-                return inst;
-            }
-        }
-    }
-    return 0;
+    uint64_t cls = r_class(kACSwitcherClass);
+    if (!r_is_objc_ptr(cls)) return 0;
+    // iOS 27 has +sharedInstanceIfExists, which never starts the switcher's
+    // heavy init; there, don't fall back to the creating accessor.
+    uint64_t inst = 0;
+    if (r_responds(cls, "sharedInstanceIfExists"))
+        inst = r_msg2_main(cls, "sharedInstanceIfExists", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(inst) && NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 &&
+        r_responds(cls, "sharedInstance"))
+        inst = r_msg2_main(cls, "sharedInstance", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(inst) || !r_responds(inst, kACDeleteSelector)) return 0;
+    *deleteSelOut = kACDeleteSelector;
+    printf("[AUTOCLOSE] using -[%s %s]\n", kACSwitcherClass, kACDeleteSelector);
+    return inst;
 }
 
 // Copies `size` bytes into SpringBoard and sets them as argument `index`.

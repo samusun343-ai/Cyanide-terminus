@@ -786,31 +786,13 @@ static int themer_unseed_iconservices_cache(const char *bundle)
     uint64_t imageCache = r_responds_main(icon, "imageCache")
         ? r_msg2_main(icon, "imageCache", 0, 0, 0, 0) : 0;
     int removed = 0;
-    if (r_is_objc_ptr(imageCache)) {
-        if (r_responds_main(imageCache, "removeAllImages")) {
-            r_msg2_main(imageCache, "removeAllImages", 0, 0, 0, 0);
-            removed = 1;
-        } else if (r_responds_main(imageCache, "removeImageForDescriptor:")) {
-            // Same descriptor matrix the seed wrote (sizes x appearances x
-            // variants), so every seeded slot is addressed.
-            double scale = themer_screen_scale();
-            double sizes[4] = { 60.0, 38.0, 40.0, 56.0 };
-            for (int s = 0; s < 4; s++) {
-                for (int appearance = 0; appearance <= 1; appearance++) {
-                    for (int variant = 0; variant < (s < 1 ? 2 : 1); variant++) {
-                        uint64_t desc = themer_make_is_descriptor(sizes[s], scale,
-                                                                  appearance,
-                                                                  (uint64_t)variant,
-                                                                  variant != 0);
-                        if (!r_is_objc_ptr(desc)) continue;
-                        r_msg2_main(imageCache, "removeImageForDescriptor:",
-                                    desc, 0, 0, 0);
-                        r_msg2(desc, "release", 0, 0, 0, 0);
-                        removed = 1;
-                    }
-                }
-            }
-        }
+    // removeAllImages is the only unseed route: the per-descriptor
+    // removal selector is absent from the 24A446 shared cache, so the
+    // old guarded descriptor-matrix branch could only ever miss.
+    if (r_is_objc_ptr(imageCache) &&
+        r_responds_main(imageCache, "removeAllImages")) {
+        r_msg2_main(imageCache, "removeAllImages", 0, 0, 0, 0);
+        removed = 1;
     }
     if (icon == createdIcon) r_msg2(icon, "release", 0, 0, 0, 0);
     return removed;
@@ -1445,15 +1427,12 @@ static int themer_notify_icon_image_changed(uint64_t icon)
     if (!r_is_objc_ptr(icon)) return 0;
 
     int called = 0;
+    // Only names confirmed present; the invalidate/note/reload variants
+    // probed here before are absent from 24A446 and could only miss.
     static const char *selectors[] = {
         "purgeCachedImages",
         "clearCachedImages",
-        "invalidateIconImageCache",
-        "_invalidateIconImageCache",
         "reloadIconImage",
-        "_reloadIconImage",
-        "noteIconImageDidChange",
-        "_noteIconImageDidChange",
     };
 
     for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++) {
@@ -1535,8 +1514,10 @@ static bool themer_read_bundle_for_iconview(uint64_t iconView,
 //          + _iconImageView.updateImageContentsWithImage:imageAppearance:animated:
 //            (or fallback: setDisplayedImage:)     (force the rendered pixels)
 // Rung 2: setIconImage:           (iOS 18 and earlier)
-// Rung 3: _setIconImage:          (private variant)
 // Rung 4: _iconImageView.setImage: (last-resort UIImageView-style setter)
+// (Former rung 3, a private setIconImage variant, is absent exact-match
+// from 24A446 and was removed; numbering kept so rung logs/hit counts
+// stay comparable across builds.)
 static bool gThemerInnerCanUpdateContents = false;
 static bool gThemerInnerCanSetDisplayed = false;
 
@@ -1547,7 +1528,6 @@ static int themer_probe_rung(uint64_t iconView)
 
     bool r1 = r_responds_main(iconView, "setOverrideImage:");
     bool r2 = r_responds_main(iconView, "setIconImage:");
-    bool r3 = r_responds_main(iconView, "_setIconImage:");
 
     uint64_t iiv = r_ivar_value(iconView, "_iconImageView");
     if (!r_is_objc_ptr(iiv) && r_responds_main(iconView, "_iconImageView")) {
@@ -1569,10 +1549,10 @@ static int themer_probe_rung(uint64_t iconView)
     if (r_is_objc_ptr(iiv)) themer_read_class_name(iiv, iivCls, sizeof(iivCls));
     bool legacyVisible = themer_needs_visible_push(NULL);
     printf("[THEMER] probe iconView=0x%llx setOverrideImage:=%d setIconImage:=%d "
-           "_setIconImage:=%d _iconImageView=0x%llx (%s) "
+           "_iconImageView=0x%llx (%s) "
            "setImage:=%d updateContents:=%d setDisplayedImage:=%d "
            "update:=%d updateIV:=%d legacy=%d\n",
-           (unsigned long long)iconView, r1, r2, r3,
+           (unsigned long long)iconView, r1, r2,
            (unsigned long long)iiv, iivCls,
            r4, gThemerInnerCanUpdateContents, gThemerInnerCanSetDisplayed,
            gThemerHasUpdateAfter, gThemerHasUpdateImageView,
@@ -1580,14 +1560,12 @@ static int themer_probe_rung(uint64_t iconView)
 
     if (legacyVisible) {
         if (r2)      gThemerRung = 2;
-        else if (r3) gThemerRung = 3;
         else if (r4) gThemerRung = 4;
         else if (r1) gThemerRung = 1;
         else         gThemerRung = 0;
     } else {
         if (r1)      gThemerRung = 1;
         else if (r2) gThemerRung = 2;
-        else if (r3) gThemerRung = 3;
         else if (r4) gThemerRung = 4;
         else         gThemerRung = 0;
     }
@@ -1595,7 +1573,7 @@ static int themer_probe_rung(uint64_t iconView)
     return gThemerRung;
 }
 
-// Returns the rung that succeeded (1/2/3/4) or 0 if nothing stuck.
+// Returns the rung that succeeded (1/2/4) or 0 if nothing stuck.
 static int themer_push_image(uint64_t iconView, uint64_t image)
 {
     if (!r_is_objc_ptr(iconView) || !r_is_objc_ptr(image)) return 0;
@@ -1736,9 +1714,6 @@ static int themer_push_image(uint64_t iconView, uint64_t image)
         }
         case 2:
             r_msg2_main(iconView, "setIconImage:", image, 0, 0, 0);
-            break;
-        case 3:
-            r_msg2_main(iconView, "_setIconImage:", image, 0, 0, 0);
             break;
         case 4: {
             uint64_t iiv = r_ivar_value(iconView, "_iconImageView");
@@ -2249,7 +2224,6 @@ static int themer_collect_model_lookup_roots(uint64_t *roots, int cap)
         "_iconModel",
         "rootFolder",
         "rootFolderController",
-        "rootFolderViewController",
     };
     int initial = count;
     for (int i = 0; i < initial && count < cap; i++) {
@@ -2277,12 +2251,10 @@ static uint64_t themer_lookup_model_icon_for_bundle(const char *bundle)
 
     const char *lookupSels[] = {
         "applicationIconForBundleIdentifier:",
-        "applicationIconForDisplayIdentifier:",
         "expectedIconForDisplayIdentifier:",
         "iconForApplicationIdentifier:",
         "iconForIdentifier:",
         "leafIconForIdentifier:",
-        "_leafIconForIdentifier:",
         "iconWithIdentifier:",
     };
 
@@ -3337,8 +3309,9 @@ bool themer_apply_in_session(const char *themePath)
 //   2. removes the SB-autonomous repair timer/observer,
 //   3. unthems every themed model icon found (bundle lookup + registry +
 //      state + visible views), verifying each class swap,
-//   4. purges the shared SBHIconImageCache entries for those icons
-//      (purgeCachedImagesForIcons:/updateImageForIcon:, 27.0.1 headers),
+//   4. asks the shared SBHIconImageCache to re-render those icons
+//      (updateImageForIcon:, present in 24A446; the bulk purge selector
+//      probed before is absent exact-match there),
 //   5. clears pinned overlays and visible overrides (force, including
 //      showsSquareCorners) on stored + currently visible icon views,
 //   6. best-effort IconServices unseed (guarded removal selectors only),
@@ -3482,22 +3455,13 @@ bool themer_stop_in_session(void)
         }
     }
 
-    // Shared cache: purge our seeded entries and ask for stock re-render.
-    int cachePurged = 0;
-    if (r_is_objc_ptr(sharedCache) && iconCount > 0) {
-        if (r_responds_main(sharedCache, "purgeCachedImagesForIcons:")) {
-            uint64_t array = themer_remote_array(icons, iconCount);
-            if (r_is_objc_ptr(array)) {
-                r_msg2_main(sharedCache, "purgeCachedImagesForIcons:",
-                            array, 0, 0, 0);
-                r_msg2(array, "release", 0, 0, 0, 0);
-                cachePurged = iconCount;
-            }
-        }
-        if (r_responds_main(sharedCache, "updateImageForIcon:")) {
-            for (int i = 0; i < iconCount; i++) {
-                r_msg2_main(sharedCache, "updateImageForIcon:", icons[i], 0, 0, 0);
-            }
+    // Shared cache: ask for stock re-render of every touched icon.
+    int cacheUpdated = 0;
+    if (r_is_objc_ptr(sharedCache) && iconCount > 0 &&
+        r_responds_main(sharedCache, "updateImageForIcon:")) {
+        for (int i = 0; i < iconCount; i++) {
+            r_msg2_main(sharedCache, "updateImageForIcon:", icons[i], 0, 0, 0);
+            cacheUpdated++;
         }
     }
 
@@ -3577,10 +3541,10 @@ bool themer_stop_in_session(void)
     gThemerVisiblePolicyLogged = false;
 
     printf("[THEMER] stop unthemed=%d/%d bundles=%lu lookupMisses=%d "
-           "overlaysRemoved=%d overridesCleared=%d cachePurged=%d "
+           "overlaysRemoved=%d overridesCleared=%d cacheUpdated=%d "
            "iconServicesRemoved=%d/%d released=%d\n",
            unthemed, themedFound, (unsigned long)bundles.count, lookupMisses,
-           overlaysRemoved, overridesCleared, cachePurged,
+           overlaysRemoved, overridesCleared, cacheUpdated,
            iconServicesRemoved, iconServicesAttempted, released);
     r_settle_us(prevSettle);
     return unthemed == themedFound;

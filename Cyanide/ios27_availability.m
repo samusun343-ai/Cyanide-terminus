@@ -62,6 +62,7 @@ NSString *ios27_unavailable_section(NSInteger settingsSection)
         case SectionNSBar:           return ios27_unavailable_key(kSettingsNSBarEnabled);
         case SectionNiceBarLite:     return ios27_unavailable_key(kSettingsNiceBarLiteEnabled);
         case SectionAxonLite:        return ios27_unavailable_key(kSettingsAxonLiteEnabled);
+        case SectionStageStrip:      return ios27_unavailable_key(kSettingsStageStripEnabled);
         case SectionGravityLite:     return ios27_unavailable_key(kSettingsGravityLiteEnabled);
         case SectionThemer:          return ios27_unavailable_key(kSettingsThemerEnabled);
         case SectionSnowBoardLite:   return ios27_unavailable_key(kSettingsSnowBoardLiteEnabled);

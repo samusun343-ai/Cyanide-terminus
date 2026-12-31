@@ -173,6 +173,8 @@ static const NSInteger kSecSBC              = SectionSBC;
 static const NSInteger kSecStatBar          = SectionStatBar;
 static const NSInteger kSecNSBar            = SectionNSBar;
 static const NSInteger kSecNiceBarLite      = SectionNiceBarLite;
+static const NSInteger kSecAxonLite         = SectionAxonLite;
+static const NSInteger kSecStageStrip       = SectionStageStrip;
 static const NSInteger kSecPowercuff        = SectionPowercuff;
 static const NSInteger kSecDragCoefficient  = SectionDragCoefficient;
 static const NSInteger kSecLayoutExtras     = SectionLayoutExtras;
@@ -312,7 +314,7 @@ static const NSInteger kSecGravityLite      = SectionGravityLite;
         Package *axon = [[Package alloc] initWithIdentifier:@"com.darksword.axonlite"
                                            name:@"Axon Lite"
                                shortDescription:catalog_blocked_short(@"Group Notification Center requests by app", ios27_unavailable_key(kSettingsAxonLiteEnabled))
-                                longDescription:catalog_blocked_long(@"Groups visible Notification Center requests by app in a SpringBoard overlay and filters duplicates while Cyanide keeps the RemoteCall session alive.\n\nNo extra configuration.", ios27_unavailable_key(kSettingsAxonLiteEnabled))
+                                longDescription:catalog_blocked_long(@"Groups visible Notification Center requests by app in a SpringBoard overlay and filters duplicates while Cyanide keeps the RemoteCall session alive.\n\nNo extra configuration; the tweak's settings page explains the live-session behaviour.", ios27_unavailable_key(kSettingsAxonLiteEnabled))
                                         version:version
                                          author:@"zeroxjf"
                                        category:@"SpringBoard"
@@ -320,6 +322,7 @@ static const NSInteger kSecGravityLite      = SectionGravityLite;
                                            kind:PackageInstallKindToggle
                                      enabledKey:kSettingsAxonLiteEnabled
                                           isNew:NO];
+        axon.settingsSection = kSecAxonLite;
         axon.unstableWarning = @"⚠️ Experimental: work-in-progress. Expect SpringBoard crashes, dropped notifications, layout glitches, and breakage between Cyanide builds. Don't rely on it for anything important.";
 
         // Gravity Lite had a Settings section, an enabled key, apply in the
@@ -371,6 +374,7 @@ static const NSInteger kSecGravityLite      = SectionGravityLite;
                                            kind:PackageInstallKindToggle
                                      enabledKey:kSettingsStageStripEnabled
                                           isNew:NO];
+        stageStrip.settingsSection = kSecStageStrip;
         stageStrip.unstableWarning = @"Beta / unstable: First Run takes 1-2 minutes because the picker enumerates every installed app and builds a tile per app. Re-Runs are fast. Touch routing into hosted windows isn't wired yet, so scrolling/typing inside a floating window may not work.";
 #endif
 
