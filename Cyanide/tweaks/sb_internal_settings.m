@@ -2455,6 +2455,20 @@ bool sb_screentime_read_stored_passcode_in_session(char *resultOut,
                      0, 0, 0, 0, 0, 0);
         r_free(path);
     }
+    // SecItemCopyMatching was measured missing from the local
+    // shared cache (2026-12-31 log: status=-999 on every group),
+    // so the direct probe never ran. Load Security.framework into
+    // SpringBoard first and log whether the symbol resolves after.
+    {
+        uint64_t secPath = r_alloc_str(
+            "/System/Library/Frameworks/Security.framework/Security");
+        uint64_t secHandle = secPath
+            ? r_dlsym_call(R_TIMEOUT, "dlopen", secPath, 2, 0, 0, 0, 0, 0, 0)
+            : 0;
+        if (secPath) r_free(secPath);
+        printf("[SCREENTIME] diag: dlopen Security handle=0x%llx\n",
+               (unsigned long long)secHandle);
+    }
     uint64_t cls = r_class("SFRestrictionsPasscodeController");
     if (!r_is_objc_ptr(cls)) {
         st_set_error(resultOut, resultOutLen,
