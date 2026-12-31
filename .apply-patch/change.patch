@@ -1,0 +1,35 @@
+From 25906ee70468810ca8f0a119237765bd34c154e2 Mon Sep 17 00:00:00 2001
+From: Cyanide dev <dev@localhost>
+Date: Thu, 31 Dec 2026 10:04:02 +0900
+Subject: [PATCH] stage manager: controls margin matches phone geometry,
+ verdict newline
+
+---
+ Cyanide/tweaks/stage_manager.m | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/Cyanide/tweaks/stage_manager.m b/Cyanide/tweaks/stage_manager.m
+index a948b0e..98531f8 100644
+--- a/Cyanide/tweaks/stage_manager.m
++++ b/Cyanide/tweaks/stage_manager.m
+@@ -731,7 +731,7 @@ static void sm_apply_controls(uint64_t state)
+             if (m) maskNonzero++;
+             // SBWindowControlsLayout {style, underlaps, margin{x,y}}
+             struct { int64_t style; uint64_t underlaps;
+-                     double margin[2]; } layout = {3, 1, {14, 10}};
++                     double margin[2]; } layout = {3, 1, {10, 8}};
+             if (r_is_objc_ptr(fluid) && r_responds(fluid,
+                     "windowControlsLayoutForLiveContentOverlay:")) {
+                 struct { int64_t style; uint64_t underlaps;
+@@ -775,7 +775,7 @@ static void sm_apply_controls(uint64_t state)
+     printf("[STAGEMGR] controls verdict: placement2=%d overlays=%llu "
+            "nubCleared=%d topVC=%d maskNonzero=%d styleInline=%d "
+            "shown=%d frameNonzero=%d (tap close/min/max; "
+-           "vphone-unverified)\\n",
++           "vphone-unverified)\n",
+            placement, (unsigned long long)n, nubCleared,
+            topPresent, maskNonzero, styleInline, shown, frameOk);
+ }
+-- 
+2.43.0
+
