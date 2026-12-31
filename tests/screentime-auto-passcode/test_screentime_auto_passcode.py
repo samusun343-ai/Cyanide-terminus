@@ -67,4 +67,19 @@ assert "wrong tries count toward" not in ST
 assert "Wrong tries count toward the daemon attempt limit" not in SVC
 assert "daemon PIN attempt counter is reset to zero and re-verified" in SVC
 
+# Direct-read fixes: r_dlsym_call resolves names host-side in the
+# host app's loaded images, so Security/sqlite3 symbols measured
+# "missing". Resolution is now explicit host dlopen+dlsym with
+# call-by-address (DSC addresses are process-independent), the
+# keychain probe actually calls SecItemCopyMatching, the sqlite
+# schema probe actually opens the store, and the store file's
+# size/header magic is logged (plain SQLite vs encrypted store).
+assert "st_host_sym" in ST
+assert "do_remote_call_stable_addr" in ST
+assert '"SecItemCopyMatching"' in ST
+assert "st_call_addr(secSym" in ST
+assert "sqlite3_open_v2" in ST
+assert "dataWithContentsOfMappedFile:" in ST
+assert "store file %s size=%llu " in ST
+
 print("screentime auto passcode ok")

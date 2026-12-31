@@ -30,6 +30,7 @@
 #import <stdio.h>
 #import <string.h>
 #import <stdlib.h>
+#import <dlfcn.h>
 #import <unistd.h>
 
 static uint64_t sbis_assoc_get(uint64_t owner, const char *keyName)
@@ -2926,8 +2927,36 @@ static void st_probe_dir(const char *dir, char *sqliteOut,
             strstr(name, "ScreenTimeSettings") != NULL &&
             strstr(name, ".sqlite") != NULL &&
             strstr(name, "-wal") == NULL &&
-            strstr(name, "-shm") == NULL && !sqliteOut[0])
+            strstr(name, "-shm") == NULL && !sqliteOut[0]) {
             snprintf(sqliteOut, sqliteOutLen, "%s/%s", dir, name);
+            // Size + header magic: distinguishes plain SQLite
+            // ("SQLite format 3") from an encrypted store file.
+            uint64_t dataCls = r_class("NSData");
+            uint64_t pth = r_nsstr_retained(sqliteOut);
+            uint64_t fdata = (r_is_objc_ptr(dataCls) && r_is_objc_ptr(pth))
+                ? r_msg2_main(dataCls, "dataWithContentsOfMappedFile:",
+                              pth, 0, 0, 0) : 0;
+            if (r_is_objc_ptr(pth)) r_msg2(pth, "release", 0, 0, 0, 0);
+            if (r_is_objc_ptr(fdata) && r_responds(fdata, "length") &&
+                r_responds(fdata, "bytes")) {
+                uint64_t flen = r_msg2_main(fdata, "length", 0, 0, 0, 0);
+                uint64_t fbytes = r_msg2_main(fdata, "bytes", 0, 0, 0, 0);
+                unsigned char hdr[32] = {0};
+                size_t hn = flen < sizeof(hdr) ? (size_t)flen
+                                               : sizeof(hdr);
+                if (fbytes && hn && remote_read(fbytes, hdr, hn)) {
+                    char hex[80] = {0};
+                    for (size_t hi = 0; hi < hn; hi++)
+                        snprintf(hex + hi * 2, sizeof(hex) - hi * 2,
+                                 "%02x", hdr[hi]);
+                    hdr[sizeof(hdr) - 1] = '\0';
+                    printf("[SCREENTIME] diag: store file %s size=%llu "
+                           "magic=%.31s hex=%s\n",
+                           sqliteOut, (unsigned long long)flen,
+                           (char *)hdr, hex);
+                }
+            }
+        }
     }
 }
 
@@ -2953,20 +2982,92 @@ static bool st_remote_cstr(uint64_t ptr, char *out, size_t outLen)
     return got > 0;
 }
 
-// Open the settings store read-only via libsqlite3 (dlopened) and log
-// its schema (table/column names, blob lengths, short text prefixes).
-// Diagnostic only: no writes, no daemon calls. Any failure is logged
-// and ignored by the caller.
+// Host-side symbol resolution + call-by-address into the session
+// process. r_dlsym_call(name) resolves the name in the HOST
+// process's loaded images (do_remote_call_stable does
+// dlsym(RTLD_DEFAULT, name) host-side); libraries the host app has
+// not loaded (Security, libsqlite3) therefore measured "missing"
+// even though the DSC address is valid in the target. DSC/shared-
+// cache addresses are identical across processes, so resolving
+// host-side after an explicit dlopen and calling by address works
+// in both deployment models (host app or injected tweak).
+static uint64_t st_host_sym(const char *libPath, const char *sym)
+{
+    void *h = dlopen(libPath, RTLD_NOW);
+    if (!h) {
+        printf("[SCREENTIME] diag: host dlopen failed: %s\n", libPath);
+        return 0;
+    }
+    void *p = dlsym(h, sym);
+    if (!p)
+        printf("[SCREENTIME] diag: host dlsym failed: %s in %s\n",
+               sym, libPath);
+    return (uint64_t)p;
+}
+
+static uint64_t st_call_addr(uint64_t addr, const char *name,
+                             uint64_t a0, uint64_t a1, uint64_t a2,
+                             uint64_t a3, uint64_t a4, uint64_t a5,
+                             uint64_t a6, uint64_t a7)
+{
+    return do_remote_call_stable_addr(R_TIMEOUT, addr, name,
+                                      a0, a1, a2, a3, a4, a5, a6, a7);
+}
+
+// Open the settings store read-only via libsqlite3 and log its
+// schema (table/column names, blob lengths, short text prefixes).
+// Symbols are resolved HOST-side (dlopen+dlsym in this process)
+// and called by address into the session process: the name-based
+// r_dlsym_call resolves in the host process's already-loaded
+// images, which is why SecItemCopyMatching/sqlite3_* measured
+// "missing" before (DSC addresses are process-independent, so a
+// host-resolved address is valid in the target too). Diagnostic
+// only: no writes, no daemon calls. Any failure is logged and
+// ignored by the caller.
 static void st_coredata_schema_probe(const char *dbPath)
 {
     if (!dbPath || !dbPath[0]) return;
-    uint64_t libPath = r_alloc_str("/usr/lib/libsqlite3.dylib");
-    uint64_t handle = libPath
-        ? r_dlsym_call(R_TIMEOUT, "dlopen", libPath, 2, 0, 0, 0, 0, 0, 0)
-        : 0;
-    if (libPath) r_free(libPath);
-    printf("[SCREENTIME] diag: coredata probe: libsqlite3 handle=0x%llx "
-           "db=%s\n", (unsigned long long)handle, dbPath);
+    // Make sure the target session has libsqlite3 loaded.
+    uint64_t tlib = r_alloc_str("/usr/lib/libsqlite3.dylib");
+    if (tlib) {
+        r_dlsym_call(R_TIMEOUT, "dlopen", tlib, 2, 0, 0, 0, 0, 0, 0);
+        r_free(tlib);
+    }
+    uint64_t s_open = st_host_sym("/usr/lib/libsqlite3.dylib",
+                                  "sqlite3_open_v2");
+    uint64_t s_prepare = st_host_sym("/usr/lib/libsqlite3.dylib",
+                                     "sqlite3_prepare_v2");
+    uint64_t s_step = st_host_sym("/usr/lib/libsqlite3.dylib",
+                                  "sqlite3_step");
+    uint64_t s_finalize = st_host_sym("/usr/lib/libsqlite3.dylib",
+                                      "sqlite3_finalize");
+    uint64_t s_close = st_host_sym("/usr/lib/libsqlite3.dylib",
+                                   "sqlite3_close");
+    uint64_t s_colcount = st_host_sym("/usr/lib/libsqlite3.dylib",
+                                      "sqlite3_column_count");
+    uint64_t s_colname = st_host_sym("/usr/lib/libsqlite3.dylib",
+                                     "sqlite3_column_name");
+    uint64_t s_coltext = st_host_sym("/usr/lib/libsqlite3.dylib",
+                                     "sqlite3_column_text");
+    uint64_t s_coltype = st_host_sym("/usr/lib/libsqlite3.dylib",
+                                     "sqlite3_column_type");
+    uint64_t s_colbytes = st_host_sym("/usr/lib/libsqlite3.dylib",
+                                      "sqlite3_column_bytes");
+    uint64_t s_errmsg = st_host_sym("/usr/lib/libsqlite3.dylib",
+                                    "sqlite3_errmsg");
+    printf("[SCREENTIME] diag: coredata probe: sqlite syms %llx %llx "
+           "%llx %llx %llx %llx db=%s\n",
+           (unsigned long long)s_open, (unsigned long long)s_prepare,
+           (unsigned long long)s_step, (unsigned long long)s_coltext,
+           (unsigned long long)s_errmsg, (unsigned long long)s_colcount,
+           dbPath);
+    if (!s_open || !s_prepare || !s_step || !s_finalize || !s_close ||
+        !s_colcount || !s_colname || !s_coltext || !s_coltype ||
+        !s_colbytes) {
+        printf("[SCREENTIME] diag: coredata probe: host resolve of "
+               "libsqlite3 symbols failed; skipping\n");
+        return;
+    }
     uint64_t dbSlot = r_dlsym_call(R_TIMEOUT, "calloc", 1, 8,
                                    0, 0, 0, 0, 0, 0);
     if (!dbSlot) return;
@@ -2974,15 +3075,24 @@ static void st_coredata_schema_probe(const char *dbPath)
     remote_write(dbSlot, &sentinel, sizeof(sentinel));
     uint64_t fnPtr = r_alloc_str(dbPath);
     // SQLITE_OPEN_READONLY = 0x1
-    r_dlsym_call(R_TIMEOUT, "sqlite3_open_v2", fnPtr, dbSlot, 1,
-                 0, 0, 0, 0, 0);
+    int orc = (int)(int32_t)st_call_addr(s_open, "sqlite3_open_v2",
+                                         fnPtr, dbSlot, 1, 0, 0, 0, 0, 0);
     if (fnPtr) r_free(fnPtr);
     uint64_t db = remote_read64(dbSlot);
-    if (db == sentinel || !db) {
-        printf("[SCREENTIME] diag: coredata probe: sqlite3_open_v2 "
-               "unavailable/failed (symbol not in SpringBoard scope?)\n");
+    if (db == sentinel) db = 0;
+    printf("[SCREENTIME] diag: coredata probe: open rc=%d db=0x%llx\n",
+           orc, (unsigned long long)db);
+    if (!db) {
         r_dlsym_call(R_TIMEOUT, "free", dbSlot, 0, 0, 0, 0, 0, 0, 0);
         return;
+    }
+    if (orc != 0 && s_errmsg) {
+        char em[160] = {0};
+        uint64_t ep = st_call_addr(s_errmsg, "sqlite3_errmsg", db,
+                                   0, 0, 0, 0, 0, 0, 0);
+        if (ep) st_remote_cstr(ep, em, sizeof(em));
+        printf("[SCREENTIME] diag: coredata probe: open errmsg: %s\n",
+               em);
     }
     char tables[16][64];
     int tableCount = 0;
@@ -2994,26 +3104,36 @@ static void st_coredata_schema_probe(const char *dbPath)
             "SELECT type,name,tbl_name,sql FROM sqlite_master "
             "ORDER BY name");
         if (stmtSlot) remote_write(stmtSlot, &sentinel, sizeof(sentinel));
-        int rc = (int)(int32_t)r_dlsym_call(R_TIMEOUT,
-            "sqlite3_prepare_v2", db, sqlPtr, (uint64_t)-1, stmtSlot,
-            0, 0, 0, 0, 0);
+        int rc = stmtSlot ? (int)(int32_t)st_call_addr(
+            s_prepare, "sqlite3_prepare_v2", db, sqlPtr, (uint64_t)-1,
+            stmtSlot, 0, 0, 0, 0) : -1;
         if (sqlPtr) r_free(sqlPtr);
-        uint64_t stmt = remote_read64(stmtSlot);
-        if (rc == 0 && stmt && stmt != sentinel) {
+        uint64_t stmt = stmtSlot ? remote_read64(stmtSlot) : 0;
+        if (rc != 0 || !stmt || stmt == sentinel) {
+            char em[160] = {0};
+            if (s_errmsg) {
+                uint64_t ep = st_call_addr(s_errmsg, "sqlite3_errmsg",
+                                           db, 0, 0, 0, 0, 0, 0, 0);
+                if (ep) st_remote_cstr(ep, em, sizeof(em));
+            }
+            printf("[SCREENTIME] diag: coredata probe: schema prepare "
+                   "rc=%d: %s (not-a-database means the store file is "
+                   "encrypted, e.g. Poirot, not plain SQLite)\n", rc, em);
+        } else {
             int rows = 0;
             while (rows < 200) {
-                int step = (int)(int32_t)r_dlsym_call(R_TIMEOUT,
+                int step = (int)(int32_t)st_call_addr(s_step,
                     "sqlite3_step", stmt, 0, 0, 0, 0, 0, 0, 0);
                 if (step != 100) break;
                 char type[32] = {0}, name[128] = {0}, tbl[128] = {0};
                 char sqltxt[512] = {0};
-                uint64_t c0 = r_dlsym_call(R_TIMEOUT,
+                uint64_t c0 = st_call_addr(s_coltext,
                     "sqlite3_column_text", stmt, 0, 0, 0, 0, 0, 0, 0);
-                uint64_t c1 = r_dlsym_call(R_TIMEOUT,
+                uint64_t c1 = st_call_addr(s_coltext,
                     "sqlite3_column_text", stmt, 1, 0, 0, 0, 0, 0, 0);
-                uint64_t c2 = r_dlsym_call(R_TIMEOUT,
+                uint64_t c2 = st_call_addr(s_coltext,
                     "sqlite3_column_text", stmt, 2, 0, 0, 0, 0, 0, 0);
-                uint64_t c3 = r_dlsym_call(R_TIMEOUT,
+                uint64_t c3 = st_call_addr(s_coltext,
                     "sqlite3_column_text", stmt, 3, 0, 0, 0, 0, 0, 0);
                 if (c0) st_remote_cstr(c0, type, sizeof(type));
                 if (c1) st_remote_cstr(c1, name, sizeof(name));
@@ -3030,10 +3150,11 @@ static void st_coredata_schema_probe(const char *dbPath)
                              sizeof(tables[0]), "%s", name);
                 rows++;
             }
-            r_dlsym_call(R_TIMEOUT, "sqlite3_finalize", stmt,
+            st_call_addr(s_finalize, "sqlite3_finalize", stmt,
                          0, 0, 0, 0, 0, 0, 0);
         }
-        r_dlsym_call(R_TIMEOUT, "free", stmtSlot, 0, 0, 0, 0, 0, 0, 0);
+        if (stmtSlot)
+            r_dlsym_call(R_TIMEOUT, "free", stmtSlot, 0, 0, 0, 0, 0, 0, 0);
     }
     // First rows of interesting tables: column names + types/lengths
     // (blob contents are NOT logged, only lengths; text truncated).
@@ -3046,9 +3167,9 @@ static void st_coredata_schema_probe(const char *dbPath)
         if (!stmtSlot) continue;
         uint64_t sqlPtr = r_alloc_str(sql);
         remote_write(stmtSlot, &sentinel, sizeof(sentinel));
-        int rc = (int)(int32_t)r_dlsym_call(R_TIMEOUT,
+        int rc = (int)(int32_t)st_call_addr(s_prepare,
             "sqlite3_prepare_v2", db, sqlPtr, (uint64_t)-1, stmtSlot,
-            0, 0, 0, 0, 0);
+            0, 0, 0, 0);
         if (sqlPtr) r_free(sqlPtr);
         uint64_t stmt = remote_read64(stmtSlot);
         if (rc != 0 || !stmt || stmt == sentinel) {
@@ -3057,36 +3178,36 @@ static void st_coredata_schema_probe(const char *dbPath)
             r_dlsym_call(R_TIMEOUT, "free", stmtSlot, 0, 0, 0, 0, 0, 0, 0);
             continue;
         }
-        int cols = (int)(int32_t)r_dlsym_call(R_TIMEOUT,
+        int cols = (int)(int32_t)st_call_addr(s_colcount,
             "sqlite3_column_count", stmt, 0, 0, 0, 0, 0, 0, 0);
         printf("[SCREENTIME] diag: schema rows %s cols=%d:", tables[t],
                cols);
         for (int ci = 0; ci < cols && ci < 32; ci++) {
             char cn[96] = {0};
-            uint64_t np = r_dlsym_call(R_TIMEOUT, "sqlite3_column_name",
+            uint64_t np = st_call_addr(s_colname, "sqlite3_column_name",
                                        stmt, (uint64_t)(uint32_t)ci,
-                                       0, 0, 0, 0, 0, 0);
+                                       0, 0, 0, 0, 0);
             if (np) st_remote_cstr(np, cn, sizeof(cn));
             printf(" %s", cn);
         }
         printf("\n");
         int rows = 0;
         while (rows < 3) {
-            int step = (int)(int32_t)r_dlsym_call(R_TIMEOUT,
+            int step = (int)(int32_t)st_call_addr(s_step,
                 "sqlite3_step", stmt, 0, 0, 0, 0, 0, 0, 0);
             if (step != 100) break;
             printf("[SCREENTIME] diag: schema %s row%d:", tables[t], rows);
             for (int ci = 0; ci < cols && ci < 32; ci++) {
-                int ctype = (int)(int32_t)r_dlsym_call(R_TIMEOUT,
+                int ctype = (int)(int32_t)st_call_addr(s_coltype,
                     "sqlite3_column_type", stmt, (uint64_t)(uint32_t)ci,
-                    0, 0, 0, 0, 0, 0);
-                int cbytes = (int)(int32_t)r_dlsym_call(R_TIMEOUT,
+                    0, 0, 0, 0, 0);
+                int cbytes = (int)(int32_t)st_call_addr(s_colbytes,
                     "sqlite3_column_bytes", stmt, (uint64_t)(uint32_t)ci,
-                    0, 0, 0, 0, 0, 0);
+                    0, 0, 0, 0, 0);
                 printf(" [t%d len%d", ctype, cbytes);
                 if (ctype == 3) { // TEXT: short prefix only
                     char tv[96] = {0};
-                    uint64_t tp = r_dlsym_call(R_TIMEOUT,
+                    uint64_t tp = st_call_addr(s_coltext,
                         "sqlite3_column_text", stmt,
                         (uint64_t)(uint32_t)ci, 0, 0, 0, 0, 0, 0);
                     if (tp) st_remote_cstr(tp, tv, sizeof(tv));
@@ -3097,11 +3218,11 @@ static void st_coredata_schema_probe(const char *dbPath)
             printf("\n");
             rows++;
         }
-        r_dlsym_call(R_TIMEOUT, "sqlite3_finalize", stmt,
+        st_call_addr(s_finalize, "sqlite3_finalize", stmt,
                      0, 0, 0, 0, 0, 0, 0);
         r_dlsym_call(R_TIMEOUT, "free", stmtSlot, 0, 0, 0, 0, 0, 0, 0);
     }
-    r_dlsym_call(R_TIMEOUT, "sqlite3_close", db, 0, 0, 0, 0, 0, 0, 0);
+    st_call_addr(s_close, "sqlite3_close", db, 0, 0, 0, 0, 0, 0, 0);
     r_dlsym_call(R_TIMEOUT, "free", dbSlot, 0, 0, 0, 0, 0, 0, 0);
 }
 
@@ -3795,8 +3916,17 @@ static int st_keychain_probe(const char *accessGroup, char *stored,
     // leaves the sentinel and is reported as -999, never as success.
     uint64_t sentinel = 0x5ec17e57c0ffee11ULL;
     remote_write(slot, &sentinel, sizeof(sentinel));
-    int status = (int)(int32_t)r_dlsym_call(R_TIMEOUT,
-        "SecItemCopyMatching", query, slot, 0, 0, 0, 0, 0, 0);
+    uint64_t secSym = st_host_sym(
+        "/System/Library/Frameworks/Security.framework/Security",
+        "SecItemCopyMatching");
+    int status = -999;
+    if (secSym) {
+        status = (int)(int32_t)st_call_addr(secSym,
+            "SecItemCopyMatching", query, slot, 0, 0, 0, 0, 0, 0);
+    } else {
+        printf("[SCREENTIME] diag: keychain direct: host resolve of "
+               "SecItemCopyMatching failed (dlopen/dlsym)\n");
+    }
     uint64_t data = remote_read64(slot);
     if (data == sentinel) { data = 0; status = -999; }
     r_dlsym_call(R_TIMEOUT, "free", slot, 0, 0, 0, 0, 0, 0, 0);
