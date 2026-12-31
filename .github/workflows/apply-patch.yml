@@ -1,0 +1,28 @@
+name: apply-patch
+on:
+  push:
+    branches: [queue-ui-rewire]
+    paths: ['.apply-patch/**']
+permissions:
+  contents: write
+concurrency: apply-patch
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: queue-ui-rewire
+          fetch-depth: 0
+      - name: Apply patch
+        run: |
+          set -e
+          git config user.name 'Cyanide (Muse)'
+          git config user.email 'noreply@users.noreply.github.com'
+          if [ ! -f .apply-patch/change.patch ]; then echo 'no patch yet'; exit 0; fi
+          if git apply --reverse --check .apply-patch/change.patch 2>/dev/null; then echo 'already applied'; exit 0; fi
+          git apply .apply-patch/change.patch
+          rm -rf .apply-patch .github/workflows/apply-patch.yml
+          git add -A
+          git commit -m "iphone tuning: Stage Manager geometry, network values, Screen Time verify"
+          git push origin HEAD:queue-ui-rewire
