@@ -1,0 +1,88 @@
+From 0c2a8d8d55b501a8359a3207f772132398862492 Mon Sep 17 00:00:00 2001
+From: Cyanide dev <dev@localhost>
+Date: Thu, 31 Dec 2026 10:04:58 +0900
+Subject: [PATCH] network: Full5G sets Allow More Data on 5G, probes RAT
+ selectors
+
+---
+ Cyanide/tweaks/network_tweak.m | 49 +++++++++++++++++++++++++++++++---
+ 1 file changed, 46 insertions(+), 3 deletions(-)
+
+diff --git a/Cyanide/tweaks/network_tweak.m b/Cyanide/tweaks/network_tweak.m
+index b3657aa..0ad81b5 100644
+--- a/Cyanide/tweaks/network_tweak.m
++++ b/Cyanide/tweaks/network_tweak.m
+@@ -340,6 +340,32 @@ bool network_tweak_in_session(NetworkAction action)
+     net_log_obj("supports5GStandalone", supSA);
+     printf("[NETWORK] dataModes low=%d smart=%d save=%d highSupported=%d\n",
+            low, smart, save, high);
++    // Full 5G is gated by settings the carrier/device must
++    // recognize, not by sysctls: 5G On (smart off), Allow More
++    // Data on 5G (high data mode), 5G Standalone. High mode was
++    // only ever READ (isHighDataModeSupported) and never set, so
++    // Full5G could report ok while Data Mode stayed Standard.
++    // Probe the setter/getter spellings on the live client; only
++    // a responding selector is ever called.
++    static const char *kHighSetters[] = {
++        "setHighDataMode:enable:", "setHighDataMode:enabled:",
++        "setHighDataModeEnabled:context:", NULL };
++    static const char *kHighGetters[] = {
++        "highDataMode:error:", "isHighDataModeEnabled:error:",
++        "highDataModeEnabled:error:", NULL };
++    static const char *kRatSelectors[] = {
++        "getRatSelection:error:", "ratSelection:error:",
++        "getPreferredRat:error:", "preferredNetworkType:error:",
++        "getNetworkSelectionMode:error:", NULL };
++    for (int i = 0; kHighSetters[i]; i++)
++        printf("[NETWORK] highSetter %s responds=%d\n",
++               kHighSetters[i], r_responds(client, kHighSetters[i]));
++    for (int i = 0; kHighGetters[i]; i++)
++        printf("[NETWORK] highGetter %s responds=%d\n",
++               kHighGetters[i], r_responds(client, kHighGetters[i]));
++    for (int i = 0; kRatSelectors[i]; i++)
++        printf("[NETWORK] ratSelector %s responds=%d\n",
++               kRatSelectors[i], r_responds(client, kRatSelectors[i]));
+ 
+     uint64_t tether = net_ct_get_obj(client, "getTetheringStatusSync:", 0);
+     if (tether) {
+@@ -377,6 +403,18 @@ bool network_tweak_in_session(NetworkAction action)
+         bool c = net_ct_set_bool(client, "setSmartDataMode:enable:", ctx, false);
+         bool e = net_ct_set_bool(client, "setSupports5GStandalone:enabled:",
+                                  ctx, true);
++        // Allow More Data on 5G: try the responding high-mode
++        // setter spelling only. highSupported=0 means the carrier
++        // plan/bundle does not offer it; that is reported, not
++        // silently counted as success.
++        bool highSet = false, highTried = false;
++        for (int i = 0; kHighSetters[i] && !highSet; i++) {
++            if (!r_responds(client, kHighSetters[i])) continue;
++            highTried = true;
++            highSet = net_ct_set_bool(client, kHighSetters[i], ctx, true);
++        }
++        printf("[NETWORK] highDataMode supported=%d setterTried=%d setOk=%d\n",
++               high, highTried, highSet);
+         int low2 = net_ct_get_bool(client, "lowDataMode:error:", ctx);
+         int smart2 = net_ct_get_bool(client, "smartDataMode:error:", ctx);
+         int save2 = net_ct_get_bool(client, "saveDataMode:error:", ctx);
+@@ -385,10 +423,15 @@ bool network_tweak_in_session(NetworkAction action)
+         net_log_obj("supports5GStandaloneAfter", sa2);
+         // SA setter result is part of the verdict now; it used to be
+         // logged only, so Full5G reported success with SA refused.
+-        ok = a && b && c && e && low2 == 0 && smart2 == 0 && save2 == 0;
++        // High mode counts only when the carrier offers it; if
++        // supported but no setter took, Full5G is not full.
++        ok = a && b && c && e && low2 == 0 && smart2 == 0 && save2 == 0
++             && (high != 1 || highSet);
+         printf("[NETWORK] full5g verdict low=%d smart=%d save=%d "
+-               "saSetOk=%d ok=%d (carrier speed unverified)\n",
+-               low2, smart2, save2, e, ok);
++               "saSetOk=%d highSupported=%d highSetOk=%d ok=%d "
++               "(5G On + Allow More Data + SA; carrier recognition/"
++               "speed unverified)\n",
++               low2, smart2, save2, e, high, highSet, ok);
+         return ok;
+     }
+ 
+-- 
+2.43.0
+
