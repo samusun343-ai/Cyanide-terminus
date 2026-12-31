@@ -1,0 +1,1017 @@
+From fe0217fe5a343cc2b50256542a11a338771a0f42 Mon Sep 17 00:00:00 2001
+From: Cyanide dev <dev@localhost>
+Date: Thu, 31 Dec 2026 10:48:47 +0000
+Subject: [PATCH] sb_internal PTDefaults restore, also-writes, camera twins,
+ one-way honesty
+
+---
+ Cyanide/LaraViewController.m                  |  20 ++-
+ Cyanide/tweaks/camera_hidden.h                |   3 +
+ Cyanide/tweaks/camera_hidden.m                |  80 ++++++++---
+ Cyanide/tweaks/darksword_ota.h                |   4 +
+ Cyanide/tweaks/darksword_ota.m                |   9 ++
+ Cyanide/tweaks/lara_tools.h                   |  12 +-
+ Cyanide/tweaks/lara_tools.m                   | 127 ++++++++++++++++-
+ Cyanide/tweaks/livewp.m                       |  48 ++++++-
+ Cyanide/tweaks/lockglyph.m                    |  17 +++
+ Cyanide/tweaks/mascot.m                       |  33 ++++-
+ Cyanide/tweaks/sb_internal_settings.m         | 130 ++++++++++++++++--
+ Cyanide/tweaks/test_recipes.h                 |   5 +
+ Cyanide/tweaks/test_recipes.m                 |  13 +-
+ .../overnight-a6-a10/test_overnight_a6_a10.py | 126 +++++++++++++++++
+ 14 files changed, 576 insertions(+), 51 deletions(-)
+ create mode 100644 tests/overnight-a6-a10/test_overnight_a6_a10.py
+
+diff --git a/Cyanide/LaraViewController.m b/Cyanide/LaraViewController.m
+index 8a08d3d..0ee8024 100644
+--- a/Cyanide/LaraViewController.m
++++ b/Cyanide/LaraViewController.m
+@@ -463,7 +463,7 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
+     switch (self.tool) {
+         case LaraToolPerformanceHUD: return kLaraHUDModeCount;
+         case LaraToolDebugOverlay:
+-        case LaraToolUpsideDown:     return 1;
++        case LaraToolUpsideDown:     return 2;   // Enable, Disable
+         case LaraToolFonts:          return section == 0 ? (NSInteger)self.fonts.count + 1 : FontOWTargetCount;
+         case LaraToolSpringBoard: {
+             if (section == 0) return 3;   // Apply, Reset All, Apply with Tweaks
+@@ -509,10 +509,10 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
+             about = @"Core Animation's frame-rate and GPU overlay. Stays on until you turn it off or restart the device.";
+             break;
+         case LaraToolDebugOverlay:
+-            about = @"Apple's internal UIKit inspector. After enabling, double-tap the status bar to open it. Lasts until the next respring.";
++            about = @"Apple's internal UIKit inspector. After enabling, double-tap the status bar to open it. Disable removes the gesture and overlay; a respring also clears it.";
+             break;
+         case LaraToolUpsideDown:
+-            about = @"Lets the Home Screen and Lock Screen rotate to portrait upside down. Lasts until the next respring.";
++            about = @"Lets the Home Screen and Lock Screen rotate to portrait upside down. Disable restores the original behaviour; a respring also clears it.";
+             break;
+         case LaraToolHiddenSettings:
+             about = @"Hidden iOS preferences. Most take effect after a respring and stay until you turn them off.";
+@@ -557,11 +557,11 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
+             break;
+         }
+         case LaraToolDebugOverlay:
+-            c.text = @"Enable Debug Overlay";
++            c.text = indexPath.row == 0 ? @"Enable Debug Overlay" : @"Disable Debug Overlay";
+             c.textProperties.color = self.busy ? UIColor.secondaryLabelColor : UIColor.systemBlueColor;
+             break;
+         case LaraToolUpsideDown:
+-            c.text = @"Enable Upside Down";
++            c.text = indexPath.row == 0 ? @"Enable Upside Down" : @"Disable Upside Down";
+             c.textProperties.color = self.busy ? UIColor.secondaryLabelColor : UIColor.systemBlueColor;
+             break;
+         case LaraToolFonts: {
+@@ -747,12 +747,22 @@ static const NSInteger kLaraHUDModeCount = sizeof(kLaraHUDModes) / sizeof(kLaraH
+             break;
+         }
+         case LaraToolDebugOverlay: {
++            if (indexPath.row == 1) {
++                [self runNamed:@"Disabling" work:^BOOL{ return lara_debug_overlay_disable_in_session(); }
++                          done:^(BOOL ok) { if (ok) weakSelf.status = @"Disabled."; }];
++                break;
++            }
+             CGRect screen = self.view.window.windowScene.screen.bounds;   // UIKit: read here, on main
+             [self runNamed:@"Enabling" work:^BOOL{ return lara_debug_overlay_enable_in_session(screen); }
+                       done:^(BOOL ok) { if (ok) weakSelf.status = @"Enabled. Double-tap the status bar."; }];
+             break;
+         }
+         case LaraToolUpsideDown: {
++            if (indexPath.row == 1) {
++                [self runNamed:@"Disabling" work:^BOOL{ return lara_upside_down_disable_in_session(); }
++                          done:^(BOOL ok) { if (ok) weakSelf.status = @"Disabled."; }];
++                break;
++            }
+             [self runNamed:@"Enabling" work:^BOOL{ return lara_upside_down_enable_in_session(); }
+                       done:^(BOOL ok) { if (ok) weakSelf.status = @"Enabled. Turn the device upside down."; }];
+             break;
+diff --git a/Cyanide/tweaks/camera_hidden.h b/Cyanide/tweaks/camera_hidden.h
+index de1ae88..3448826 100644
+--- a/Cyanide/tweaks/camera_hidden.h
++++ b/Cyanide/tweaks/camera_hidden.h
+@@ -45,6 +45,9 @@ NSDictionary<NSString *, NSNumber *> *cam_hidden_read(void);
+ 
+ // Toggle one key, saving the original value first. Turning off
+ // restores the original (or removes the key). Readback verified.
++// Histogram, Front+Rear video and Intelligence mode each have a
++// user-preference/feature-development twin pair: toggling either
++// row writes both keys together, each with its own saved original.
+ // Logs [CAMHIDDEN] lines. Blocking; off the main thread.
+ BOOL cam_hidden_set(NSString *key, BOOL on);
+ 
+diff --git a/Cyanide/tweaks/camera_hidden.m b/Cyanide/tweaks/camera_hidden.m
+index 1714ca2..3172167 100644
+--- a/Cyanide/tweaks/camera_hidden.m
++++ b/Cyanide/tweaks/camera_hidden.m
+@@ -26,9 +26,9 @@ static NSString * const kCAMOriginals = @"CameraHiddenOriginals";
+ // styles) are deliberately not guessed at.
+ static const CAMHiddenKey kKeys[] = {
+     { "Histogram", "CAMUserPreferenceEnableHistogram",
+-      "Histogram overlay. Capability: histogramSupported." },
++      "Histogram overlay. Capability: histogramSupported. Toggled together with its feature-development twin." },
+     { "Histogram (feature development)", "CAMFeatureDevelopmentEnableHistogram",
+-      "Feature-development twin of the histogram switch." },
++      "Feature-development twin of the histogram switch. Toggled together with it." },
+     { "ISO Control", "CAMFeatureDevelopmentAllowISOControl",
+       "Manual ISO control." },
+     { "Manual Focus Control", "CAMFeatureDevelopmentAllowManualFocusControl",
+@@ -52,15 +52,15 @@ static const CAMHiddenKey kKeys[] = {
+     { "Linear DNG Control", "CAMUserPreferenceEnableLinearDNGControl",
+       "Linear DNG (ProRAW) control. Capability-gated." },
+     { "Front + Rear Simultaneous Video", "CAMUserPreferenceEnableFrontRearSimultaneousVideo",
+-      "Dual-camera video. Capability: frontRearSimultaneousVideoSupported." },
++      "Dual-camera video. Capability: frontRearSimultaneousVideoSupported. Toggled together with its feature-development twin." },
+     { "Front + Rear Video (feature development)", "CAMFeatureDevelopmentFrontRearSimultaneousVideo",
+-      "Feature-development twin of dual-camera video." },
++      "Feature-development twin of dual-camera video. Toggled together with it." },
+     { "Front Panorama", "CAMFeatureDevelopmentAllowFrontPanoramaCaptures",
+       "Panorama with the front camera." },
+     { "Intelligence Mode", "CAMFeatureDevelopmentIntelligenceMode",
+-      "Visual Intelligence camera mode. Capability: intelligenceModeSupported + eligibility." },
++      "Visual Intelligence camera mode. Capability: intelligenceModeSupported + eligibility. Toggled together with its user-preference twin." },
+     { "Intelligence Mode (user preference)", "CAMUserPreferenceIntelligenceModeEnabled",
+-      "User-preference twin of Intelligence mode." },
++      "User-preference twin of Intelligence mode. Toggled together with it." },
+     { "Provenance Capture", "CAMFeatureDevelopmentEnableProvenance",
+       "Photo provenance metadata. Capability: provenance supported per lens." },
+     { "Interval Timer Capture", "CAMFeatureDevelopmentIntervalTimerCaptureEnabled",
+@@ -165,6 +165,27 @@ static BOOL cam_write(NSDictionary<NSString *, id> *edits)
+     return YES;
+ }
+ 
++// Twin keys: the same feature has a CAMUserPreference* switch and a
++// CAMFeatureDevelopment* switch, and either alone may not surface
++// it. Toggling one row writes both, in one preference-file change,
++// with each key's own original saved/restored.
++static NSString *cam_twin_key(NSString *key)
++{
++    static NSString *const pairs[][2] = {
++        { @"CAMUserPreferenceEnableHistogram",
++          @"CAMFeatureDevelopmentEnableHistogram" },
++        { @"CAMUserPreferenceEnableFrontRearSimultaneousVideo",
++          @"CAMFeatureDevelopmentFrontRearSimultaneousVideo" },
++        { @"CAMFeatureDevelopmentIntelligenceMode",
++          @"CAMUserPreferenceIntelligenceModeEnabled" },
++    };
++    for (unsigned i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
++        if ([key isEqualToString:pairs[i][0]]) return pairs[i][1];
++        if ([key isEqualToString:pairs[i][1]]) return pairs[i][0];
++    }
++    return nil;
++}
++
+ BOOL cam_hidden_set(NSString *key, BOOL on)
+ {
+     cam_get_access();
+@@ -174,35 +195,54 @@ BOOL cam_hidden_set(NSString *key, BOOL on)
+                  key.UTF8String);
+         return NO;
+     }
+-    if (cam_is_on(plist[key]) == on) {
+-        log_user("[CAMHIDDEN] %s already %s (readback).\n",
+-                 key.UTF8String, on ? "on" : "off");
++    NSString *twin = cam_twin_key(key);
++    NSArray<NSString *> *keys = twin ? @[key, twin] : @[key];
++    BOOL allAlready = YES;
++    for (NSString *k in keys)
++        allAlready = allAlready && cam_is_on(plist[k]) == on;
++    if (allAlready) {
++        log_user("[CAMHIDDEN] %s%s already %s (readback).\n",
++                 key.UTF8String, twin ? " + twin" : "",
++                 on ? "on" : "off");
+         return YES;
+     }
+     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+     NSMutableDictionary *originals =
+         [[d dictionaryForKey:kCAMOriginals] ?: @{} mutableCopy];
+-    id edit;
+-    if (on) {
+-        if (plist[key]) originals[key] = plist[key];
+-        edit = @YES;
+-    } else {
+-        edit = originals[key] ?: NSNull.null;
++    NSMutableDictionary *edits = [NSMutableDictionary dictionary];
++    for (NSString *k in keys) {
++        if (on) {
++            // First capture wins: a twin that was already on keeps
++            // its @YES original, so turning the pair off restores
++            // it instead of removing a pre-existing value.
++            if (plist[k] && !originals[k]) originals[k] = plist[k];
++            edits[k] = @YES;
++        } else {
++            edits[k] = originals[k] ?: NSNull.null;
++        }
+     }
+     // Saved before the change: a crash in between must not lose them.
+     [d setObject:originals forKey:kCAMOriginals];
+     [d synchronize];
+-    BOOL ok = cam_write(@{ key: edit });
++    BOOL ok = cam_write(edits);
+     NSDictionary *now = ok ? cam_load() : nil;
+-    ok = ok && now && cam_is_on(now[key]) == on;
++    ok = ok && now != nil;
++    if (ok) {
++        for (NSString *k in keys)
++            ok = ok && cam_is_on(now[k]) ==
++                       (on ? YES : cam_is_on(originals[k]));
++    }
+     if (ok && !on) {
+-        [originals removeObjectForKey:key];
++        for (NSString *k in keys) [originals removeObjectForKey:k];
+         [d setObject:originals.count ? originals : nil forKey:kCAMOriginals];
+         [d synchronize];
+     }
+-    log_user("[CAMHIDDEN] %s -> %s: %s. Readback proves the file write; "
++    log_user("[CAMHIDDEN] %s%s -> %s: %s. Readback proves the file write; "
+              "whether Camera shows it depends on its capability gate.\n",
+-             key.UTF8String, on ? "on" : "off", ok ? "saved" : "not saved");
++             key.UTF8String,
++             twin ? [[NSString stringWithFormat:@" + twin %@", twin] UTF8String]
++                  : "",
++             on ? "on" : "off", ok ? "saved" : "not saved");
+     return ok;
+ }
+ 
+diff --git a/Cyanide/tweaks/darksword_ota.h b/Cyanide/tweaks/darksword_ota.h
+index f9c81d5..914ffe0 100644
+--- a/Cyanide/tweaks/darksword_ota.h
++++ b/Cyanide/tweaks/darksword_ota.h
+@@ -7,6 +7,10 @@
+ 
+ #import <stdbool.h>
+ 
++// Enable also runs the customer-catalog cleanup
++// (SUQueryCustomerBuilds=YES + MobileGestalt internal-flag clear).
++// Both are one-way: disable does not undo them, and the log labels
++// them as such when they change anything.
+ bool darksword_ota_set_disabled(bool disabled);
+ 
+ // Reads current OTA state from the launchd disabled.plist. Returns:
+diff --git a/Cyanide/tweaks/darksword_ota.m b/Cyanide/tweaks/darksword_ota.m
+index 6a76dd1..b51ee1e 100644
+--- a/Cyanide/tweaks/darksword_ota.m
++++ b/Cyanide/tweaks/darksword_ota.m
+@@ -792,6 +792,12 @@ static bool ota_ensure_customer_catalog_preferences(void)
+     if (changed) {
+         int notifyRet = notify_post("SUPreferencesChangedNotification");
+         printf("[OTA] posted SUPreferencesChangedNotification ret=%d\n", notifyRet);
++        // One-way, labelled as such: SUQueryCustomerBuilds=YES is
++        // written on enable and is not undone on disable (it asks
++        // for customer builds, which is the stock catalog; removing
++        // it again is not part of either direction).
++        log_user("[OTA] SUQueryCustomerBuilds set to YES (one-way: "
++                 "disabling updates does not remove it).\n");
+     }
+     return ok;
+ }
+@@ -960,6 +966,9 @@ static bool ota_clear_internal_mobilegestalt_flags(void)
+     printf("[OTA][MG] internal flag cleanup %s bytes=%lu%s\n",
+            ok ? "ok" : "failed", (unsigned long)outData.length,
+            allCleared ? "" : " (incomplete)");
++    if (ok)
++        log_user("[OTA] MobileGestalt internal flags cleared "
++                 "(one-way: disabling updates does not restore them).\n");
+     return ok && allCleared;
+ }
+ 
+diff --git a/Cyanide/tweaks/lara_tools.h b/Cyanide/tweaks/lara_tools.h
+index 1b15664..08abdae 100644
+--- a/Cyanide/tweaks/lara_tools.h
++++ b/Cyanide/tweaks/lara_tools.h
+@@ -19,14 +19,22 @@ bool lara_perf_hud_set_in_session(int mode);
+ int  lara_perf_hud_get_in_session(void);
+ 
+ // UIKit's internal debug overlay, opened by double-tapping the status bar.
+-// Until the next respring.
++// Until Disable or the next respring.
+ // screenBounds: the screen in points (read on main by the caller); the overlay
+ // window is sized to it, since the bypassed -init no longer sizes it.
+ bool lara_debug_overlay_enable_in_session(CGRect screenBounds);
++// Removes the double-tap recognizer, hides/detaches the overlay window
++// and restores the overlay class's original -init IMP (captured at
++// enable, keyed by SpringBoard pid). False when it was not enabled in
++// this SpringBoard from this app process; a respring clears it anyway.
++bool lara_debug_overlay_disable_in_session(void);
+ 
+ // Lets the Home Screen and Lock Screen rotate to portrait upside down. Until
+-// the next respring.
++// Disable or the next respring.
+ bool lara_upside_down_enable_in_session(void);
++// Restores the five original IMPs captured at enable (pid-keyed as
++// above). False when not enabled in this SpringBoard from here.
++bool lara_upside_down_disable_in_session(void);
+ 
+ // Hidden preference toggles (the "Nugget" keys lara exposes), written through
+ // cfprefsd from SpringBoard into the user preference domains. Most need a
+diff --git a/Cyanide/tweaks/lara_tools.m b/Cyanide/tweaks/lara_tools.m
+index 5c85370..ea7046e 100644
+--- a/Cyanide/tweaks/lara_tools.m
++++ b/Cyanide/tweaks/lara_tools.m
+@@ -82,8 +82,28 @@ static bool lara_set_imp(uint64_t method, uint64_t imp)
+ 
+ #pragma mark - Upside down
+ 
++// Original IMPs captured before the first swap, keyed by SpringBoard
++// pid: IMPs are addresses in that process, so after a respring they
++// are stale and must never be written into the new SpringBoard
++// (which is stock anyway). This is what makes Disable possible
++// without a respring; enable used to be one-way.
++static pid_t g_lara_upside_pid = 0;
++static uint64_t g_lara_upside_orig_imps[5] = {0};
++
+ bool lara_upside_down_enable_in_session(void)
+ {
++    pid_t sbPid = (pid_t)remote_call_current_pid();
++    if (sbPid > 0 && sbPid == g_lara_upside_pid) {
++        printf("[LARA] upside down already enabled in this SpringBoard\n");
++        return true;
++    }
++    if (sbPid <= 0) {
++        // Without the pid the captured IMPs could not be keyed to
++        // this SpringBoard, and enable would be one-way again.
++        printf("[LARA] upside down: SpringBoard pid unknown — nothing changed\n");
++        log_user("[LARA] Upside Down isn't available in this session.\n");
++        return false;
++    }
+     // Targets, and existing methods whose implementation just returns the
+     // constant we need (lara's "gadgets"):
+     //   6    = portrait | portrait upside down (orientation mask)
+@@ -109,15 +129,66 @@ bool lara_upside_down_enable_in_session(void)
+         log_user("[LARA] Upside Down isn't available on this iOS version.\n");
+         return false;
+     }
++    // Capture every original before swapping any of them, so even a
++    // partially applied enable can be fully undone by Disable.
++    uint64_t methods[5] = { home, lock, allowed, mode, supported };
++    for (int i = 0; i < 5; i++) {
++        g_lara_upside_orig_imps[i] = lara_method_imp(methods[i]);
++        if (!g_lara_upside_orig_imps[i]) {
++            printf("[LARA] upside down: original IMP %d unreadable — nothing changed\n", i);
++            log_user("[LARA] Upside Down isn't available on this iOS version.\n");
++            return false;
++        }
++    }
++    g_lara_upside_pid = sbPid;
+     bool ok = lara_set_imp(home, imp6) & lara_set_imp(lock, imp6) & lara_set_imp(allowed, imp1) &
+               lara_set_imp(mode, imp1e) & lara_set_imp(supported, imp1e);
+     printf("[LARA] upside down %s\n", ok ? "enabled" : "partially applied");
+     return ok;
+ }
+ 
++bool lara_upside_down_disable_in_session(void)
++{
++    pid_t sbPid = (pid_t)remote_call_current_pid();
++    if (!g_lara_upside_pid || sbPid != g_lara_upside_pid) {
++        // Never enabled from this app process, or SpringBoard has
++        // restarted since (stock IMPs there; captured ones are stale
++        // addresses and are dropped, never written).
++        g_lara_upside_pid = 0;
++        memset(g_lara_upside_orig_imps, 0, sizeof(g_lara_upside_orig_imps));
++        log_user("[LARA] Upside Down was not enabled in this SpringBoard; "
++                 "nothing to disable (a respring also clears it).\n");
++        return false;
++    }
++    uint64_t allowed   = lara_instance_method("SBTraitsSceneParticipantDelegate", "_isAllowedToHavePortraitUpsideDown");
++    uint64_t home      = lara_instance_method("SBHomeScreenViewController", "supportedInterfaceOrientations");
++    uint64_t lock      = lara_instance_method("SBCoverSheetPrimarySlidingViewController", "supportedInterfaceOrientations");
++    uint64_t mode      = lara_instance_method("SBTraitsSceneParticipantDelegate", "_orientationMode");
++    if (!mode) mode    = lara_instance_method("SBTraitsSceneParticipantDelegate", "_orientationModeForDisplayConfiguration:");
++    uint64_t supported = lara_instance_method("SBTraitsSceneParticipantDelegate", "_supportedOrientations");
++    uint64_t methods[5] = { home, lock, allowed, mode, supported };
++    bool ok = true;
++    for (int i = 0; i < 5; i++)
++        ok = lara_set_imp(methods[i], g_lara_upside_orig_imps[i]) && ok;
++    printf("[LARA] upside down %s\n", ok ? "disabled (original IMPs restored)"
++                                        : "disable partially applied");
++    if (ok) {
++        g_lara_upside_pid = 0;
++        memset(g_lara_upside_orig_imps, 0, sizeof(g_lara_upside_orig_imps));
++    }
++    return ok;
++}
++
+ #pragma mark - UIKit debug overlay
+ 
+ static pid_t g_lara_overlay_pid = 0;   // SpringBoard pid the overlay was enabled in
++// Captured for Disable (same pid-keying rule as upside down): the
++// overlay's original -init IMP, and the overlay/tap/status-bar
++// pointers in that SpringBoard.
++static uint64_t g_lara_overlay_orig_init_imp = 0;
++static uint64_t g_lara_overlay_window = 0;
++static uint64_t g_lara_overlay_tap = 0;
++static uint64_t g_lara_overlay_status_bar = 0;
+ 
+ // Our swap gives the overlay UIWindow's plain -init, which leaves it with a
+ // zero frame (it showed up tiny): size it to the screen explicitly.
+@@ -135,8 +206,12 @@ bool lara_debug_overlay_enable_in_session(CGRect screenBounds)
+     if (sbPid > 0 && sbPid == g_lara_overlay_pid) {
+         // A second gesture recognizer would only double-fire; just resize.
+         uint64_t clsOverlay = r_class("UIDebuggingInformationOverlay");
+-        if (r_is_objc_ptr(clsOverlay))
+-            lara_debug_overlay_size(r_msg2_main(clsOverlay, "overlay", 0, 0, 0, 0), screenBounds);
++        if (r_is_objc_ptr(clsOverlay)) {
++            uint64_t overlay = r_msg2_main(clsOverlay, "overlay", 0, 0, 0, 0);
++            if (r_is_objc_ptr(overlay))
++                r_msg2_main(overlay, "setHidden:", 0, 0, 0, 0);
++            lara_debug_overlay_size(overlay, screenBounds);
++        }
+         printf("[LARA] debug overlay already enabled in this SpringBoard\n");
+         return true;
+     }
+@@ -169,16 +244,20 @@ bool lara_debug_overlay_enable_in_session(CGRect screenBounds)
+     }
+ 
+     // The overlay's -init refuses on customer builds: give it UIWindow's.
+-    if (!lara_set_imp(overlayInit, windowInitImp)) {
++    // Capture the original IMP first so Disable can restore it.
++    uint64_t origInitImp = lara_method_imp(overlayInit);
++    if (!origInitImp || !lara_set_imp(overlayInit, windowInitImp)) {
+         printf("[LARA] debug overlay: init swap failed\n");
+         return false;
+     }
+     uint64_t overlay = r_msg2_main(clsOverlay, "overlay", 0, 0, 0, 0);
+     if (!r_is_objc_ptr(overlay)) {
+         printf("[LARA] debug overlay: +overlay returned nil\n");
++        (void)lara_set_imp(overlayInit, origInitImp);
+         return false;
+     }
+     r_msg2_main(overlay, "setWindowScene:", scene, 0, 0, 0);
++    r_msg2_main(overlay, "setHidden:", 0, 0, 0, 0);
+     lara_debug_overlay_size(overlay, screenBounds);
+ 
+     uint64_t tap = r_msg2_main(clsTap, "alloc", 0, 0, 0, 0);
+@@ -186,15 +265,57 @@ bool lara_debug_overlay_enable_in_session(CGRect screenBounds)
+         ? r_msg2_main(tap, "initWithTarget:action:", target, r_sel("_handleActivationGesture:"), 0, 0) : 0;
+     if (!r_is_objc_ptr(tap)) {
+         printf("[LARA] debug overlay: gesture recognizer alloc failed\n");
++        r_msg2_main(overlay, "setHidden:", 1, 0, 0, 0);
++        r_msg2_main(overlay, "setWindowScene:", 0, 0, 0, 0);
++        (void)lara_set_imp(overlayInit, origInitImp);
+         return false;
+     }
+     r_msg2_main(tap, "setNumberOfTapsRequired:", 2, 0, 0, 0);
+     r_msg2_main(statusBar, "addGestureRecognizer:", tap, 0, 0, 0);
+     g_lara_overlay_pid = sbPid;
++    g_lara_overlay_orig_init_imp = origInitImp;
++    g_lara_overlay_window = overlay;
++    g_lara_overlay_tap = tap;
++    g_lara_overlay_status_bar = statusBar;
+     printf("[LARA] debug overlay enabled (double-tap the status bar)\n");
+     return true;
+ }
+ 
++bool lara_debug_overlay_disable_in_session(void)
++{
++    pid_t sbPid = (pid_t)remote_call_current_pid();
++    if (!g_lara_overlay_pid || sbPid != g_lara_overlay_pid) {
++        g_lara_overlay_pid = 0;
++        g_lara_overlay_orig_init_imp = 0;
++        g_lara_overlay_window = g_lara_overlay_tap = 0;
++        g_lara_overlay_status_bar = 0;
++        log_user("[LARA] Debug Overlay was not enabled in this SpringBoard; "
++                 "nothing to disable (a respring also clears it).\n");
++        return false;
++    }
++    // Remove the double-tap recognizer, hide + detach the overlay
++    // window, and restore the overlay class's original -init.
++    if (r_is_objc_ptr(g_lara_overlay_status_bar) &&
++        r_is_objc_ptr(g_lara_overlay_tap) &&
++        r_responds(g_lara_overlay_status_bar, "removeGestureRecognizer:"))
++        r_msg2_main(g_lara_overlay_status_bar, "removeGestureRecognizer:",
++                    g_lara_overlay_tap, 0, 0, 0);
++    if (r_is_objc_ptr(g_lara_overlay_window)) {
++        r_msg2_main(g_lara_overlay_window, "setHidden:", 1, 0, 0, 0);
++        r_msg2_main(g_lara_overlay_window, "setWindowScene:", 0, 0, 0, 0);
++    }
++    uint64_t overlayInit = lara_instance_method("UIDebuggingInformationOverlay", "init");
++    bool ok = lara_set_imp(overlayInit, g_lara_overlay_orig_init_imp);
++    printf("[LARA] debug overlay %s\n",
++           ok ? "disabled (recognizer removed, window detached, init restored)"
++              : "disabled, but init IMP restore failed");
++    g_lara_overlay_pid = 0;
++    g_lara_overlay_orig_init_imp = 0;
++    g_lara_overlay_window = g_lara_overlay_tap = 0;
++    g_lara_overlay_status_bar = 0;
++    return ok;
++}
++
+ #pragma mark - Hidden preferences
+ 
+ static const LaraPrefToggle kLaraPrefToggles[] = {
+diff --git a/Cyanide/tweaks/livewp.m b/Cyanide/tweaks/livewp.m
+index bbb367a..95d3b6a 100644
+--- a/Cyanide/tweaks/livewp.m
++++ b/Cyanide/tweaks/livewp.m
+@@ -15,6 +15,7 @@
+ #import <Foundation/Foundation.h>
+ #import <UIKit/UIKit.h>
+ #import <stdio.h>
++#import <string.h>
+ #import <time.h>
+ #import <unistd.h>
+ 
+@@ -80,6 +81,20 @@ NSString * const kLiveWPVideoPath = @"LiveWPVideoPath";
+ // MARK: - Forward Declarations
+ // ============================================================================
+ 
++// End-of-item behaviour: with an AVPlayerLooper the looper owns the
++// item end (it queues the next copy), so actionAtItemEnd is left
++// alone. Without a looper (creation failed) the queue player's
++// default Advance would drop the only item and leave a black
++// wallpaper; Pause (AVPlayerActionAtItemEndPause = 1) holds the
++// last frame instead.
++static void livewp_set_action_at_item_end(uint64_t player, uint64_t looper)
++{
++    if (!r_is_objc_ptr(player) || r_is_objc_ptr(looper)) return;
++    if (r_responds(player, "setActionAtItemEnd:"))
++        r_msg2_main(player, "setActionAtItemEnd:", 1, 0, 0, 0);
++    printf("[LIVEWP] no looper: actionAtItemEnd=Pause (last frame held)\n");
++}
++
+ static bool livewp_create_player(NSString *videoPath);
+ static bool livewp_attach_and_play(void);
+ static void livewp_cleanup(void);
+@@ -553,10 +568,11 @@ bool livewp_swap_video_in_session(NSString *videoPath)
+ 
+     // 重建 looper（旧 looper 持有的是旧 item，需要换成新的）
+     uint64_t looperCls = r_class("AVPlayerLooper");
+-    if (r_is_objc_ptr(looperCls)) {
+-        g_livewp_looper = r_msg2_main(looperCls, "playerLooperWithPlayer:templateItem:",
+-                                       g_livewp_player, newItem, 0, 0);
+-    }
++    g_livewp_looper = r_is_objc_ptr(looperCls)
++        ? r_msg2_main(looperCls, "playerLooperWithPlayer:templateItem:",
++                      g_livewp_player, newItem, 0, 0)
++        : 0;
++    livewp_set_action_at_item_end(g_livewp_player, g_livewp_looper);
+     g_livewp_player_item = newItem;
+ 
+     r_msg2_main(g_livewp_player, "play", 0, 0, 0, 0);
+@@ -605,6 +621,29 @@ static uint64_t livewp_make_layer(uint64_t player)
+     }
+     if (r_responds(layer, "setMasksToBounds:"))
+         r_msg2_main(layer, "setMasksToBounds:", 1, 0, 0, 0);
++    // Native contents scale (the layer is not in a view hierarchy, so
++    // nothing sets it for us) and an opaque black background, so a
++    // not-yet-decoded first frame or letterbox gap is black, not
++    // whatever the window behind shows through.
++    uint64_t screenCls = r_class("UIScreen");
++    uint64_t screen = r_is_objc_ptr(screenCls)
++        ? r_msg2_main(screenCls, "mainScreen", 0, 0, 0, 0) : 0;
++    if (r_is_objc_ptr(screen) && r_responds(screen, "scale") &&
++        r_responds(layer, "setContentsScale:")) {
++        double scale = 0;
++        uint64_t bits = r_msg2_main(screen, "scale", 0, 0, 0, 0);
++        memcpy(&scale, &bits, sizeof(scale));
++        if (scale >= 1.0 && scale <= 4.0)
++            r_msg2_main_raw(layer, "setContentsScale:", &scale,
++                            sizeof(scale), NULL, 0, NULL, 0, NULL, 0);
++    }
++    uint64_t colorCls = r_class("UIColor");
++    uint64_t black = r_is_objc_ptr(colorCls)
++        ? r_msg2_main(colorCls, "blackColor", 0, 0, 0, 0) : 0;
++    uint64_t cgBlack = r_is_objc_ptr(black) && r_responds(black, "CGColor")
++        ? r_msg2_main(black, "CGColor", 0, 0, 0, 0) : 0;
++    if (cgBlack && r_responds(layer, "setBackgroundColor:"))
++        r_msg2_main(layer, "setBackgroundColor:", cgBlack, 0, 0, 0);
+     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][make-layer] end ok=1 layer=0x%llx gravityOK=%d total=%llums\n",
+                      layer, r_is_objc_ptr(gravity) ? 1 : 0, livewp_elapsed_ms_since(startUs));
+     return layer;
+@@ -685,6 +724,7 @@ static bool livewp_create_player(NSString *videoPath)
+         : 0;
+     LIVEWP_DEBUG_LOG("[LIVEWP][DEBUG][create] looperCls=0x%llx looper=0x%llx elapsed=%llums\n",
+                      looperCls, looper, livewp_elapsed_ms_since(looperStartUs));
++    livewp_set_action_at_item_end(player, looper);
+ 
+     // 两个 layer：一个给主屏幕，一个给锁屏
+     uint64_t layersStartUs = livewp_now_us();
+diff --git a/Cyanide/tweaks/lockglyph.m b/Cyanide/tweaks/lockglyph.m
+index fca9f7a..d155eb2 100644
+--- a/Cyanide/tweaks/lockglyph.m
++++ b/Cyanide/tweaks/lockglyph.m
+@@ -448,6 +448,12 @@ static uint64_t lg_make_state_view(LGState state, NSString *mediaPath,
+                 r_msg2_main(player, "setMuted:", 1, 0, 0, 0);
+             r_msg2_main(player, "setPreventsDisplaySleepDuringVideoPlayback:",
+                         0, 0, 0, 0);
++            // Loop off: hold the last frame at item end
++            // (AVPlayerActionAtItemEndPause = 1) instead of the
++            // queue player's Advance dropping the only item. Loop
++            // on: the looper below owns the item end.
++            if (!config.loop && r_responds(player, "setActionAtItemEnd:"))
++                r_msg2_main(player, "setActionAtItemEnd:", 1, 0, 0, 0);
+             uint64_t looper = 0;
+             if (config.loop) {
+                 uint64_t looperCls = r_class("AVPlayerLooper");
+@@ -738,6 +744,11 @@ bool lockglyph_apply_in_session(LockGlyphConfig config)
+         r_msg2_main_raw(view, "setAlpha:", &alpha, sizeof(alpha),
+                         NULL, 0, NULL, 0, NULL, 0);
+         r_msg2_main(view, "setUserInteractionEnabled:", 0, 0, 0, 0);
++        // Fixed-size, centred frame: flexible margins on all four
++        // sides (1|4|8|32) keep it centred when the icon view is
++        // resized/rotated, instead of the absolute frame drifting.
++        if (r_responds(view, "setAutoresizingMask:"))
++            r_msg2_main(view, "setAutoresizingMask:", 1 | 4 | 8 | 32, 0, 0, 0);
+         // Video layer must fill the view.
+         if (r_is_objc_ptr(player)) {
+             uint64_t viewLayer = r_msg2_main(view, "layer", 0, 0, 0, 0);
+@@ -814,6 +825,12 @@ bool lockglyph_apply_in_session(LockGlyphConfig config)
+             soundPlayer = r_is_objc_ptr(alloc)
+                 ? r_msg2_main(alloc, "initWithContentsOfURL:error:", url, 0, 0, 0) : 0;
+             if (r_is_objc_ptr(soundPlayer)) {
++                // Explicit full volume (AVAudioPlayer volume is a
++                // float; no volume setting exists in the UI).
++                float volume = 1.0f;
++                if (r_responds(soundPlayer, "setVolume:"))
++                    r_msg2_main_raw(soundPlayer, "setVolume:", &volume,
++                                    sizeof(volume), NULL, 0, NULL, 0, NULL, 0);
+                 r_msg2_main(soundPlayer, "prepareToPlay", 0, 0, 0, 0);
+                 lg_dict_set(state, "soundPlayer", soundPlayer);
+             }
+diff --git a/Cyanide/tweaks/mascot.m b/Cyanide/tweaks/mascot.m
+index 78d45eb..a687657 100644
+--- a/Cyanide/tweaks/mascot.m
++++ b/Cyanide/tweaks/mascot.m
+@@ -1024,6 +1024,14 @@ bool mascot_apply_in_session(MascotConfig config)
+             r_msg2_main(light, "setType:", typeName, 0, 0, 0);
+             r_msg2_main(typeName, "release", 0, 0, 0, 0);
+         }
++        // Explicit white, matching the ambient light's explicit gray:
++        // a user model's scene lighting must not tint our key light.
++        // Intensity stays at the SceneKit default (no confirmed
++        // better value; autoenablesDefaultLighting below is the
++        // fallback if these light nodes fail to build).
++        uint64_t white = m_color(1.0, 1.0, 1.0);
++        if (white && r_responds(light, "setColor:"))
++            r_msg2_main(light, "setColor:", white, 0, 0, 0);
+         r_msg2_main(lightNode, "setLight:", light, 0, 0, 0);
+         m_set_vec3(lightNode, "setPosition:", 1.5, 2, 3);
+         r_msg2_main(rootNode, "addChildNode:", lightNode, 0, 0, 0);
+@@ -1087,12 +1095,25 @@ bool mascot_apply_in_session(MascotConfig config)
+     uint64_t fps = 30;
+     r_msg2_main(view, "setPreferredFramesPerSecond:", fps, 0, 0, 0);
+     r_msg2_main_raw(view, "setAllowsCameraControl:", &no, 1, NULL, 0, NULL, 0, NULL, 0);
+-    // Built-in character has no other camera: make ours the point of view
+-    // instead of relying on SceneKit picking one. A user model may bring
+-    // its own camera, so leave its choice alone there.
+-    if (!userModel && r_is_objc_ptr(cameraNode) &&
+-        r_responds(view, "setPointOfView:"))
+-        r_msg2_main(view, "setPointOfView:", cameraNode, 0, 0, 0);
++    // Default lighting only kicks in when the scene has no lights,
++    // so this is inert while our omni/ambient nodes exist and a
++    // fallback (never a black mascot) if they failed to build.
++    if (r_responds(view, "setAutoenablesDefaultLighting:"))
++        r_msg2_main_raw(view, "setAutoenablesDefaultLighting:", &yes, 1,
++                        NULL, 0, NULL, 0, NULL, 0);
++    // Make the camera node added above the point of view instead of
++    // relying on SceneKit picking one. Built-in character: always
++    // ours. User model: only when the view has no point of view yet
++    // after setScene: (the model brought no camera SceneKit chose),
++    // so a model's own camera choice is never overridden.
++    if (r_is_objc_ptr(cameraNode) && r_responds(view, "setPointOfView:")) {
++        uint64_t currentPOV = r_responds(view, "pointOfView")
++            ? r_msg2_main(view, "pointOfView", 0, 0, 0, 0) : 0;
++        if (!userModel || !r_is_objc_ptr(currentPOV))
++            r_msg2_main(view, "setPointOfView:", cameraNode, 0, 0, 0);
++        printf("[MASCOT] diag: pointOfView userModel=%d hadPOV=%d\n",
++               userModel, r_is_objc_ptr(currentPOV) ? 1 : 0);
++    }
+ 
+     uint64_t windowCls = r_class("UIWindow");
+     uint64_t windowAlloc = r_is_objc_ptr(windowCls) ? r_msg2_main(windowCls, "alloc", 0, 0, 0, 0) : 0;
+diff --git a/Cyanide/tweaks/sb_internal_settings.m b/Cyanide/tweaks/sb_internal_settings.m
+index 9684e1e..6294b49 100644
+--- a/Cyanide/tweaks/sb_internal_settings.m
++++ b/Cyanide/tweaks/sb_internal_settings.m
+@@ -158,6 +158,96 @@ static int sbis_connection_pid(uint64_t connection)
+     return (int)(int64_t)pid;
+ }
+ 
++// PTDefaults keys this file writes on Show (all getter+setter pairs
++// DSC-present in 24A446; remotePrototypingEnabled has a getter only,
++// so it stays probe-only). Originals are captured once, before the
++// first write, into a dictionary associated with UIApplication in
++// SpringBoard, so Hide from a later session can restore them. Hide
++// restores and clears that cache; a respring discards it with the
++// rest of SpringBoard state (the PTDefaults values themselves are
++// defaults-backed, so without Hide they stay as Show left them).
++static const struct { const char *getter; const char *setter; }
++kSBISPTDefaultsKeys[] = {
++    { "prototypeSettingsEnabled", "setPrototypeSettingsEnabled:" },
++    { "activePrototypingEnabled", "setActivePrototypingEnabled:" },
++    { "volumeUpShowsUI", "setVolumeUpShowsUI:" },
++    { "volumeDownShowsUI", "setVolumeDownShowsUI:" },
++    { "ringerSwitchShowsUI", "setRingerSwitchShowsUI:" },
++    { "ringerButtonShowsUI", "setRingerButtonShowsUI:" },
++};
++
++static uint64_t sbis_pt_defaults(void)
++{
++    uint64_t cls = r_class("PTDefaults");
++    uint64_t defaults = r_is_objc_ptr(cls)
++        ? r_msg2_main(cls, "sharedInstance", 0, 0, 0, 0) : 0;
++    return r_is_objc_ptr(defaults) ? defaults : 0;
++}
++
++static void sbis_pt_capture_originals(uint64_t defaults)
++{
++    uint64_t app = sbis_app();
++    if (!app || !r_is_objc_ptr(defaults)) return;
++    if (sbis_assoc_get(app, "cyanideSBInternalPTDefaultsOriginals")) return;
++    uint64_t dictCls = r_class("NSMutableDictionary");
++    uint64_t dict = r_is_objc_ptr(dictCls)
++        ? r_msg2_main(dictCls, "alloc", 0, 0, 0, 0) : 0;
++    dict = r_is_objc_ptr(dict) ? r_msg2_main(dict, "init", 0, 0, 0, 0) : 0;
++    if (!r_is_objc_ptr(dict)) return;
++    uint64_t numCls = r_class("NSNumber");
++    for (unsigned i = 0;
++         i < sizeof(kSBISPTDefaultsKeys) / sizeof(kSBISPTDefaultsKeys[0]);
++         i++) {
++        const char *getter = kSBISPTDefaultsKeys[i].getter;
++        if (!r_responds(defaults, getter) || !r_is_objc_ptr(numCls)) {
++            printf("[SBINTERNAL] diag: PTDefaults %s original unknown "
++                   "(getter missing); Hide cannot restore it\n", getter);
++            continue;
++        }
++        int value = (r_msg2_main(defaults, getter, 0, 0, 0, 0) & 0xff) ? 1 : 0;
++        uint64_t boxed = r_msg2_main(numCls, "numberWithBool:", value, 0, 0, 0);
++        if (r_is_objc_ptr(boxed)) sbis_dict_set(dict, getter, boxed);
++    }
++    sbis_assoc_set(app, "cyanideSBInternalPTDefaultsOriginals", dict);
++    r_msg2_main(dict, "release", 0, 0, 0, 0);
++    printf("[SBINTERNAL] diag: PTDefaults originals captured\n");
++}
++
++static void sbis_pt_restore_originals(void)
++{
++    uint64_t app = sbis_app();
++    uint64_t dict = app
++        ? sbis_assoc_get(app, "cyanideSBInternalPTDefaultsOriginals") : 0;
++    if (!r_is_objc_ptr(dict)) {
++        printf("[SBINTERNAL] hide: no captured PTDefaults originals "
++               "(Show did not write them in this SpringBoard)\n");
++        return;
++    }
++    uint64_t defaults = sbis_pt_defaults();
++    if (r_is_objc_ptr(defaults)) {
++        for (unsigned i = 0;
++             i < sizeof(kSBISPTDefaultsKeys) / sizeof(kSBISPTDefaultsKeys[0]);
++             i++) {
++            const char *getter = kSBISPTDefaultsKeys[i].getter;
++            const char *setter = kSBISPTDefaultsKeys[i].setter;
++            uint64_t boxed = sbis_dict_get(dict, getter);
++            if (!r_is_objc_ptr(boxed) || !r_responds(defaults, setter))
++                continue;
++            int value = (r_msg2_main(boxed, "boolValue", 0, 0, 0, 0) & 0xff)
++                ? 1 : 0;
++            r_msg2_main(defaults, setter, value, 0, 0, 0);
++            int readback = r_responds(defaults, getter)
++                ? ((r_msg2_main(defaults, getter, 0, 0, 0, 0) & 0xff) ? 1 : 0)
++                : -1;
++            printf("[SBINTERNAL] hide: PTDefaults %s restored to %d "
++                   "(readback %d)\n", getter, value, readback);
++        }
++    }
++    // Cache cleared only after the restore attempt, so a later Show
++    // captures fresh originals instead of reusing stale ones.
++    sbis_assoc_set(app, "cyanideSBInternalPTDefaultsOriginals", 0);
++}
++
+ static void sbis_log_gates(uint64_t controller)
+ {
+     uint64_t platformCls = r_class("SBPlatformController");
+@@ -190,15 +280,24 @@ static void sbis_log_gates(uint64_t controller)
+             printf("[SBINTERNAL] diag: PTDefaults %s=%d\n", keys[i], value);
+         }
+         // Enabling the feature is part of the proper route: set the
+-        // same defaults the internal settings UI would set.
+-        const char *setters[] = { "setPrototypeSettingsEnabled:",
+-                                  "setActivePrototypingEnabled:",
+-                                  // setRemotePrototypingEnabled: absent in 24A446 DSC; omitted.
+-                                  "setVolumeUpShowsUI:" };
+-        for (unsigned i = 0; i < sizeof(setters) / sizeof(setters[0]); i++)
+-            if (r_responds(defaults, setters[i]))
+-                r_msg2_main(defaults, setters[i], 1, 0, 0, 0);
+-        printf("[SBINTERNAL] diag: PTDefaults enables set\n");
++        // same defaults the internal settings UI would set. Capture
++        // the originals first (once per SpringBoard) so Hide can
++        // restore them; setRemotePrototypingEnabled: is absent in
++        // the 24A446 DSC and stays unwritten.
++        sbis_pt_capture_originals(defaults);
++        for (unsigned i = 0;
++             i < sizeof(kSBISPTDefaultsKeys) / sizeof(kSBISPTDefaultsKeys[0]);
++             i++) {
++            const char *setter = kSBISPTDefaultsKeys[i].setter;
++            if (r_responds(defaults, setter))
++                r_msg2_main(defaults, setter, 1, 0, 0, 0);
++            const char *getter = kSBISPTDefaultsKeys[i].getter;
++            int readback = r_responds(defaults, getter)
++                ? ((r_msg2_main(defaults, getter, 0, 0, 0, 0) & 0xff) ? 1 : 0)
++                : -1;
++            printf("[SBINTERNAL] diag: PTDefaults %s after set=%d\n",
++                   getter, readback);
++        }
+     }
+     if (r_is_objc_ptr(controller) && r_responds(controller, "_shouldSendEvent:")) {
+         for (uint64_t event = 1; event <= 4; event++) {
+@@ -292,6 +391,11 @@ bool sb_internal_settings_hide_in_session(void)
+             r_msg2_main(controller, "_invalidateRemotePrototypingAssertion",
+                         0, 0, 0, 0);
+     }
++    // Restore the PTDefaults values Show overwrote (prototype/active
++    // enables + the four volume/ringer ShowsUI flags) and clear the
++    // captured-originals cache, whether or not the substitute window
++    // state exists: the proper route writes them too.
++    sbis_pt_restore_originals();
+     uint64_t app = sbis_app();
+     if (!app) return false;
+     uint64_t state = sbis_assoc_get(app, "cyanideSBInternalSettingsState");
+@@ -311,7 +415,13 @@ bool sb_internal_settings_hide_in_session(void)
+ 
+ void sb_internal_settings_forget_remote_state(void)
+ {
+-    // State lives in SpringBoard; nothing app-side to forget.
++    // Deliberately nothing to drop app-side: the window state and the
++    // captured PTDefaults originals live in SpringBoard (associated
++    // with UIApplication), so they survive a session reconnect and
++    // Hide can still restore them. Clearing them here would orphan
++    // the PTDefaults writes Show made. A respring discards both.
++    printf("[SBINTERNAL] forget: no app-side state; SpringBoard state "
++           "kept for Hide/restore\n");
+ }
+ 
+ // PTDomain curation Phase A (read-only): resolve each curated
+diff --git a/Cyanide/tweaks/test_recipes.h b/Cyanide/tweaks/test_recipes.h
+index 709794d..8658e88 100644
+--- a/Cyanide/tweaks/test_recipes.h
++++ b/Cyanide/tweaks/test_recipes.h
+@@ -22,6 +22,11 @@
+ #import <stdbool.h>
+ 
+ // increase=true -> -handleVolumeIncrease, false -> -handleVolumeDecrease.
++// One-way/stateful by design: no per-recipe reset or stop exists.
++// Decrease is each recipe's own volume-down step, not a verified
++// undo (for counter recipes it is the opposite step); stateful
++// effects last until that step undoes them or a respring discards
++// the retained instance. The run log states this every time.
+ bool test_recipe_run_in_session(const char *className, bool increase);
+ 
+ #endif /* test_recipes_h */
+diff --git a/Cyanide/tweaks/test_recipes.m b/Cyanide/tweaks/test_recipes.m
+index cdb7e3e..8b63640 100644
+--- a/Cyanide/tweaks/test_recipes.m
++++ b/Cyanide/tweaks/test_recipes.m
+@@ -90,7 +90,18 @@ bool test_recipe_run_in_session(const char *className, bool increase)
+            className, title[0] ? title : "?", increase ? "increase" : "decrease",
+            reused ? 1 : 0);
+     r_msg2_main(recipe, sel, 0, 0, 0, 0);
+-    log_user("[TESTRECIPE] %s (%s) %s sent.\n", className,
++    // One-way honesty: there is no per-recipe reset/stop. Decrease
++    // is the recipe's own volume-down step — for some recipes it
++    // undoes an increase, for others (battery charge/count) it is
++    // just the opposite step, and which is which is not verified
++    // per recipe, so it is never labelled a reset here. Stateful
++    // effects (forced status-bar hidden, recording overrides) last
++    // until the recipe's own decrease undoes them or a respring
++    // discards the retained instance and its state.
++    log_user("[TESTRECIPE] %s (%s) %s sent. No reset exists for "
++             "recipes: Decrease is the recipe's own step, not a "
++             "verified undo; stateful effects last until then or a "
++             "respring.\n", className,
+              title[0] ? title : "?", increase ? "increase" : "decrease");
+     return true;
+ }
+diff --git a/tests/overnight-a6-a10/test_overnight_a6_a10.py b/tests/overnight-a6-a10/test_overnight_a6_a10.py
+new file mode 100644
+index 0000000..3e818b5
+--- /dev/null
++++ b/tests/overnight-a6-a10/test_overnight_a6_a10.py
+@@ -0,0 +1,126 @@
++#!/usr/bin/env python3
++"""Static checks: overnight-remaining A6/A8/A9/A10.
++
++A6 sb_internal PTDefaults volume/ringer ShowsUI setters + Hide
++restore of captured originals; A8 mascot/livewp/lockglyph
++also-writes; A9 camera twin-key pairing; A10 one-way-write honesty
++(lara restore, test_recipes/ota labelling). Confirmed names only;
++no SettingsViewController/stage_manager edits.
++"""
++import pathlib
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++T = ROOT / "Cyanide/tweaks"
++SB = (T / "sb_internal_settings.m").read_text()
++MASCOT = (T / "mascot.m").read_text()
++LIVEWP = (T / "livewp.m").read_text()
++LOCKGLYPH = (T / "lockglyph.m").read_text()
++CAM = (T / "camera_hidden.m").read_text()
++LARA = (T / "lara_tools.m").read_text()
++LARAVC = (ROOT / "Cyanide/LaraViewController.m").read_text()
++RECIPES = (T / "test_recipes.m").read_text()
++OTA = (T / "darksword_ota.m").read_text()
++
++
++def segment(src, start, end):
++    i = src.index(start)
++    return src[i:src.index(end, i)]
++
++
++# --- A6: all six PTDefaults setters written, originals first ---
++for setter in ("setPrototypeSettingsEnabled:", "setActivePrototypingEnabled:",
++               "setVolumeUpShowsUI:", "setVolumeDownShowsUI:",
++               "setRingerSwitchShowsUI:", "setRingerButtonShowsUI:"):
++    assert f'"{setter}"' in SB, setter
++# remote setter is DSC-absent: never written
++assert '"setRemotePrototypingEnabled:"' not in SB
++gates = segment(SB, "static void sbis_log_gates",
++                "static bool sbis_try_proper_route")
++assert gates.index("sbis_pt_capture_originals(defaults)") \
++    < gates.index("kSBISPTDefaultsKeys[i].setter")
++assert "after set=" in gates  # readback per key
++# capture is once-only (existing cache wins)
++capture = segment(SB, "static void sbis_pt_capture_originals",
++                  "static void sbis_pt_restore_originals")
++assert 'if (sbis_assoc_get(app, "cyanideSBInternalPTDefaultsOriginals")) return;' in capture
++# Hide restores + clears cache, even with no substitute-window state
++hide = segment(SB, "bool sb_internal_settings_hide_in_session(void)",
++               "void sb_internal_settings_forget_remote_state")
++assert "sbis_pt_restore_originals();" in hide
++assert hide.index("sbis_pt_restore_originals();") \
++    < hide.index('sbis_assoc_get(app, "cyanideSBInternalSettingsState")')
++restore = segment(SB, "static void sbis_pt_restore_originals",
++                  "static void sbis_log_gates")
++assert 'sbis_assoc_set(app, "cyanideSBInternalPTDefaultsOriginals", 0)' in restore
++assert "readback" in restore
++# forget deliberately keeps SB state for Hide (documented, logged)
++forget = segment(SB, "void sb_internal_settings_forget_remote_state(void)",
++                 "// PTDomain curation")
++assert "kept for Hide/restore" in forget
++
++# --- A8 mascot: POV (built-in always, user only if none), default
++# lighting fallback, explicit omni colour ---
++assert '"setAutoenablesDefaultLighting:"' in MASCOT
++assert 'r_responds(view, "pointOfView")' in MASCOT
++assert "if (!userModel || !r_is_objc_ptr(currentPOV))" in MASCOT
++assert "m_color(1.0, 1.0, 1.0)" in MASCOT
++
++# --- A8 livewp: muted/masks already there; actionAtItemEnd only
++# without looper, contentsScale + black background on layers ---
++assert '"setMuted:"' in LIVEWP and '"setMasksToBounds:"' in LIVEWP
++helper = segment(LIVEWP, "static void livewp_set_action_at_item_end",
++                 "static bool livewp_create_player")
++assert "r_is_objc_ptr(looper)) return;" in helper
++assert '"setActionAtItemEnd:", 1' in helper  # Pause
++assert LIVEWP.count("livewp_set_action_at_item_end(") == 3  # def + create + swap
++layer = segment(LIVEWP, "static uint64_t livewp_make_layer",
++                "static bool livewp_create_player")
++assert '"setContentsScale:"' in layer
++assert '"blackColor"' in layer and '"setBackgroundColor:"' in layer
++
++# --- A8 lockglyph: autoresizing, actionAtItemEnd loop-off only,
++# sound volume float ---
++assert '"setAutoresizingMask:", 1 | 4 | 8 | 32' in LOCKGLYPH
++assert 'if (!config.loop && r_responds(player, "setActionAtItemEnd:"))' in LOCKGLYPH
++assert "float volume = 1.0f;" in LOCKGLYPH
++assert 'r_responds(soundPlayer, "setVolume:")' in LOCKGLYPH
++
++# --- A9 camera twins paired in one write, per-key originals ---
++for a, b in (("CAMUserPreferenceEnableHistogram",
++              "CAMFeatureDevelopmentEnableHistogram"),
++             ("CAMUserPreferenceEnableFrontRearSimultaneousVideo",
++              "CAMFeatureDevelopmentFrontRearSimultaneousVideo"),
++             ("CAMFeatureDevelopmentIntelligenceMode",
++              "CAMUserPreferenceIntelligenceModeEnabled")):
++    assert a in CAM and b in CAM, (a, b)
++assert CAM.count("Toggled together") >= 6  # both rows of each pair
++camset = segment(CAM, "BOOL cam_hidden_set", "BOOL cam_hidden_restore_all")
++assert "cam_twin_key(key)" in camset
++assert "cam_write(edits)" in camset  # one write for the pair
++assert "if (plist[k] && !originals[k]) originals[k] = plist[k];" in camset
++assert "for (NSString *k in keys) [originals removeObjectForKey:k];" in camset
++
++# --- A10 lara: real restore, pid-keyed, UI disable rows ---
++assert "bool lara_upside_down_disable_in_session(void)" in LARA
++assert "bool lara_debug_overlay_disable_in_session(void)" in LARA
++assert "g_lara_upside_orig_imps[5]" in LARA
++assert "sbPid != g_lara_upside_pid" in LARA
++assert "sbPid != g_lara_overlay_pid" in LARA
++assert '"removeGestureRecognizer:"' in LARA
++# capture before swap in both enables
++up = segment(LARA, "bool lara_upside_down_enable_in_session(void)",
++             "bool lara_upside_down_disable_in_session")
++assert up.index("g_lara_upside_orig_imps[i] = lara_method_imp") \
++    < up.index("lara_set_imp(home, imp6)")
++assert "Disable Debug Overlay" in LARAVC
++assert "Disable Upside Down" in LARAVC
++assert "lara_debug_overlay_disable_in_session()" in LARAVC
++assert "lara_upside_down_disable_in_session()" in LARAVC
++
++# --- A10 test_recipes / ota: labelled one-way, no invented reset ---
++assert "No reset exists" in RECIPES
++assert "not a" in RECIPES and "verified undo" in RECIPES
++assert "SUQueryCustomerBuilds set to YES (one-way" in OTA
++assert "internal flags cleared" in OTA and "(one-way" in OTA
++
++print("overnight-a6-a10 static checks passed")
+-- 
+2.43.0
+
