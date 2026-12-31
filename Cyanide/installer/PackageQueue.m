@@ -48,6 +48,46 @@ static NSString *PackageMissingThemeReason(Package *package)
     return nil;
 }
 
+// Themer and SnowBoard Lite drive the same icon-theme engine and share
+// themer_stop_in_session: applying both lets the second overwrite the
+// first, and disabling either unthems both while the other still reads
+// installed+applied. Refuse to queue one while the other is installed
+// (unless its deactivation is already queued in the same commit) or
+// queued for install.
+static NSString *PackageThemeEngineConflictReason(Package *package,
+                                                  NSArray<Package *> *installs,
+                                                  NSArray<Package *> *uninstalls)
+{
+    NSString *otherID = nil;
+    NSString *otherName = nil;
+    if (PackageIsThemer(package)) {
+        otherID = @"com.darksword.snowboardlite";
+        otherName = @"SnowBoard Lite";
+    } else if (PackageIsSnowBoardLite(package)) {
+        otherID = @"com.darksword.themer";
+        otherName = @"Icon Theme Engine";
+    } else {
+        return nil;
+    }
+    for (Package *other in [PackageCatalog allPackages]) {
+        if (![other.identifier isEqualToString:otherID]) continue;
+        BOOL queuedInstall = NO, queuedUninstall = NO;
+        for (Package *p in installs) {
+            if ([p.identifier isEqualToString:otherID]) queuedInstall = YES;
+        }
+        for (Package *p in uninstalls) {
+            if ([p.identifier isEqualToString:otherID]) queuedUninstall = YES;
+        }
+        if (queuedInstall || (other.isInstalled && !queuedUninstall)) {
+            return [NSString stringWithFormat:
+                @"%@ and %@ share the same icon theme engine and cannot be active at once. Deactivate %@ first.",
+                package.name, otherName, otherName];
+        }
+        return nil;
+    }
+    return nil;
+}
+
 static BOOL PackageCanQueueInstall(Package *package)
 {
     if (package.kind == PackageInstallKindDirectTool) return NO;
@@ -243,6 +283,12 @@ static BOOL PackageShouldAutoQueueForApply(Package *package)
         NSString *themeReason = PackageMissingThemeReason(package);
         if (themeReason.length > 0) {
             if (reason) *reason = themeReason;
+            return NO;
+        }
+        NSString *conflictReason =
+            PackageThemeEngineConflictReason(package, self.installs, self.uninstalls);
+        if (conflictReason.length > 0) {
+            if (reason) *reason = conflictReason;
             return NO;
         }
     }

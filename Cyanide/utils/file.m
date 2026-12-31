@@ -22,14 +22,6 @@
 #include <string.h>
 #include <sys/mman.h>
 
-static bool buffer_is_all_zero(const unsigned char *buf, size_t len) {
-    if (!buf) return false;
-    for (size_t i = 0; i < len; i++) {
-        if (buf[i] != 0) return false;
-    }
-    return true;
-}
-
 uint64_t hide_path(const char* path) {
     uint64_t vnode = get_vnode_for_path_by_open(path);
     if(vnode == -1) {
@@ -80,9 +72,10 @@ uint64_t reveal_path_by_vnode(uint64_t vnode) {
     return 0;
 }
 
-int zero_system_file_page(const char* path, off_t offset) {
-    if (!path || offset < 0) {
-        printf("[%s:%d] Invalid path or offset\n", __FUNCTION__, __LINE__);
+int write_system_file_page(const char* path, off_t offset,
+                           const void* bytes, size_t len) {
+    if (!path || offset < 0 || !bytes || len == 0) {
+        printf("[%s:%d] Invalid path, offset or bytes\n", __FUNCTION__, __LINE__);
         return -1;
     }
 
@@ -103,7 +96,13 @@ int zero_system_file_page(const char* path, off_t offset) {
 
     size_t page_sz = (size_t)getpagesize();
     off_t pageoff = offset & ~((off_t)page_sz - 1);
-    size_t zerolen = page_sz;
+    if (pageoff != offset || len > page_sz) {
+        printf("[%s:%d] Offset %lld not page-aligned or len %zu over a page for %s\n",
+               __FUNCTION__, __LINE__, (long long)offset, len, path);
+        close(fd);
+        return -1;
+    }
+    size_t zerolen = len;
     if (pageoff + (off_t)zerolen > file_sz) {
         zerolen = (size_t)(file_sz - pageoff);
     }
@@ -136,7 +135,7 @@ int zero_system_file_page(const char* path, off_t offset) {
         printf("[%s:%d] mmap(%s) failed: %s\n",
                __FUNCTION__, __LINE__, path, strerror(errno));
     } else {
-        memset(mapped, 0, zerolen);
+        memcpy(mapped, bytes, zerolen);
         if (msync(mapped, zerolen, MS_SYNC) == -1) {
             printf("[%s:%d] msync(%s) failed: %s\n",
                    __FUNCTION__, __LINE__, path, strerror(errno));
@@ -151,11 +150,11 @@ int zero_system_file_page(const char* path, off_t offset) {
                     printf("[%s:%d] verify pread(%s) got %zd/%zu: %s\n",
                            __FUNCTION__, __LINE__, path, got, zerolen,
                            got < 0 ? strerror(errno) : "short read");
-                } else if (!buffer_is_all_zero(verify, zerolen)) {
-                    printf("[%s:%d] verify failed: %s page offset %lld is not all zero after write\n",
+                } else if (memcmp(verify, bytes, zerolen) != 0) {
+                    printf("[%s:%d] verify failed: %s page offset %lld does not match written bytes\n",
                            __FUNCTION__, __LINE__, path, (long long)pageoff);
                 } else {
-                    printf("[ZERO] verified %s page offset %lld is zeroed (%zu bytes)\n",
+                    printf("[ZERO] verified %s page offset %lld written (%zu bytes)\n",
                            path, (long long)pageoff, zerolen);
                     rc = 0;
                 }
@@ -172,5 +171,17 @@ int zero_system_file_page(const char* path, off_t offset) {
     kwrite32(rootvnode_mount + off_mount_mnt_flag, rootvnode_mnt_flag);
 
     close(fd);
+    return rc;
+}
+
+int zero_system_file_page(const char* path, off_t offset) {
+    size_t page_sz = (size_t)getpagesize();
+    unsigned char *zeros = calloc(1, page_sz);
+    if (!zeros) return -1;
+    // Historical callers pass offset 0; keep accepting any offset by
+    // zeroing the page that contains it.
+    off_t pageoff = offset & ~((off_t)page_sz - 1);
+    int rc = write_system_file_page(path, pageoff, zeros, page_sz);
+    free(zeros);
     return rc;
 }

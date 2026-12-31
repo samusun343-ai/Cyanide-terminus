@@ -124,6 +124,7 @@ static const NSInteger kSecNiceBarLite      = SectionNiceBarLite;
 static const NSInteger kSecPowercuff        = SectionPowercuff;
 static const NSInteger kSecDragCoefficient  = SectionDragCoefficient;
 static const NSInteger kSecLayoutExtras     = SectionLayoutExtras;
+static const NSInteger kSecThemer           = SectionThemer;
 static const NSInteger kSecSnowBoardLite    = SectionSnowBoardLite;
 static const NSInteger kSecLiveWP           = SectionLiveWP;
 static const NSInteger kSecLocationSim      = SectionLocationSim;
@@ -307,6 +308,26 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
         locationSim.settingsSection = kSecLocationSim;
         locationSim.experimental = NO;
         locationSim.unstableWarning = @"Beta: requires Apple Maps installed and set up. Changes CoreLocation's active simulation state — may affect time zone, date/time, and other location-tied behavior. Some apps and services prohibit or detect simulated locations. Only use this if you know what you're doing.";
+
+        // Standalone icon theme engine (themer.m). Queue/detail already
+        // special-case com.darksword.themer (theme must be selected first);
+        // without this catalog entry ThemerEnabled could never be set YES
+        // and the engine was only reachable through SnowBoard Lite. The two
+        // share one stop (disabling either unthems all), so PackageQueue
+        // refuses to queue one while the other is installed/queued.
+        Package *themer = [[Package alloc] initWithIdentifier:@"com.darksword.themer"
+                                           name:@"Icon Theme Engine"
+                               shortDescription:@"Per-bundle PNG icon themes"
+                                longDescription:@"Replaces each app icon with a PNG matched on bundle ID, from the bundled iOS 6 theme or a custom theme you import (a folder of <bundleID>.png files, or a binary plist mapping bundle IDs to PNG data).\n\nChoose or import a theme in the tweak's settings first, then activate here to queue it. SnowBoard Lite is the SnowBoard/IconBundles importer for the same engine; the two cannot be active at once, and deactivating either removes the theme.\n\nApplied in memory: a respring undoes it until the next Cyanide run."
+                                        version:version
+                                         author:@"Cyanide"
+                                       category:@"Theming"
+                                     symbolName:@"paintpalette.fill"
+                                           kind:PackageInstallKindToggle
+                                     enabledKey:kSettingsThemerEnabled
+                                          isNew:NO];
+        themer.settingsSection = kSecThemer;
+        themer.unstableWarning = @"Preview: select or import a theme before applying. Cannot run together with SnowBoard Lite.";
 
         Package *snowboardLite = [[Package alloc] initWithIdentifier:@"com.darksword.snowboardlite"
                                            name:@"SnowBoard Lite"
@@ -714,6 +735,7 @@ static const NSInteger kSecControlCenter    = SectionControlCenter;
             fastLockXLite,
 #endif
             locationSim,
+            themer,
             snowboardLite,
             liveWP,
             appSwitcherGrid,

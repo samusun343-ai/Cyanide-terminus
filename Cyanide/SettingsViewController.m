@@ -948,6 +948,15 @@ static NSString * const kSettingsCozyBadgesTextAuto = @"CozyBadgesTextAuto";
 static NSString * const kSettingsCozyBadgesTextReplacement = @"CozyBadgesTextReplacement";
 static NSString * const kSettingsCozyBadgesSingular = @"CozyBadgesSingular";
 static NSString * const kSettingsCozyBadgesPlural = @"CozyBadgesPlural";
+static NSString * const kSettingsCozyBadgesBgRed = @"CozyBadgesBgRed";
+static NSString * const kSettingsCozyBadgesBgGreen = @"CozyBadgesBgGreen";
+static NSString * const kSettingsCozyBadgesBgBlue = @"CozyBadgesBgBlue";
+static NSString * const kSettingsCozyBadgesBgAlphaPct = @"CozyBadgesBgAlphaPct";
+static NSString * const kSettingsCozyBadgesTextRed = @"CozyBadgesTextRed";
+static NSString * const kSettingsCozyBadgesTextGreen = @"CozyBadgesTextGreen";
+static NSString * const kSettingsCozyBadgesTextBlue = @"CozyBadgesTextBlue";
+static NSString * const kSettingsCozyBadgesTextAlphaPct = @"CozyBadgesTextAlphaPct";
+static NSString * const kSettingsCozyBadgesPerAppText = @"CozyBadgesPerAppText";
 static NSString * const kSettingsCozyBadgesCornerRadius = @"CozyBadgesCornerRadius";
 static NSString * const kSettingsCozyBadgesFontSize = @"CozyBadgesFontSize";
 static NSString * const kSettingsSBInternalDomain = @"SBInternalDomain";
@@ -1700,6 +1709,51 @@ static ShyLabelsConfig settings_shylabels_config_from_defaults(NSUserDefaults *d
     config.applyToDock = [d boolForKey:kSettingsShyLabelsApplyToDock];
     return config;
 }
+// Per-app replacement text, one text row: entries separated by ";", each
+// "bundleID=singular|plural" ("{count}" works as in the global text; an
+// empty side falls back to the global text). ";" "|" "=" cannot appear in
+// the replacement text itself. Malformed entries are skipped, not fatal.
+static NSDictionary<NSString *, NSArray<NSString *> *> *
+settings_cozybadges_per_app_text(NSString *raw)
+{
+    if (raw.length == 0) return nil;
+    NSMutableDictionary<NSString *, NSArray<NSString *> *> *out =
+        [NSMutableDictionary dictionary];
+    NSCharacterSet *ws = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    for (NSString *entry in [raw componentsSeparatedByString:@";"]) {
+        if (out.count >= 64) break;
+        NSRange eq = [entry rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        NSString *bundleID = [[entry substringToIndex:eq.location]
+            stringByTrimmingCharactersInSet:ws];
+        if (bundleID.length == 0 ||
+            [bundleID rangeOfCharacterFromSet:ws].location != NSNotFound) {
+            continue;
+        }
+        NSString *rest = [entry substringFromIndex:eq.location + 1];
+        NSArray<NSString *> *forms = [rest componentsSeparatedByString:@"|"];
+        NSString *singular = [forms.firstObject
+            stringByTrimmingCharactersInSet:ws] ?: @"";
+        NSString *plural = forms.count > 1
+            ? [[forms subarrayWithRange:NSMakeRange(1, forms.count - 1)]
+                   componentsJoinedByString:@"|"]
+            : @"";
+        plural = [plural stringByTrimmingCharactersInSet:ws];
+        if (singular.length == 0 && plural.length == 0) continue;
+        out[bundleID] = @[singular, plural];
+    }
+    return out.count ? [out copy] : nil;
+}
+
+static double settings_cozybadges_component(NSUserDefaults *d, NSString *key,
+                                            double scale)
+{
+    double v = (double)[d integerForKey:key];
+    if (v < 0) v = 0;
+    if (v > scale) v = scale;
+    return v / scale;
+}
+
 static CozyBadgesConfig settings_cozybadges_config_from_defaults(NSUserDefaults *d)
 {
     CozyBadgesConfig config = {0};
@@ -1708,13 +1762,23 @@ static CozyBadgesConfig settings_cozybadges_config_from_defaults(NSUserDefaults 
     config.hideDockLabels = [d boolForKey:kSettingsCozyBadgesHideDockLabels];
     config.backgroundEnabled = [d boolForKey:kSettingsCozyBadgesBgEnabled];
     config.backgroundAutoColor = [d boolForKey:kSettingsCozyBadgesBgAuto];
-    config.backgroundRed = 1.0; config.backgroundAlpha = 1.0; // manual default: stock red badge, not black
+    // Manual colors (used when the matching "from icon" toggle is off).
+    // Registered defaults keep the previous hardcoded red bg / white text.
+    config.backgroundRed = settings_cozybadges_component(d, kSettingsCozyBadgesBgRed, 255);
+    config.backgroundGreen = settings_cozybadges_component(d, kSettingsCozyBadgesBgGreen, 255);
+    config.backgroundBlue = settings_cozybadges_component(d, kSettingsCozyBadgesBgBlue, 255);
+    config.backgroundAlpha = settings_cozybadges_component(d, kSettingsCozyBadgesBgAlphaPct, 100);
     config.textColorEnabled = [d boolForKey:kSettingsCozyBadgesTextEnabled];
     config.textAutoColor = [d boolForKey:kSettingsCozyBadgesTextAuto];
-    config.textRed = config.textGreen = config.textBlue = 1.0; config.textAlpha = 1.0; // manual default white
+    config.textRed = settings_cozybadges_component(d, kSettingsCozyBadgesTextRed, 255);
+    config.textGreen = settings_cozybadges_component(d, kSettingsCozyBadgesTextGreen, 255);
+    config.textBlue = settings_cozybadges_component(d, kSettingsCozyBadgesTextBlue, 255);
+    config.textAlpha = settings_cozybadges_component(d, kSettingsCozyBadgesTextAlphaPct, 100);
     config.textReplacementEnabled = [d boolForKey:kSettingsCozyBadgesTextReplacement];
     config.singularText = [d stringForKey:kSettingsCozyBadgesSingular];
     config.pluralText = [d stringForKey:kSettingsCozyBadgesPlural];
+    config.perAppText = settings_cozybadges_per_app_text(
+        [d stringForKey:kSettingsCozyBadgesPerAppText]);
     config.cornerRadius = [d doubleForKey:kSettingsCozyBadgesCornerRadius];
     config.fontSize = [d doubleForKey:kSettingsCozyBadgesFontSize];
     return config;
@@ -5417,7 +5481,7 @@ void settings_present_hide_home_bar_respring_prompt(UIViewController *host)
         (targetHidden ? @"Respring to Hide Home Bar?" : @"Respring to Restore Home Bar?"),
         (targetHidden
          ? @"Hide Home Bar was applied, but SpringBoard needs to restart before the home indicator disappears."
-         : @"Home Bar restore was queued, but SpringBoard needs to restart before the stock home indicator returns."));
+         : @"The original home bar asset was written back, but SpringBoard needs to restart before the stock home indicator returns."));
 }
 
 void settings_present_respring_prompt(UIViewController *host, NSString *title, NSString *message)
@@ -6795,16 +6859,23 @@ BOOL settings_apply_hide_home_bar_hidden(BOOL hidden)
 
     @try {
         NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+        if (!hidden && !hide_home_bar_has_restorable_backup()) {
+            // The zeroed asset page survives respring; without the
+            // same-boot backup there is nothing to write back, so do
+            // not clear the hidden registration or promise a restore.
+            log_user("[HOME BAR] Restore unavailable: no backup of the original asset page from this boot. Reboot to restore the home bar.\n");
+            return NO;
+        }
+        if (!(file_access_applies() ? settings_ensure_kexploit_for_read() : settings_ensure_kexploit())) {
+            log_user("[HOME BAR] Failed: kernel primitives were not acquired. Please try running chain again.\n");
+            return NO;
+        }
         if (!hidden) {
             BOOL ok = hide_home_bar_restore() ? YES : NO;
             if (ok) {
                 settings_set_hide_home_bar_registered_hidden(d, NO, YES);
             }
             return ok;
-        }
-        if (!(file_access_applies() ? settings_ensure_kexploit_for_read() : settings_ensure_kexploit())) {
-            log_user("[HOME BAR] Failed: kernel primitives were not acquired. Please try running chain again.\n");
-            return NO;
         }
         BOOL ok = hide_home_bar_apply() ? YES : NO;
         if (ok) settings_set_hide_home_bar_registered_hidden(d, YES, YES);
@@ -9887,6 +9958,7 @@ static void settings_note_package_configuration_changed(NSString *key)
     else if ([key hasPrefix:@"NiceBarLite"]) packageKey = kSettingsNiceBarLiteEnabled;
     else if ([key hasPrefix:@"SwitcherAutoClose"]) packageKey = kSettingsSwitcherAutoCloseEnabled;
     else if ([key hasPrefix:@"SBInternal"]) packageKey = kSettingsSBInternalSettingsEnabled;
+    else if ([key hasPrefix:@"Themer"]) packageKey = kSettingsThemerEnabled;
     if (packageKey && ![key isEqualToString:packageKey] &&
         [NSUserDefaults.standardUserDefaults boolForKey:packageKey]) {
         settings_mark_tweak_applied(packageKey, NO);
@@ -11472,6 +11544,15 @@ void settings_register_defaults(void)
         kSettingsCozyBadgesTextReplacement: @YES,
         kSettingsCozyBadgesSingular: @"{count} notification",
         kSettingsCozyBadgesPlural: @"{count} notifications",
+        kSettingsCozyBadgesBgRed: @255,
+        kSettingsCozyBadgesBgGreen: @0,
+        kSettingsCozyBadgesBgBlue: @0,
+        kSettingsCozyBadgesBgAlphaPct: @100,
+        kSettingsCozyBadgesTextRed: @255,
+        kSettingsCozyBadgesTextGreen: @255,
+        kSettingsCozyBadgesTextBlue: @255,
+        kSettingsCozyBadgesTextAlphaPct: @100,
+        kSettingsCozyBadgesPerAppText: @"",
         kSettingsCozyBadgesCornerRadius: @9,
         kSettingsCozyBadgesFontSize: @12,
         kSettingsSBInternalSettingsEnabled: @NO,
@@ -11583,7 +11664,8 @@ void settings_register_defaults(void)
     // be importing this early in launch.
     settings_themer_recover_swap(settings_themer_imported_theme_dir(), @"folder");
     settings_themer_recover_swap(settings_themer_imported_plist_path(), @"plist");
-    if ([defaults boolForKey:kSettingsThemerEnabled]) {
+    if ([defaults boolForKey:kSettingsThemerEnabled] &&
+        !settings_themer_has_selected_theme()) {
         [defaults setBool:NO forKey:kSettingsThemerEnabled];
         [defaults synchronize];
     }
@@ -19082,15 +19164,40 @@ static const NSInteger kPasscodePreviewRow = 1;
 {
     return @[
         @{ @"kind": @"info", @"title": @"CozyBadges",
-           @"subtitle": @"Replaces badges with a label pill like \u201c3 notifications\u201d, colored from the app icon. Original tweak by NoisyFlake (MIT License)." },
+           @"subtitle": @"Replaces badges with a label pill like \u201c3 notifications\u201d, colored from the app icon. The manual color sliders below apply when the matching \u201cfrom icon\u201d toggle is off. Original tweak by NoisyFlake (MIT License)." },
         @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesHideLabels, @"title": @"Hide labels without badge" },
         @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesEnableDock, @"title": @"Apply to Dock" },
         @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesHideDockLabels, @"title": @"Hide Dock labels without badge" },
         @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesBgEnabled, @"title": @"Pill background" },
         @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesBgAuto, @"title": @"Background color from icon" },
+        @{ @"kind": @"slider", @"key": kSettingsCozyBadgesBgRed, @"title": @"Manual background red",
+           @"min": @0, @"max": @255, @"step": @1, @"unit": @"", @"default": @255 },
+        @{ @"kind": @"slider", @"key": kSettingsCozyBadgesBgGreen, @"title": @"Manual background green",
+           @"min": @0, @"max": @255, @"step": @1, @"unit": @"", @"default": @0 },
+        @{ @"kind": @"slider", @"key": kSettingsCozyBadgesBgBlue, @"title": @"Manual background blue",
+           @"min": @0, @"max": @255, @"step": @1, @"unit": @"", @"default": @0 },
+        @{ @"kind": @"slider", @"key": kSettingsCozyBadgesBgAlphaPct, @"title": @"Manual background opacity",
+           @"min": @0, @"max": @100, @"step": @1, @"unit": @"%", @"default": @100 },
         @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesTextEnabled, @"title": @"Text color" },
         @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesTextAuto, @"title": @"Text color from icon" },
+        @{ @"kind": @"slider", @"key": kSettingsCozyBadgesTextRed, @"title": @"Manual text red",
+           @"min": @0, @"max": @255, @"step": @1, @"unit": @"", @"default": @255 },
+        @{ @"kind": @"slider", @"key": kSettingsCozyBadgesTextGreen, @"title": @"Manual text green",
+           @"min": @0, @"max": @255, @"step": @1, @"unit": @"", @"default": @255 },
+        @{ @"kind": @"slider", @"key": kSettingsCozyBadgesTextBlue, @"title": @"Manual text blue",
+           @"min": @0, @"max": @255, @"step": @1, @"unit": @"", @"default": @255 },
+        @{ @"kind": @"slider", @"key": kSettingsCozyBadgesTextAlphaPct, @"title": @"Manual text opacity",
+           @"min": @0, @"max": @100, @"step": @1, @"unit": @"%", @"default": @100 },
         @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesTextReplacement, @"title": @"Replace badge text" },
+        @{ @"kind": @"text", @"key": kSettingsCozyBadgesSingular, @"title": @"Singular text",
+           @"placeholder": @"{count} notification",
+           @"subtitle": @"For a badge of 1. {count} is replaced by the badge count." },
+        @{ @"kind": @"text", @"key": kSettingsCozyBadgesPlural, @"title": @"Plural text",
+           @"placeholder": @"{count} notifications",
+           @"subtitle": @"For any other badge. {count} is replaced by the badge count." },
+        @{ @"kind": @"text", @"key": kSettingsCozyBadgesPerAppText, @"title": @"Per-app text",
+           @"placeholder": @"",
+           @"subtitle": @"Optional overrides: bundleID=singular|plural, separated by ; \u2014 e.g. com.apple.MobileSMS={count} message|{count} messages. An empty side uses the global text." },
         @{ @"kind": @"slider", @"key": kSettingsCozyBadgesCornerRadius, @"title": @"Corner radius",
            @"min": @0, @"max": @20, @"step": @1, @"unit": @"pt", @"default": @9 },
         @{ @"kind": @"slider", @"key": kSettingsCozyBadgesFontSize, @"title": @"Font size",
@@ -20140,6 +20247,7 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"title": @"Stage Manager",      @"icon": @"rectangle.3.group.fill",              @"color": [UIColor systemPurpleColor], @"section": @(SectionStageManager) },
         @{ @"title": @"Auto-Close Switcher Cards", @"icon": @"rectangle.stack.badge.minus",  @"color": [UIColor systemRedColor],    @"section": @(SectionSwitcherAutoClose) },
         @{ @"title": @"Location Simulator", @"icon": @"location.fill",                       @"color": [UIColor systemGreenColor],  @"section": @(SectionLocationSim) },
+        @{ @"title": @"Icon Theme Engine",  @"icon": @"paintpalette.fill",                   @"color": [UIColor systemPinkColor],   @"section": @(SectionThemer) },
         @{ @"title": @"SnowBoard Lite",     @"icon": @"square.stack.3d.up.fill",             @"color": [UIColor systemCyanColor],   @"section": @(SectionSnowBoardLite) },
         @{ @"title": @"LiveWP",             @"icon": @"play.rectangle.fill",                 @"color": [UIColor systemPurpleColor], @"section": @(SectionLiveWP) },
         @{ @"title": @"LockGlyph",          @"icon": @"lock.circle.fill",                    @"color": [UIColor systemGreenColor],  @"section": @(SectionLockGlyph) },
@@ -20508,7 +20616,9 @@ static BOOL settings_is_mte_hidden_tool(NSDictionary *row)
     }
     if (s == SectionHideHomeBar) {
         return @"Hides the bar at the bottom of the screen. It needs a respring to show, "
-               @"and lasts until the next reboot. Restore Home Bar brings it back after another respring.\n\n"
+               @"and lasts until the next reboot. Restore Home Bar writes the original asset back "
+               @"(saved when you hid it) and brings it back after another respring; if the bar was "
+               @"hidden without that backup, reboot to restore it.\n\n"
                @"The respring also removes tweaks that are applied in memory, so hide the bar first and apply those afterwards.\n\n"
                @"Credits: C4ndyF1sh/ZeroCalories for the home bar target, jailbreakdotparty/dirtyZero for the "
                @"page-zeroing idea, Cyanide port by zeroxjf.";
@@ -20975,6 +21085,8 @@ static NSString *settings_bundle_row_unavailable(NSDictionary *row)
 - (void)clearSelectedTheme
 {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    BOOL wasApplied = [d boolForKey:kSettingsThemerEnabled] &&
+                      settings_tweak_is_applied(kSettingsThemerEnabled);
     [d setObject:kThemerThemeNone forKey:kSettingsThemerThemeID];
     [d setObject:@"" forKey:kSettingsThemerCustomThemePath];
     [d setObject:@"" forKey:kSettingsThemerCustomThemeName];
@@ -20985,6 +21097,9 @@ static NSString *settings_bundle_row_unavailable(NSDictionary *row)
     [d synchronize];
     log_user("[THEMER] Cleared selected theme; the icon theme engine is no longer pending activation.\n");
     [self reloadThemerSectionAndQueue];
+    // Clearing the applied marker above would strand the themed icons:
+    // disabled+applied is what makes the next run stop the engine.
+    if (wasApplied) settings_mark_tweak_applied(kSettingsThemerEnabled, YES);
 }
 
 - (void)presentThemerFormatGuide
@@ -22631,13 +22746,16 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
 - (void)clearSnowBoardLiteTheme
 {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    BOOL wasApplied = [d boolForKey:kSettingsSnowBoardLiteEnabled] &&
+                      settings_tweak_is_applied(kSettingsSnowBoardLiteEnabled);
     [d setObject:@"" forKey:kSettingsSnowBoardLiteSelectedThemeID];
     if ([d boolForKey:kSettingsSnowBoardLiteEnabled]) {
         [d setBool:NO forKey:kSettingsSnowBoardLiteEnabled];
         g_themer_live_stop_requested = 1;
     }
     [d synchronize];
-    settings_mark_tweak_applied(kSettingsSnowBoardLiteEnabled, NO);
+    // Keep disabled+applied so the next run's cleanup unthems (shared stop).
+    settings_mark_tweak_applied(kSettingsSnowBoardLiteEnabled, wasApplied);
     settings_notify_package_queue_changed_async();
     [self reloadSectionOrAll:SectionSnowBoardLite];
 }
