@@ -16,7 +16,7 @@ NET = (ROOT / "Cyanide/tweaks/network_tweak.m").read_text()
 assert '"recentsEnabled"' in FD and '"setRecentsEnabled:"' in FD
 # capture once, before forcing on; retry must not capture forced value
 assert "if (gFloatingDockOrigRecentsEnabled < 0)" in FD
-assert 'r_msg2_main(suggestionsModel, "setRecentsEnabled:", 1, 0, 0, 0)' in FD
+assert "FloatingDockRecents" in FD
 # restore writes the captured original back, read back to verify
 assert "gFloatingDockOrigRecentsEnabled, 0, 0, 0" in FD
 assert "restore recentsEnabled=%d" in FD

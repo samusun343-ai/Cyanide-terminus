@@ -637,6 +637,8 @@ NSString * const kSettingsAxonLiteEnabled = @"AxonLiteEnabled";
 
 NSString * const kSettingsAppSwitcherGridEnabled = @"AppSwitcherGridEnabled";
 NSString * const kSettingsFloatingDockEnabled = @"FloatingDockEnabled";
+static NSString * const kSettingsFloatingDockAppLibrary = @"FloatingDockAppLibrary";
+static NSString * const kSettingsFloatingDockRecents = @"FloatingDockRecents";
 NSString * const kSettingsLockedPreviewsEnabled = @"LockedPreviewsEnabled";
 NSString * const kSettingsSwitcherAutoCloseEnabled = @"SwitcherAutoCloseEnabled";
 NSString * const kSettingsSwitcherAutoCloseBundles = @"SwitcherAutoCloseBundles";
@@ -2452,6 +2454,21 @@ static void settings_mark_tweak_applied(NSString *key, BOOL applied)
     @synchronized (requested) { [requested removeObject:key]; }
     settings_set_persisted_applied(key, applied);
     settings_breaker_note_result(key, applied);
+    if (applied) {
+        // A config edit queues its package explicitly (see
+        // settings_note_package_configuration_changed); once the tweak is
+        // actually applied -- live apply in-session, or a run -- that
+        // Confirm row is redundant, so drop it. Safe as a choke point:
+        // a queue commit clears its explicit installs before the run marks
+        // anything applied, and the audited applied=YES callers are
+        // live-apply/run success paths (the exceptions mark keys with no
+        // toggle package -- GravityLite, SBC label config keys -- or, for
+        // Themer/SnowBoard theme clearing, a tweak just disabled, whose
+        // queued install should go anyway). Dequeue hops to the main queue
+        // itself; the config-edit queue call is synchronous on main, so
+        // queue-then-dequeue ordering holds.
+        [[PackageQueue sharedQueue] dequeueExplicitInstallWithEnabledKey:key];
+    }
 }
 
 BOOL settings_tweak_is_applied(NSString *key)
@@ -9943,9 +9960,13 @@ static BOOL settings_key_is_sbc_configuration(NSString *key)
 static void settings_note_package_configuration_changed(NSString *key)
 {
     // Custom package tweaks: a configuration edit is new desired state.
-    // Mark the package apply-pending so it enters the Installer queue
-    // (live-apply, when a session is already open, marks it applied again
-    // on success). Settings edits never start a run by themselves.
+    // Mark the package apply-pending and queue it explicitly, so Confirm
+    // applies just it when no session is open (an apply-pending marker
+    // alone is only a needs-re-apply row, which Confirm does not apply).
+    // Live-apply, when a session is already open, marks it applied again
+    // on success, which dequeues the explicit entry. Queueing posts the
+    // change notification only, never the enqueue one: settings edits
+    // never start a run by themselves.
     NSString *packageKey = nil;
     if ([key hasPrefix:@"ShyLabels"]) packageKey = kSettingsShyLabelsEnabled;
     else if ([key hasPrefix:@"CozyBadges"]) packageKey = kSettingsCozyBadgesEnabled;
@@ -9959,15 +9980,22 @@ static void settings_note_package_configuration_changed(NSString *key)
     else if ([key hasPrefix:@"SwitcherAutoClose"]) packageKey = kSettingsSwitcherAutoCloseEnabled;
     else if ([key hasPrefix:@"SBInternal"]) packageKey = kSettingsSBInternalSettingsEnabled;
     else if ([key hasPrefix:@"Themer"]) packageKey = kSettingsThemerEnabled;
+    else if ([key hasPrefix:@"FloatingDock"]) packageKey = kSettingsFloatingDockEnabled;
     if (packageKey && ![key isEqualToString:packageKey] &&
         [NSUserDefaults.standardUserDefaults boolForKey:packageKey]) {
         settings_mark_tweak_applied(packageKey, NO);
+        [[PackageQueue sharedQueue] queuePackageForApplyWithEnabledKey:packageKey];
         settings_notify_package_queue_changed_async();
     }
-    if (settings_key_is_sbc_configuration(key)) {
+    if (settings_key_is_sbc_configuration(key) &&
+        [NSUserDefaults.standardUserDefaults boolForKey:kSettingsSBCEnabled]) {
         // A configuration edit is new desired state, so invalidate the
-        // process-local marker and let the Installer show an apply action.
+        // process-local marker and queue SBC explicitly for Confirm.
+        // Guarded on SBC being enabled: editing its config while disabled
+        // must not queue an activation (enabling SBC later needs-apply
+        // anyway, so no stale marker is lost by skipping the mark).
         settings_mark_tweak_applied(kSettingsSBCEnabled, NO);
+        [[PackageQueue sharedQueue] queuePackageForApplyWithEnabledKey:kSettingsSBCEnabled];
         printf("[SETTINGS] SBC config changed via %s; marked layout apply pending\n",
                key.UTF8String);
         log_user("[SBCUSTOMIZER] Settings changed — layout apply is pending.\n");
@@ -10035,7 +10063,9 @@ static BOOL settings_key_is_appswitchergrid(NSString *key)
 
 static BOOL settings_key_is_floatingdock(NSString *key)
 {
-    return [key isEqualToString:kSettingsFloatingDockEnabled];
+    return [key isEqualToString:kSettingsFloatingDockEnabled] ||
+           [key isEqualToString:kSettingsFloatingDockAppLibrary] ||
+           [key isEqualToString:kSettingsFloatingDockRecents];
 }
 
 static BOOL settings_key_is_lockedpreviews(NSString *key)
@@ -10972,7 +11002,10 @@ static void settings_schedule_live_apply_for_key_internal(NSString *key)
                 }
                 settings_notify_package_queue_changed_async();
             });
-        } else if (![d boolForKey:kSettingsFloatingDockEnabled]) {
+        } else if (![d boolForKey:kSettingsFloatingDockEnabled] &&
+                   [key isEqualToString:kSettingsFloatingDockEnabled]) {
+            // Only the enabled key itself stops the Dock; an App Library /
+            // Recents edit while disabled just saves the choice.
             settings_mark_tweak_applied(kSettingsFloatingDockEnabled, NO);
             settings_notify_package_queue_changed_async();
             if (g_springboard_rc_ready) {
@@ -11515,6 +11548,8 @@ void settings_register_defaults(void)
 
         kSettingsAppSwitcherGridEnabled: @NO,
         kSettingsFloatingDockEnabled: @NO,
+        kSettingsFloatingDockAppLibrary: @YES,
+        kSettingsFloatingDockRecents: @YES,
         kSettingsLockedPreviewsEnabled: @NO,
         kSettingsSwitcherAutoCloseEnabled: @NO,
         kSettingsLockGlyphEnabled: @NO,
@@ -17487,7 +17522,9 @@ static NSString * const kGlassChoicePrefix = @"GlassChoice.";
         [self applySwitches:[self glassChoicesAllOff:NO] file:CYSwitchFileGlobal named:@"Liquid Glass"
                     message:@"The glass settings are saved. Respring now to apply?" mayRun:YES];
     else if ([action isEqualToString:@"glass-restore"]) {
-        NSDictionary *off = [self glassChoicesAllOff:YES];
+        NSDictionary *off = @{ kCYSwitchNoDockHighlight: @NO, kCYSwitchNoFolderHighlight: @NO,
+                              kCYSwitchNoWidgetHighlight: @NO, kCYSwitchNoGlassShadows: @NO,
+                              kCYSwitchNoGlassDock: @NO, kCYSwitchNoGlassLockScreen: @NO };
         [self showGlassChoices:off];
         [self applySwitches:off file:CYSwitchFileGlobal named:@"Liquid Glass"
                     message:@"The glass is back to normal. Respring now to apply?" mayRun:YES];
@@ -18436,8 +18473,10 @@ static NSUInteger settings_tab_index_for_title(UITabBarController *tab, NSString
         choice(kCYSwitchNoFolderHighlight, @"Remove Folder Highlights"),
         choice(kCYSwitchNoWidgetHighlight, @"Remove Widget Highlights"),
         choice(kCYSwitchNoGlassShadows,    @"Remove Glass Shadows"),
+#if CYANIDE_GLASS_DOCK_AVAILABLE
         choice(kCYSwitchNoGlassDock,       @"Dock Without Glass"),
         choice(kCYSwitchNoGlassLockScreen, @"Lock Screen Without Glass"),
+#endif
         @{ @"kind": @"button", @"title": @"Apply Glass Settings", @"action": @"glass-apply" },
         @{ @"kind": @"button", @"title": @"Restore All Glass",    @"action": @"glass-restore" },
         @{ @"kind": @"button", @"title": @"Read Current Value",   @"action": @"glass-read" },
@@ -19058,6 +19097,12 @@ static const NSInteger kPasscodePreviewRow = 1;
         @{ @"kind": @"info",
            @"title": applied ? @"Dock: iPad" : @"Dock: Stock",
            @"subtitle": @"Turn it off in the Installer to bring the stock Dock back; a respring always does." },
+        @{ @"kind": @"toggle", @"key": kSettingsFloatingDockAppLibrary,
+           @"title": @"App Library in Dock",
+           @"subtitle": @"Show the App Library button at the end of the Dock." },
+        @{ @"kind": @"toggle", @"key": kSettingsFloatingDockRecents,
+           @"title": @"Recent Apps in Dock",
+           @"subtitle": @"Show recent and suggested apps in the Dock." },
     ];
 }
 
@@ -20111,6 +20156,8 @@ static const NSInteger kPasscodePreviewRow = 1;
     } else if (section == SectionFloatingDock) {
         [out addObject:@{@"title": @"Dock",
                          @"value": settings_tweak_is_applied(kSettingsFloatingDockEnabled) ? @"iPad" : @"Stock"}];
+        [out addObject:@{@"title": @"App Library", @"value": [d boolForKey:kSettingsFloatingDockAppLibrary] ? @"On" : @"Off"}];
+        [out addObject:@{@"title": @"Recent Apps", @"value": [d boolForKey:kSettingsFloatingDockRecents] ? @"On" : @"Off"}];
     } else if (section == SectionFastLockXLite) {
         BOOL alwaysOnIntent = [d boolForKey:kSettingsFastLockXLiteEnabled];
         BOOL alwaysOnApplied = settings_tweak_is_applied(kSettingsFastLockXLiteEnabled);

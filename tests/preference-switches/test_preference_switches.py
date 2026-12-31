@@ -85,7 +85,11 @@ i = S.index("- (NSArray<NSDictionary *> *)parallaxRows"); page = S[i:S.index("- 
 i = S.index("- (void)runSwitchAction:"); act = S[i:S.index("\n}\n", i)]
 for a in re.findall(r'@"action": @"([\w-]+)"', page): assert f'isEqualToString:@"{a}"' in act, a
 assert 'if (row[@"switch"]) return;' in S      # choosing glass must not write or start anything
-# Liquid Glass: switched off for now, code kept.
+# Liquid Glass: the specular/shadow rows are back, the dock/lock-screen rows
+# and the darksword _applyGlass force-zero stay off. See tests/liquid-glass.
 assert "#if CYANIDE_LIQUID_GLASS_AVAILABLE\n" in rows[gate:rows.index("@(SectionLiquidGlass)")]
-assert "#define CYANIDE_LIQUID_GLASS_AVAILABLE 0" in (CY / "tweaks/preference_switches.h").read_text()
+header = (CY / "tweaks/preference_switches.h").read_text()
+assert "#define CYANIDE_LIQUID_GLASS_AVAILABLE 1" in header
+assert "#define CYANIDE_GLASS_DOCK_AVAILABLE 0" in header
+assert "#define CYANIDE_DOCK_GLASS_FORCE_ZERO 0" in header
 print("preference switches ok")

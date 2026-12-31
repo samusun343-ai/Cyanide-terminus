@@ -664,15 +664,21 @@ static uint64_t sm_ivar_ptr(uint64_t, uint64_t);
 // User 2026-12-30 17:23 JST: the three buttons at a window's
 // top-left. 24A446 facts: preferredWindowControlsPlacement absent
 // defaults to 1=Hidden (getter 0x22509482c); placement 2 is the
-// inline form (windowControlsInline* offsets); the default
-// modifier's topAffordanceOptionsMaskForLeafAppLayout: is literally
+// inline form; the default modifier's
+// topAffordanceOptionsMaskForLeafAppLayout: is literally
 // mov x0,#0;ret (0x224a8acc4) while the floor modifier builds the
-// stock nonzero mask (0x224acb2c4, base 0x63ff0). So: placement
-// getter <- return-2 donor (SBDeckSwitcherModifier dockUpdateMode,
-// same donor appswitchergrid uses), default mask <- floor IMP,
-// existing decorated VCs get setNubViewHidden:NO. Originals saved
-// in state, restored on disable. Diag verdict discriminates
-// placement/mask/nub/frame in one measurement.
+// stock nonzero mask (0x224acb2c4, base 0x63ff0). Stock-path form
+// (overnight-mt-plan.md Patch B): placement getter <- return-2
+// donor (SBDeckSwitcherModifier dockUpdateMode), then per overlay
+// push the live floor-style mask + stock layout (style 2/3 only)
+// through SBTopAffordanceViewController's own 5-arg
+// updateTopAffordanceContextMenuWithOptions:... via
+// r_msg2_main_raw5, so setElements:/hidden/layout all move
+// together the way stock moves them. No mask poke, no forced
+// layout, no SWK alpha/hidden forcing, never setHidden: on
+// topVC (assertion failure in 24A446). Restore pushes
+// options=0/hidden=YES (stock phone state) before unswapping.
+// Originals saved in state, restored on disable.
 static uint64_t sm_method(const char *cls, const char *sel)
 {
     uint64_t c = r_class(cls), sl = r_sel(sel);
@@ -708,98 +714,342 @@ static void sm_unswap_imp(uint64_t state, const char *saveKey,
         r_dlsym_call(R_TIMEOUT, "method_setImplementation",
                      method, imp, 0, 0, 0, 0, 0, 0);
 }
-static void sm_apply_controls(uint64_t state)
+// class_getInstanceMethod returns the nearest superclass Method if
+// the class does not define the selector itself; swapping that
+// would rewrite the superclass for every subclass (the bug that
+// once rewrote UIViewController). Return 0 unless the method is
+// defined on cls.
+static uint64_t sm_method_owned(const char *clsName, const char *selName)
 {
-    // Full-IPSW audit 2026-12-30: placement 2 maps to layout
-    // style 3 (windowControlsLayoutForApplicationFrame:...), not
-    // style 2; the floor mask IMP reads its own _activeAppLayout
-    // ivar and must not be swapped onto the default modifier; and
-    // blocking setHidden:/setAutoHides: made re-apply a no-op.
-    // Stock form: placement getter -> 2, per-overlay layout from
-    // the fluid switcher, applied via updateWindowControlsLayout:,
-    // mask filled only when stock left it 0, auto-hide off, stock
-    // setHidden:NO.
-    bool placement = sm_swap_imp(state, "controlsPlacementImp",
-        sm_method("SBDeviceApplicationSceneHandle",
-                  "preferredWindowControlsPlacement"),
-        sm_imp(sm_method("SBDeckSwitcherModifier", "dockUpdateMode")));
+    uint64_t cls = r_class(clsName);
+    uint64_t sel = r_sel(selName);
+    if (!r_is_objc_ptr(cls) || !sel) return 0;
+    uint64_t method = r_dlsym_call(R_TIMEOUT, "class_getInstanceMethod",
+                                   cls, sel, 0, 0, 0, 0, 0, 0);
+    if (!method) return 0;
+    uint64_t superCls = r_dlsym_call(R_TIMEOUT, "class_getSuperclass",
+                                     cls, 0, 0, 0, 0, 0, 0, 0);
+    if (r_is_objc_ptr(superCls)) {
+        uint64_t superMethod =
+            r_dlsym_call(R_TIMEOUT, "class_getInstanceMethod",
+                         superCls, sel, 0, 0, 0, 0, 0, 0);
+        if (superMethod && superMethod == method) {
+            printf("[STAGEMGR] %s %s is inherited, not owned; "
+                   "refusing swap\n", clsName, selName);
+            return 0;
+        }
+    }
+    return method;
+}
+
+#define SM_SIZING_SEL \
+    "preferredSizingPolicyForSwitcherWindowManagementContext:" \
+    "displayIdentity:contentOrientation:containerOrientation:"
+
+// Force snap-to-grid (0) while Flexible is enabled: stock returns
+// zoomed-to-fill (1, scaled "fat app") for apps that do not
+// declare scene resizing, and maximized (2) for classic /
+// non-flexible cases. Donor is
+// -[SBDefaultImplementationsSwitcherModifier
+// selectedActionTypeForLeafAppLayout:] @0x224a8acbc, verified
+// byte-for-byte in the 24A446 DSC extract (analysis/bin/
+// SpringBoard) on 2026-12-31: d2800000 d65f03c0 (mov x0,#0; ret),
+// an 8-byte body ignoring self/arguments. Not the neighbouring
+// topAffordanceOptionsMaskForLeafAppLayout: @0x224a8acc4 (also
+// mov x0,#0;ret): that is a legacy swap target
+// (controlsMaskImp), so a state dict from an older build could
+// mean its current IMP is the floor modifier's, which reads its
+// own ivars -- transplanting that onto SBApplication is the
+// documented hazard. The selectedActionType donor is never a
+// swap target anywhere in this tree. Class-wide for as long as
+// enabled; restored in sm_restore (including
+// rollback-on-failed-enable). Failure is partial, not fatal to
+// Flexible: the verdict line says so.
+static bool sm_apply_sizing_policy(uint64_t state)
+{
+    uint64_t method = sm_method_owned("SBApplication", SM_SIZING_SEL);
+    uint64_t donor = sm_imp(sm_method_owned(
+        "SBDefaultImplementationsSwitcherModifier",
+        "selectedActionTypeForLeafAppLayout:"));
+    uint64_t before = sm_imp(method);
+    bool ok = method && donor && before &&
+              sm_swap_imp(state, "sizingPolicyImp", method, donor);
+    printf("[STAGEMGR] sizing verdict: swap=%d targetImp=0x%llx "
+           "donorImp=0x%llx nowImp=0x%llx (expect now==donor, policy 0 "
+           "snap-to-grid)\n", ok,
+           (unsigned long long)before, (unsigned long long)donor,
+           (unsigned long long)sm_imp(method));
+    return ok;
+}
+
+static void sm_restore_sizing_policy(uint64_t state)
+{
+    sm_unswap_imp(state, "sizingPolicyImp",
+                  sm_method_owned("SBApplication", SM_SIZING_SEL));
+}
+
+// SBWindowControlsLayout {style q, underlapsStatusBar B, margin
+// CGPoint}. The local struct pads underlaps to 8 bytes; total
+// must stay 32, which is what
+// windowControlsLayoutForLiveContentOverlay: returns and what
+// the 5-arg update's signature copies.
+typedef struct {
+    int64_t style;
+    uint64_t underlaps;
+    double margin[2];
+} SMWindowControlsLayout;
+_Static_assert(sizeof(SMWindowControlsLayout) == 32,
+               "SBWindowControlsLayout must be 32 bytes");
+
+static int64_t sm_interface_orientation(uint64_t fluid)
+{
+    uint64_t o = sm_call(fluid, "switcherInterfaceOrientation");
+    if (o >= 1 && o <= 4) return (int64_t)o;
+    uint64_t config = sm_call(fluid, "windowingConfiguration");
+    o = sm_call(config, "interfaceOrientation");
+    if (o >= 1 && o <= 4) return (int64_t)o;
+    return 1;   // portrait; only reached if both live sources are absent
+}
+
+// One stock-path top-affordance update. Sizes are fixed by the
+// 24A446 signature: options q, selectedActionType q, layout 32B,
+// hidden B, interfaceOrientation q. Capture ok/sent immediately:
+// the next r_msg_main* call overwrites both thread-local flags.
+static bool sm_push_top_affordance(uint64_t receiver, uint64_t options,
+                                   SMWindowControlsLayout layout,
+                                   bool hidden, int64_t orientation,
+                                   bool *sentOut)
+{
+    uint64_t selectedActionType = 0;
+    unsigned char hid = hidden ? 1 : 0;
+    r_msg2_main_raw5(receiver,
+        "updateTopAffordanceContextMenuWithOptions:selectedActionType:"
+        "layout:hidden:interfaceOrientation:",
+        &options, sizeof(options),
+        &selectedActionType, sizeof(selectedActionType),
+        &layout, sizeof(layout),
+        &hid, sizeof(hid),
+        &orientation, sizeof(orientation));
+    bool ok = r_last_main_ok();
+    if (sentOut) *sentOut = r_last_main_sent();
+    return ok;
+}
+
+typedef struct {
+    int overlays, topPresent, nubCleared, pushed, preZeroed;
+    int styleBad, noReceiver, shown, frameOk;
+    uint64_t mask;          // mask pushed (show) -- same for all overlays
+    int64_t orientation;
+} SMControlsCounts;
+
+// show=true: full floor-style mask, hidden=NO, stock layout
+// (style 2/3 only; 0/1/4 means placement/flexible gating is
+// wrong upstream and forcing a layout would fight stock --
+// counted, logged, skipped).
+// show=false (restore): options=0, hidden=YES, current layout
+// preserved.
+static SMControlsCounts sm_push_controls_all(bool show)
+{
+    SMControlsCounts c = {0};
     uint64_t fluid = sm_fluid();
+    c.orientation = sm_interface_orientation(fluid);
+    uint64_t context = sm_call(sm_switcher(), "windowManagementContext");
+    bool autoStage =
+        sm_call(context, "isAutomaticStageCreationEnabled") != 0;
+    // Floor-modifier mask, embedded single display, flexible:
+    // 0x5063ff2 (base 0x63ff0 | bit26 not-SlideOver | bit24
+    // embedded | bit1 not-maximized) | bit25 (killing allowed --
+    // stock includes it while flexible; omitting it plausibly
+    // drops the close element) | bit3 iff automatic stage
+    // creation. Maximized overlays swap bit1 for bit2 below.
+    uint64_t maskBase = 0x5063ff2ULL | 0x2000000ULL |
+                        (autoStage ? 0x8ULL : 0);
+    c.mask = maskBase;
+
     uint64_t overlays = sm_call(fluid, "liveContentOverlays");
     uint64_t values = r_is_objc_ptr(overlays) &&
         r_responds(overlays, "allValues")
         ? r_msg2_main(overlays, "allValues", 0, 0, 0, 0) : 0;
     uint64_t n = r_is_objc_ptr(values) ? sm_call(values, "count") : 0;
     if (n > 6) n = 6;
-    int nubCleared = 0, topPresent = 0, maskNonzero = 0, frameOk = 0;
-    int styleInline = 0, shown = 0;
+    c.overlays = (int)n;
+
     for (uint64_t i = 0; i < n; i++) {
-        uint64_t overlay = r_msg2_main(values, "objectAtIndex:", i, 0, 0, 0);
+        uint64_t overlay = r_msg2_main(values, "objectAtIndex:",
+                                       i, 0, 0, 0);
         uint64_t decorated = sm_call(overlay,
             "_medusaDecoratedDeviceApplicationSceneViewController");
-        if (r_is_objc_ptr(decorated) &&
+        if (show && r_is_objc_ptr(decorated) &&
             r_responds(decorated, "setNubViewHidden:")) {
             r_msg2_main(decorated, "setNubViewHidden:", 0, 0, 0, 0);
-            if (!sm_call(decorated, "isNubViewHidden")) nubCleared++;
+            if (!sm_call(decorated, "isNubViewHidden")) c.nubCleared++;
         }
         uint64_t topVC = sm_ivar_ptr(decorated, 0x430);
-        if (r_is_objc_ptr(topVC)) {
-            topPresent++;
-            uint64_t m = 0;
-            remote_read(topVC + 0x3f8, &m, sizeof(m));
-            if (!m) { m = 0x5063ff2; remote_write(topVC + 0x3f8, &m, sizeof(m)); } // full mask incl conditional bits (24A446 floor modifier)
-            if (m) maskNonzero++;
-            // SBWindowControlsLayout {style, underlaps, margin{x,y}}
-            struct { int64_t style; uint64_t underlaps;
-                     double margin[2]; } layout = {3, 1, {10, 8}};
+        if (r_is_objc_ptr(topVC)) c.topPresent++;
+
+        // Receiver: topVC if it answers, else the decorated VC,
+        // whose implementation forwards verbatim to its topVC.
+        const char *sel =
+            "updateTopAffordanceContextMenuWithOptions:"
+            "selectedActionType:layout:hidden:interfaceOrientation:";
+        uint64_t receiver = 0;
+        if (r_is_objc_ptr(topVC) && r_responds(topVC, sel))
+            receiver = topVC;
+        else if (r_is_objc_ptr(decorated) && r_responds(decorated, sel))
+            receiver = decorated;
+        if (!receiver) { c.noReceiver++; continue; }
+
+        SMWindowControlsLayout layout = {4, 0, {0, 0}};  // Hidden
+        bool haveLayout = false;
+        if (show) {
+            SMWindowControlsLayout stock = {0, 0, {0, 0}};
             if (r_is_objc_ptr(fluid) && r_responds(fluid,
-                    "windowControlsLayoutForLiveContentOverlay:")) {
-                struct { int64_t style; uint64_t underlaps;
-                         double margin[2]; } stock = {0, 0, {0, 0}};
-                if (r_msg2_main_struct_ret(fluid,
-                        "windowControlsLayoutForLiveContentOverlay:",
-                        &stock, sizeof(stock),
-                        &overlay, sizeof(overlay),
-                        NULL, 0, NULL, 0, NULL, 0) &&
-                    stock.style == 3)
-                    memcpy(&layout, &stock, sizeof(layout));
+                    "windowControlsLayoutForLiveContentOverlay:") &&
+                r_msg2_main_struct_ret(fluid,
+                    "windowControlsLayoutForLiveContentOverlay:",
+                    &stock, sizeof(stock),
+                    &overlay, sizeof(overlay),
+                    NULL, 0, NULL, 0, NULL, 0) &&
+                (stock.style == 2 || stock.style == 3)) {
+                layout = stock;
+                haveLayout = true;
             }
-            if (layout.style == 3) styleInline++;
-            if (r_responds(topVC, "updateWindowControlsLayout:"))
-                r_msg2_main_raw(topVC, "updateWindowControlsLayout:",
-                                &layout, sizeof(layout),
-                                NULL, 0, NULL, 0, NULL, 0);
+            if (!haveLayout) {
+                printf("[STAGEMGR] controls: overlay %llu stock layout "
+                       "style=%lld margin=%.1f,%.1f -- not forcing\n",
+                       (unsigned long long)i, (long long)stock.style,
+                       stock.margin[0], stock.margin[1]);
+                c.styleBad++;
+                continue;
+            }
+        } else if (r_is_objc_ptr(topVC)) {
+            // Preserve whatever layout is live; restore only
+            // zeroes the mask and hides. _windowControlsLayout
+            // ivar at +0x448.
+            haveLayout = remote_read(topVC + 0x448, &layout,
+                                     sizeof(layout));
+        }
+        (void)haveLayout;   // hide with Hidden layout is still correct
+
+        if (!show) {
+            bool sent = false;
+            if (sm_push_top_affordance(receiver, 0, layout, true,
+                                       c.orientation, &sent))
+                c.pushed++;
+            continue;
+        }
+
+        uint64_t mask = maskBase;
+        if (sm_call(overlay, "isMaximized"))
+            mask = (mask & ~0x2ULL) | 0x4ULL;   // bit2 instead of bit1
+
+        // setElements: runs only when options or orientation
+        // changed. A mask poked by an older build can already
+        // equal the target with stale elements, making a single
+        // push a no-op; pre-zero only in exactly that case (or
+        // when the readback failed).
+        uint64_t curMask = 0;
+        int64_t curOrient = 0;
+        bool readOK = r_is_objc_ptr(topVC) &&
+            remote_read(topVC + 0x3f8, &curMask, sizeof(curMask)) &&
+            remote_read(topVC + 0x400, &curOrient, sizeof(curOrient));
+        if (!readOK ||
+            (curMask == mask && curOrient == c.orientation)) {
+            bool sent = false;
+            if (sm_push_top_affordance(receiver, 0, layout, true,
+                                       c.orientation, &sent))
+                c.preZeroed++;
+            // Proceed to the full push regardless: it is the
+            // next state, not a retry. If the pre-zero ran, the
+            // full push is needed; if it did not, the full push
+            // still sets hidden/layout.
+        }
+        bool sent = false;
+        bool ok = sm_push_top_affordance(receiver, mask, layout, false,
+                                         c.orientation, &sent);
+        if (ok) c.pushed++;
+        else printf("[STAGEMGR] controls: overlay %llu push failed "
+                    "sent=%d (not retrying in-loop)\n",
+                    (unsigned long long)i, sent);
+
+        if (r_is_objc_ptr(topVC)) {
             if (r_responds(topVC, "setAutoHides:"))
                 r_msg2_main(topVC, "setAutoHides:", 0, 0, 0, 0);
-            uint64_t presence = sm_ivar_ptr(topVC, 0x3f0);
-            if (r_is_objc_ptr(presence) &&
-                r_responds(presence, "setAutoHideAffordance:"))
-                r_msg2_main(presence, "setAutoHideAffordance:",
-                            0, 0, 0, 0);
-            // NOTE: -[SBTopAffordanceViewController setHidden:] is an
-            // assertion failure in 24A446; never call it.
+            // NOTE: -[SBTopAffordanceViewController setHidden:]
+            // is an assertion failure in 24A446; never call it.
+            // No SWK-view alpha/hidden forcing either: stock
+            // alpha animation overwrites it on the next layout
+            // update.
             unsigned char hid = 0xFF;
+            uint64_t afterMask = 0;
             remote_read(topVC + 0x440, &hid, 1);
-            if (hid == 0) shown++;
-            uint64_t cv = sm_call(topVC, "windowControlsView");
-            if (r_is_objc_ptr(cv)) {
-                if (r_responds(cv, "setHidden:"))
-                    r_msg2_main(cv, "setHidden:", 0, 0, 0, 0);
-                sm_set_double(cv, "alpha", 1);
-            }
+            remote_read(topVC + 0x3f8, &afterMask, sizeof(afterMask));
+            if (hid == 0 && afterMask == mask) c.shown++;
+            else printf("[STAGEMGR] controls: overlay %llu readback "
+                        "mask=0x%llx want=0x%llx hidden=%u\n",
+                        (unsigned long long)i,
+                        (unsigned long long)afterMask,
+                        (unsigned long long)mask, hid);
         }
         double f[4];
         if (sm_rect(sm_call(overlay, "windowControlsView"), "frame", f) &&
-            f[2] > 0 && f[3] > 0) frameOk++;
+            f[2] > 0 && f[3] > 0) c.frameOk++;
     }
-    printf("[STAGEMGR] controls verdict: placement2=%d overlays=%llu "
-           "nubCleared=%d topVC=%d maskNonzero=%d styleInline=%d "
-           "shown=%d frameNonzero=%d (tap close/min/max; "
-           "vphone-unverified)\n",
-           placement, (unsigned long long)n, nubCleared,
-           topPresent, maskNonzero, styleInline, shown, frameOk);
+    return c;
 }
+
+// Per-app sizing sample via the scene-handle wrapper. Fail-soft;
+// the wrapper may apply its own gating, so treat as
+// discriminating evidence, not donor proof -- IMP equality in
+// the sizing verdict is the proof of swap.
+static int64_t sm_sizing_sample(void)
+{
+    uint64_t fluid = sm_fluid();
+    uint64_t overlays = sm_call(fluid, "liveContentOverlays");
+    uint64_t values = r_is_objc_ptr(overlays) &&
+        r_responds(overlays, "allValues")
+        ? r_msg2_main(overlays, "allValues", 0, 0, 0, 0) : 0;
+    uint64_t overlay = r_is_objc_ptr(values) &&
+        sm_call(values, "count") > 0
+        ? r_msg2_main(values, "objectAtIndex:", 0, 0, 0, 0) : 0;
+    uint64_t handle = sm_call(overlay, "sceneHandle");
+    const char *sel =
+        "_preferredSizingPolicyForContentOrientation:containerOrientation:";
+    if (!r_is_objc_ptr(handle) || !r_responds(handle, sel)) return -1;
+    int64_t o = sm_interface_orientation(fluid);
+    return (int64_t)r_msg2_main(handle, sel, (uint64_t)o, (uint64_t)o,
+                                0, 0);
+}
+
+static void sm_apply_controls(uint64_t state)
+{
+    bool placement = sm_swap_imp(state, "controlsPlacementImp",
+        sm_method("SBDeviceApplicationSceneHandle",
+                  "preferredWindowControlsPlacement"),
+        sm_imp(sm_method("SBDeckSwitcherModifier", "dockUpdateMode")));
+    SMControlsCounts c = sm_push_controls_all(true);
+    printf("[STAGEMGR] controls verdict: placement2=%d overlays=%d "
+           "nubCleared=%d topVC=%d pushed=%d preZeroed=%d styleBad=%d "
+           "noReceiver=%d shown=%d frameNonzero=%d mask=0x%llx "
+           "orientation=%lld (tap close/min/max; vphone-unverified)\n",
+           placement, c.overlays, c.nubCleared, c.topPresent, c.pushed,
+           c.preZeroed, c.styleBad, c.noReceiver, c.shown, c.frameOk,
+           (unsigned long long)c.mask, (long long)c.orientation);
+}
+
 static void sm_restore_controls(uint64_t state)
 {
+    // Push stock state back while the placement swap is still
+    // live (so the layout query still answers in the flexible
+    // form), then unswap. Safe with no saved state:
+    // options=0/hidden=YES is the stock phone state for these
+    // objects. A failed push must not block restore: counts
+    // only, unswaps proceed. setAutoHides:NO and nub state are
+    // not restored (stock re-derives auto-hide from the
+    // home-affordance path; default _autoHides is NO).
+    SMControlsCounts c = sm_push_controls_all(false);
+    printf("[STAGEMGR] controls restore: overlays=%d pushed=%d "
+           "noReceiver=%d\n", c.overlays, c.pushed, c.noReceiver);
     sm_unswap_imp(state, "controlsPlacementImp",
         sm_method("SBDeviceApplicationSceneHandle",
                   "preferredWindowControlsPlacement"));
@@ -1582,6 +1832,7 @@ static bool sm_restore(uint64_t app, uint64_t pc, uint64_t state)
     sm_restore_phone_geometry(state);
     sm_restore_orientation(state);
     sm_restore_controls(state);
+    sm_restore_sizing_policy(state);
     found = false;
     uint64_t caps = r_is_objc_ptr(state)
         ? sm_dict_get_num(state, "caps", &found) : 0;
@@ -1748,6 +1999,10 @@ bool stage_manager_enable_in_session(void)
     if (ok) {
         sm_apply_phone_geometry(state, !already);
         sm_apply_orientation(state, !already);
+        // Before regeneration, so app-layout attributes are
+        // built with sizing policy 0. Partial on failure, not
+        // folded into ok/rollback.
+        sm_apply_sizing_policy(state);
         sm_apply_controls(state);
     }
     // Stage 4: at most one regeneration.
@@ -1766,6 +2021,10 @@ bool stage_manager_enable_in_session(void)
         // defaults; reapply iPhone form on the live objects.
         sm_apply_phone_geometry(state, false);
         sm_apply_controls(state);
+        // First point the wrapper sample is meaningful in a
+        // Flexible context (expect 0 snap-to-grid).
+        printf("[STAGEMGR] sizing sample: policy=%lld\n",
+               (long long)sm_sizing_sample());
         sm_apply_phone_configuration();
         sm_install_resident(state);
     }

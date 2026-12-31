@@ -62,4 +62,54 @@ assert "hideLabels ? 0 : 1" in b  # showsLabels written back on un-hide
 assert '"SBIconLocationFolder", !hideLabels' in b
 assert b.count('"setNumberOfLandscapeColumns:"') >= 2  # grid + dock
 
+# --- Explicit queueing (overnight-queue-plan.md section 2c) ---
+# A config edit queues its package explicitly (Confirm applies it with no
+# session); the queue method itself posts change-only, never enqueue, so a
+# settings edit cannot start a right-away run.
+assert "queuePackageForApplyWithEnabledKey:packageKey" in note
+assert note.index("settings_mark_tweak_applied(packageKey, NO)") < \
+    note.index("queuePackageForApplyWithEnabledKey:packageKey")
+# FloatingDock App Library / Recents edits queue the iPad Dock package.
+assert 'hasPrefix:@"FloatingDock"]' in note
+assert "kSettingsFloatingDockEnabled" in note
+# SBC: guarded on SBC enabled, for both the mark and the queue, so a config
+# edit while disabled cannot queue an activation.
+sbc = note[note.index("settings_key_is_sbc_configuration(key)"):]
+assert "boolForKey:kSettingsSBCEnabled" in sbc
+assert sbc.index("boolForKey:kSettingsSBCEnabled") < \
+    sbc.index("queuePackageForApplyWithEnabledKey:kSettingsSBCEnabled")
+assert sbc.index("boolForKey:kSettingsSBCEnabled") < \
+    sbc.index("settings_mark_tweak_applied(kSettingsSBCEnabled, NO)")
+
+Q = (ROOT / "Cyanide/installer/PackageQueue.m").read_text()
+queue_edit = Q[Q.index("- (BOOL)queuePackageForApplyWithEnabledKey:"):]
+queue_edit = queue_edit[:queue_edit.index("\n}\n")]
+assert "notifyChange" in queue_edit and "notifyEnqueue" not in queue_edit
+
+# Live-apply / run success dequeues the explicit entry at the single
+# mark-applied choke point, only on applied=YES.
+mark = S[S.index("static void settings_mark_tweak_applied(NSString *key, BOOL applied)\n{"):]
+mark = mark[:mark.index("\n}\n")]
+assert "if (applied)" in mark
+assert "dequeueExplicitInstallWithEnabledKey:key" in mark
+assert mark.index("if (applied)") < \
+    mark.index("dequeueExplicitInstallWithEnabledKey:key")
+
+# FloatingDock rows: own keys, registered defaults YES (preserve the
+# forced-on App Library / Recents behaviour), toggle rows, and the
+# live-apply key set covers them (only the enabled key stops the Dock).
+assert 'kSettingsFloatingDockAppLibrary = @"FloatingDockAppLibrary"' in S
+assert 'kSettingsFloatingDockRecents = @"FloatingDockRecents"' in S
+assert "kSettingsFloatingDockAppLibrary: @YES" in S
+assert "kSettingsFloatingDockRecents: @YES" in S
+rows = S[S.index("- (NSArray<NSDictionary *> *)floatingDockRows"):]
+rows = rows[:rows.index("\n}\n")]
+assert rows.count('@"kind": @"toggle"') == 2
+assert "kSettingsFloatingDockAppLibrary" in rows
+assert "kSettingsFloatingDockRecents" in rows
+fdkey = S[S.index("static BOOL settings_key_is_floatingdock"):]
+fdkey = fdkey[:fdkey.index("\n}\n")]
+assert "kSettingsFloatingDockAppLibrary" in fdkey
+assert "kSettingsFloatingDockRecents" in fdkey
+
 print("apply-pending config ok")

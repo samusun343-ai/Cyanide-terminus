@@ -13,9 +13,24 @@
 
 #import <Foundation/Foundation.h>
 
-// Liquid Glass is left out of Settings → Tweaks for now: "Dock Without Glass"
-// paints the dock grey. 1 brings it back.
-#define CYANIDE_LIQUID_GLASS_AVAILABLE 0
+// Liquid Glass in Settings → Tweaks, split by risk so the safe switches can
+// ship without the rest. These three were one macro; keep them separate.
+//
+// The Settings entry and the four specular/shadow rows: SBDisableDockSpecular,
+// SBDisableFolderSpecular, SBDisableWidgetSpecular and
+// SBExcludeAllClearGlassShadows. Highlights and shadows only.
+#define CYANIDE_LIQUID_GLASS_AVAILABLE 1
+// The "Dock Without Glass" (SBDisableGlassDock, which paints the dock grey)
+// and "Lock Screen Without Glass" (SBDisallowGlassLockScreen, unverified)
+// rows. Off until each has its own device verdict. Restore must still write
+// both keys @NO so a value set by an older build can be undone.
+#define CYANIDE_GLASS_DOCK_AVAILABLE 0
+// darksword_tweaks hide-dock-background also force-zeroing
+// SBDockView._applyGlass. That was tied to the Liquid Glass entry above, so
+// re-enabling the specular/shadow rows would have silently changed that
+// tweak too. It stays off while SBDisableGlassDock is not offered; only
+// revisit it together with CYANIDE_GLASS_DOCK_AVAILABLE.
+#define CYANIDE_DOCK_GLASS_FORCE_ZERO 0
 
 typedef NS_ENUM(NSInteger, CYSwitchFile) {
     CYSwitchFileGlobal,    // SpringBoard's settings, through the global ones; needs a respring

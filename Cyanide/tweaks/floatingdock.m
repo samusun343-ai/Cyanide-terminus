@@ -514,12 +514,15 @@ static bool floatingdock_enable_library_defaults_for_controller(uint64_t control
         bool before = r_msg2_main(suggestionsModel, "recentsEnabled", 0, 0, 0, 0) != 0;
         if (gFloatingDockOrigRecentsEnabled < 0)
             gFloatingDockOrigRecentsEnabled = before ? 1 : 0;
-        if (!before)
-            r_msg2_main(suggestionsModel, "setRecentsEnabled:", 1, 0, 0, 0);
+        bool wantRecents = [[NSUserDefaults standardUserDefaults]
+            objectForKey:@"FloatingDockRecents"] == nil ||
+            [[NSUserDefaults standardUserDefaults] boolForKey:@"FloatingDockRecents"];
+        if (before != wantRecents)
+            r_msg2_main(suggestionsModel, "setRecentsEnabled:", wantRecents ? 1 : 0, 0, 0, 0);
         bool after = r_msg2_main(suggestionsModel, "recentsEnabled", 0, 0, 0, 0) != 0;
         printf("[FLOATING-DOCK] SBFloatingDockSuggestionsModel.recentsEnabled %d -> %d (original=%d)\n",
                before ? 1 : 0, after ? 1 : 0, gFloatingDockOrigRecentsEnabled);
-        recentsReady = after;
+        recentsReady = (after == wantRecents);
     } else {
         printf("[FLOATING-DOCK] SBFloatingDockSuggestionsModel.recentsEnabled is unavailable\n");
     }
@@ -535,13 +538,16 @@ static bool floatingdock_enable_library_defaults_for_controller(uint64_t control
     bool before = r_msg2_main(floatingDockDefaults, "appLibraryEnabled", 0, 0, 0, 0) != 0;
     if (gFloatingDockOrigAppLibraryEnabled < 0)
         gFloatingDockOrigAppLibraryEnabled = before ? 1 : 0;
-    if (!before) {
-        r_msg2_main(floatingDockDefaults, "setAppLibraryEnabled:", 1, 0, 0, 0);
+    bool wantLibrary = [[NSUserDefaults standardUserDefaults]
+        objectForKey:@"FloatingDockAppLibrary"] == nil ||
+        [[NSUserDefaults standardUserDefaults] boolForKey:@"FloatingDockAppLibrary"];
+    if (before != wantLibrary) {
+        r_msg2_main(floatingDockDefaults, "setAppLibraryEnabled:", wantLibrary ? 1 : 0, 0, 0, 0);
     }
     bool after = r_msg2_main(floatingDockDefaults, "appLibraryEnabled", 0, 0, 0, 0) != 0;
     printf("[FLOATING-DOCK] SBFloatingDockDefaults.appLibraryEnabled %d -> %d (original=%d)\n",
            before ? 1 : 0, after ? 1 : 0, gFloatingDockOrigAppLibraryEnabled);
-    return after && recentsReady;
+    return (after == wantLibrary) && recentsReady;
 }
 
 // Write back the captured originals on stop. Unknown (-1) values are

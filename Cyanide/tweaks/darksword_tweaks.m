@@ -1397,8 +1397,10 @@ static bool ds_set_dock_background_hidden(bool hidden)
     // iOS sets the glass again when light/dark changes: make that do nothing.
     bool kept = ds_force_method_zero("UIView", "sbh_applyDockGlassWithUserInterfaceStyle:") &&
                 ds_force_method_zero("UIView", "sbh_applyDockGlassWithGrouping:userInterfaceStyle:");
-#if CYANIDE_LIQUID_GLASS_AVAILABLE
+#if CYANIDE_DOCK_GLASS_FORCE_ZERO
     // _applyGlass too: with "Dock Without Glass" it paints that view grey.
+    // Its own macro, not CYANIDE_LIQUID_GLASS_AVAILABLE: the specular/shadow
+    // Liquid Glass rows being back must not change this tweak.
     kept = kept && ds_force_method_zero("SBDockView", "_applyGlass");
 #endif
     bool ok = ds_replace_dock_glass_view(dock, view, icons);
