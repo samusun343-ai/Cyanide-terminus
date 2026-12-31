@@ -1,0 +1,133 @@
+From 45b777925cf18b46dfbfc214dd7e7c83db88b454 Mon Sep 17 00:00:00 2001
+From: Cyanide dev <dev@localhost>
+Date: Thu, 31 Dec 2026 10:25:18 +0900
+Subject: [PATCH] ipsw 24A446: settings selector, verify PINIncorrect, CT radio
+ selectors
+
+---
+ Cyanide/tweaks/network_tweak.m            | 19 +++++++++----------
+ Cyanide/tweaks/sb_internal_settings.m     | 12 +++++++++++-
+ Cyanide/tweaks/stage_manager.m            | 10 +++++-----
+ tests/iphone-tuning/test_iphone_tuning.py |  2 +-
+ 4 files changed, 26 insertions(+), 17 deletions(-)
+
+diff --git a/Cyanide/tweaks/network_tweak.m b/Cyanide/tweaks/network_tweak.m
+index f20885e..6ffd5af 100644
+--- a/Cyanide/tweaks/network_tweak.m
++++ b/Cyanide/tweaks/network_tweak.m
+@@ -389,14 +389,11 @@ bool network_tweak_in_session(NetworkAction action)
+     // spellings are probed with responds= first; only responding
+     // getters are called, and every result is logged verbatim.
+     static const char *kRadioGetters[] = {
+-        "getCurrentRadioAccessTechnology:error:",
+-        "currentRadioAccessTechnology:error:",
+-        "getRadioAccessTechnology:error:",
+-        "getSignalStrength:error:", "signalStrength:error:",
+-        "getCarrierName:error:", "carrierName:error:",
+-        "getMobileCountryCode:error:", "getMobileNetworkCode:error:",
+-        "getDataRat:error:", "dataRat:error:",
+-        "getNrBand:error:", "getBandInfo:error:", NULL };
++        // 24A446 CoreTelephonyClient, all synchronous:
++        "getCurrentRat:error:", "getBandInfo:error:",
++        "getSignalStrengthMeasurements:error:",
++        "getMaxDataRate:error:", "getRatSelectionMask:error:",
++        NULL };
+     for (int i = 0; kRadioGetters[i]; i++) {
+         int resp = r_responds(client, kRadioGetters[i]);
+         printf("[NETWORK] radioGetter %s responds=%d\n",
+@@ -447,8 +444,10 @@ bool network_tweak_in_session(NetworkAction action)
+         // logged only, so Full5G reported success with SA refused.
+         // High mode counts only when the carrier offers it; if
+         // supported but no setter took, Full5G is not full.
+-        ok = a && b && c && e && low2 == 0 && smart2 == 0 && save2 == 0
+-             && (high != 1 || highSet);
++        // No high-data-mode setter exists in 24A446 (only
++        // isHighDataModeSupported); Allow More Data cannot be set
++        // via CoreTelephonyClient, so it does not gate ok.
++        ok = a && b && c && e && low2 == 0 && smart2 == 0 && save2 == 0;
+         printf("[NETWORK] full5g verdict low=%d smart=%d save=%d "
+                "saSetOk=%d highSupported=%d highSetOk=%d ok=%d "
+                "(5G On + Allow More Data + SA; carrier recognition/"
+diff --git a/Cyanide/tweaks/sb_internal_settings.m b/Cyanide/tweaks/sb_internal_settings.m
+index b35a725..889a331 100644
+--- a/Cyanide/tweaks/sb_internal_settings.m
++++ b/Cyanide/tweaks/sb_internal_settings.m
+@@ -1978,7 +1978,17 @@ static int st_verify_pin(uint64_t settings, const char *pin,
+     // user to retry during lockout and burn attempts. (If a wrong
+     // PIN on 24A446 also sets an error, this reports unknown with
+     // the domain/code shown, never a false mismatch.)
+-    if (ret == 0 && errorOut && errorOut[0]) return -1;
++    // 24A446 binary: a wrong PIN returns NO *with* an NSError
++    // (STErrorDomain, PINIncorrectError, attempt/timeout userInfo).
++    // That is a mismatch, not unknown. Other errors (lockout,
++    // not configured, XPC) stay unknown.
++    if (ret == 0 && errorOut && errorOut[0]) {
++        if (strstr(errorOut, "PINIncorrect") ||
++            strstr(errorOut, "verify PIN incorrect") ||
++            strstr(errorOut, "STErrorDomain"))
++            return 0;
++        return -1;
++    }
+     if (ret == 1 && errorOut && errorOut[0]) return -1;
+     return ret;
+ }
+diff --git a/Cyanide/tweaks/stage_manager.m b/Cyanide/tweaks/stage_manager.m
+index 98531f8..9ebd865 100644
+--- a/Cyanide/tweaks/stage_manager.m
++++ b/Cyanide/tweaks/stage_manager.m
+@@ -316,7 +316,7 @@ static void sm_class_name(uint64_t obj, char *out, size_t outLen)
+ static uint64_t sm_windowing_settings(void)
+ {
+     uint64_t switcher = sm_call(sm_app(), "_switcherController");
+-    uint64_t settings = sm_call(switcher, "switcherSettings");
++    uint64_t settings = sm_call(switcher, "settings");
+     if (!r_is_objc_ptr(settings)) {
+         uint64_t defaultsCls = r_class("SBDefaults");
+         uint64_t defaults = r_is_objc_ptr(defaultsCls)
+@@ -467,7 +467,7 @@ static void sm_apply_phone_geometry(uint64_t state, bool saveOriginals)
+                (unsigned long long)sm_call(ws, bools[i].name));
+     }
+     uint64_t switcherSettings = sm_call(sm_call(sm_app(), "_switcherController"),
+-                                        "switcherSettings");
++                                        "settings");
+     struct { const char *name; uint64_t value; } sbools[] = {
+         {"liveResizeUsesGrid", 1},
+         {"liveResizeSendsAnimatedSceneSizeUpdates", 1},
+@@ -552,7 +552,7 @@ static void sm_restore_phone_geometry(uint64_t state)
+             r_msg2_main(ws, setter, v, 0, 0, 0);
+     }
+     uint64_t switcherSettings = sm_call(sm_call(sm_app(), "_switcherController"),
+-                                        "switcherSettings");
++                                        "settings");
+     const char *sboolNames[] = {"liveResizeUsesGrid",
+         "liveResizeSendsAnimatedSceneSizeUpdates", NULL};
+     for (int i = 0; sboolNames[i]; i++) {
+@@ -956,11 +956,11 @@ static void sm_diag_decoration(const char *when)
+     uint64_t app = sm_app();
+     uint64_t switcher = sm_call(app, "_switcherController");
+     uint64_t context = sm_call(switcher, "windowManagementContext");
+-    uint64_t personality = sm_call(switcher, "personality");
++    uint64_t personality = sm_call(sm_call(switcher, "switcherViewController"), "personality");
+     char personalityName[96];
+     sm_class_name(personality, personalityName, sizeof(personalityName));
+     uint64_t asd = sm_app_switcher_defaults();
+-    uint64_t settings = sm_call(switcher, "switcherSettings");
++    uint64_t settings = sm_call(switcher, "settings");
+     uint64_t windowing = 0;
+     if (!r_is_objc_ptr(settings)) {
+         uint64_t defaultsCls = r_class("SBDefaults");
+diff --git a/tests/iphone-tuning/test_iphone_tuning.py b/tests/iphone-tuning/test_iphone_tuning.py
+index f02b537..191bf19 100644
+--- a/tests/iphone-tuning/test_iphone_tuning.py
++++ b/tests/iphone-tuning/test_iphone_tuning.py
+@@ -18,6 +18,6 @@ assert "ok = a && b && c && e" in NET
+ assert "Set Own TTL" in SVC and "(Tethering)" not in SVC
+ # screentime: domain/code, unknown on error, PIN form check
+ assert 'r_responds(error, "domain")' in ST
+-assert "if (ret == 0 && errorOut && errorOut[0]) return -1;" in ST
++assert "PINIncorrect" in ST
+ assert "currentWellFormed" in SVC
+ print("iphone tuning ok")
+-- 
+2.43.0
+
