@@ -1,0 +1,129 @@
+From 038eb464f7e5edfc3844ff9feedc8216e61d70ce Mon Sep 17 00:00:00 2001
+From: "Cyanide (Muse)" <noreply@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 08:56:17 +0900
+Subject: [PATCH 2/2] installer: custom one-shot tools as DirectTools
+ (Network/ScreenTime/CC)
+
+---
+ Cyanide/installer/PackageCatalog.m            | 51 +++++++++++++++++++
+ QUEUE-UI-TARGET-REWIRE.md                     | 12 +++--
+ tests/queue-ui-rewire/test_queue_ui_rewire.py |  6 +++
+ 3 files changed, 65 insertions(+), 4 deletions(-)
+
+diff --git a/Cyanide/installer/PackageCatalog.m b/Cyanide/installer/PackageCatalog.m
+index a900399..847af64 100644
+--- a/Cyanide/installer/PackageCatalog.m
++++ b/Cyanide/installer/PackageCatalog.m
+@@ -140,6 +140,9 @@ static const NSInteger kSecMascot           = SectionMascot;
+ static const NSInteger kSecShyLabels        = SectionShyLabels;
+ static const NSInteger kSecCozyBadges       = SectionCozyBadges;
+ static const NSInteger kSecStageManager     = SectionStageManager;
++static const NSInteger kSecNetwork          = SectionNetwork;
++static const NSInteger kSecScreenTime       = SectionScreenTime;
++static const NSInteger kSecControlCenter    = SectionControlCenter;
+ 
+ + (NSArray<Package *> *)allPackages
+ {
+@@ -488,6 +491,51 @@ static const NSInteger kSecStageManager     = SectionStageManager;
+                                           isNew:YES];
+         stageManager.settingsSection = kSecStageManager;
+ 
++        // One-shot custom tools are DirectTools, like upstream's CarPlay
++        // without Siri / Location Simulator: visible in the Installer,
++        // "Open Controls" goes to their Settings section, and they are
++        // never queued (nothing to keep applied). Their targets are
++        // daemons reached through SpringBoard as broker today
++        // (CommCenter, ScreenTimeAgent); see QUEUE-UI-TARGET-REWIRE.md.
++        Package *networkTool = [[Package alloc] initWithIdentifier:@"com.darksword.network-tool"
++                                           name:@"Network Speed / Cellular"
++                               shortDescription:@"TTL, TCP sysctls and 5G data modes"
++                                longDescription:@"Manual tool, not a queued package. TTL/hop-limit and TCP sysctls are written with per-key errno and readback logging, originals saved for Restore. Data modes and 5G Standalone go through CoreTelephony to CommCenter. Carrier behaviour is measured, never claimed.\n\nOpen Controls to probe or apply an action."
++                                        version:version
++                                         author:@"Cyanide"
++                                       category:@"System"
++                                     symbolName:@"antenna.radiowaves.left.and.right"
++                                           kind:PackageInstallKindDirectTool
++                                     enabledKey:nil
++                                          isNew:YES];
++        networkTool.settingsSection = kSecNetwork;
++
++        Package *screenTimeTool = [[Package alloc] initWithIdentifier:@"com.darksword.screen-time-tool"
++                                           name:@"Screen Time"
++                               shortDescription:@"Read and change this device's Screen Time"
++                                longDescription:@"Manual tool, not a queued package. Real Screen Time state lives in the ScreenTimeAgent daemons; changes go through Apple's synchronous client APIs and are verified by readback. Passcode actions ask first and never store or log the passcode.\n\nOpen Controls to read or change settings."
++                                        version:version
++                                         author:@"Cyanide"
++                                       category:@"System"
++                                     symbolName:@"hourglass"
++                                           kind:PackageInstallKindDirectTool
++                                     enabledKey:nil
++                                          isNew:YES];
++        screenTimeTool.settingsSection = kSecScreenTime;
++
++        Package *controlCenterTool = [[Package alloc] initWithIdentifier:@"com.darksword.control-center-tool"
++                                           name:@"Control Center"
++                               shortDescription:@"Present or dismiss Control Center"
++                                longDescription:@"Manual tool, not a queued package. Presents or dismisses Control Center on request.\n\nOpen Controls to use it."
++                                        version:version
++                                         author:@"Cyanide"
++                                       category:@"System"
++                                     symbolName:@"switch.2"
++                                           kind:PackageInstallKindDirectTool
++                                     enabledKey:nil
++                                          isNew:YES];
++        controlCenterTool.settingsSection = kSecControlCenter;
++
+         Package *quickLoader = [[Package alloc] initWithIdentifier:@"com.darksword.quickloader"
+                                            name:@"QuickLoader"
+                                shortDescription:@"Executes custom .js code"
+@@ -678,6 +726,9 @@ static const NSInteger kSecStageManager     = SectionStageManager;
+             shyLabels,
+             cozyBadges,
+             stageManager,
++            networkTool,
++            screenTimeTool,
++            controlCenterTool,
+             carPlayWithoutSiri,
+             quickLoader,
+         ];
+diff --git a/QUEUE-UI-TARGET-REWIRE.md b/QUEUE-UI-TARGET-REWIRE.md
+index 2843539..35c1943 100644
+--- a/QUEUE-UI-TARGET-REWIRE.md
++++ b/QUEUE-UI-TARGET-REWIRE.md
+@@ -59,10 +59,14 @@ the IPSW; candidates already identified in-tree are CommCenter (via
+ CoreTelephony), Preferences (Settings pages) and ScreenTimeAgent,
+ which today are reached indirectly through SpringBoard as broker.
+ 
+-One-shot tools (Network actions, XPC probes, Screen Time, Control
+-Center, Trash Ghost, Test Recipes) remain Settings tools, matching
+-upstream's rule that one-shot tweaks are not packages. Their buttons
+-are explicit actions; they do not fire on toggle/config edits.
++One-shot tools remain manual tools, matching upstream's rule that
++one-shot tweaks are not queued packages. Network, Screen Time and
++Control Center are now `PackageInstallKindDirectTool` entries (like
++upstream's CarPlay without Siri / Location Simulator): visible in the
++Installer, "Open Controls" opens their Settings section, never queued.
++XPC probes, Trash Ghost and Test Recipes stay Settings-only diagnostics.
++Their buttons are explicit actions; they do not fire on toggle/config
++edits.
+ 
+ ## Analysis target
+ 
+diff --git a/tests/queue-ui-rewire/test_queue_ui_rewire.py b/tests/queue-ui-rewire/test_queue_ui_rewire.py
+index 4e8d1db..b85bd91 100644
+--- a/tests/queue-ui-rewire/test_queue_ui_rewire.py
++++ b/tests/queue-ui-rewire/test_queue_ui_rewire.py
+@@ -57,4 +57,10 @@ body = S[i:S.index("// Daemon Manager write", i)]
+ assert "TerminusDuoRemoteCallSupported()" in body
+ assert "init_remote_call(processName.UTF8String" in body
+ 
++
++# 7. One-shot custom tools are DirectTools (visible, never queued).
++for ident in ("com.darksword.network-tool", "com.darksword.screen-time-tool",
++              "com.darksword.control-center-tool"):
++    i = CAT.index(ident)
++    assert "PackageInstallKindDirectTool" in CAT[i:i+1200], ident
+ print("queue ui rewire ok")
+-- 
+2.43.0
+
