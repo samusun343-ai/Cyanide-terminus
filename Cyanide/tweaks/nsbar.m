@@ -249,22 +249,13 @@ static void nsbar_make_label_click_through(uint64_t label)
 static void nsbar_make_window_click_through(uint64_t win)
 {
     if (!r_is_objc_ptr(win)) return;
+    r_msg2_main(win, "setOpaque:", 0, 0, 0, 0);
     r_msg2_main(win, "setUserInteractionEnabled:", 0, 0, 0, 0);
     r_msg2_main(win, "setMultipleTouchEnabled:", 0, 0, 0, 0);
     r_msg2_main(win, "setExclusiveTouch:", 0, 0, 0, 0);
-
-    const char *selectors[] = {
-        "_setWindowIgnoresHitTest:",
-        "setWindowIgnoresHitTest:",
-        "_setIgnoresHitTesting:",
-        "setIgnoresHitTesting:",
-        "setIgnoresHitTest:",
-    };
-    for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); i++) {
-        if (r_responds_main(win, selectors[i])) {
-            r_msg2_main(win, selectors[i], 1, 0, 0, 0);
-        }
-    }
+    // Click-through comes from setUserInteractionEnabled:0 above. No
+    // hit-test-ignoring setter name is confirmed for this window, so
+    // none is probed.
 }
 
 static uint64_t nsbar_overlay_font(void)
@@ -297,7 +288,8 @@ static void nsbar_apply_overlay_style(uint64_t label)
     if (r_is_objc_ptr(font)) {
         r_msg2_main(label, "setFont:", font, 0, 0, 0);
     }
-    r_msg2_main(label, "setAdjustsFontSizeToFitWidth:", 0, 0, 0, 0);
+    r_msg2_main(label, "setAdjustsFontSizeToFitWidth:", 1, 0, 0, 0);
+    r_send_double_main(label, "setMinimumScaleFactor:", 0.7);
     r_msg2_main(label, "setLineBreakMode:", 2, 0, 0, 0); // NSLineBreakByClipping
 
     uint64_t layer = r_msg2_main(label, "layer", 0, 0, 0, 0);
@@ -691,7 +683,7 @@ static bool nsbar_install_overlay(NSString *text, NSBarPosition position)
     r_msg2_main(label, "setTag:", kNSBarOverlayTag, 0, 0, 0);
     r_msg2_main(label, "setTextAlignment:", 1, 0, 0, 0);
     r_msg2_main(label, "setNumberOfLines:", 1, 0, 0, 0);
-    r_msg2_main(label, "setAdjustsFontSizeToFitWidth:", 0, 0, 0, 0);
+    r_msg2_main(label, "setAdjustsFontSizeToFitWidth:", 1, 0, 0, 0);
     r_msg2_main(label, "setLineBreakMode:", 2, 0, 0, 0);
     NSBAR_DEBUG_LOG("[NSBAR][DEBUG][install] label base-config elapsed=%llums\n",
                     nsbar_elapsed_ms_since(labelStart));
@@ -793,8 +785,21 @@ bool nsbar_stop_in_session(void)
 
     uint64_t win = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
                                 app, assocKey, 0, 0, 0, 0, 0, 0);
+    // Partial state (association lost, globals kept) still detaches.
+    if (!r_is_objc_ptr(win)) win = gNSBarOverlayWindow;
     if (r_is_objc_ptr(win)) {
         r_msg2_main(win, "setHidden:", 1, 0, 0, 0);
+        // Detach fully, not just hide: the label leaves the window and
+        // the window leaves its scene, so nothing of the overlay stays
+        // reachable in SpringBoard after the association is cleared
+        // below. A later apply builds a fresh window/label.
+        uint64_t label = r_msg2_main(win, "viewWithTag:", kNSBarOverlayTag, 0, 0, 0);
+        if (!r_is_objc_ptr(label)) label = gNSBarOverlayLabel;
+        if (r_is_objc_ptr(label) &&
+            r_responds_main(label, "removeFromSuperview"))
+            r_msg2_main(label, "removeFromSuperview", 0, 0, 0, 0);
+        if (r_responds_main(win, "setWindowScene:"))
+            r_msg2_main(win, "setWindowScene:", 0, 0, 0, 0);
         r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject", app, assocKey, 0, 1, 0, 0, 0, 0);
     }
 

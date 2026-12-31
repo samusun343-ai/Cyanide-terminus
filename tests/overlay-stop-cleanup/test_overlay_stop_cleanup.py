@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Static checks: overnight item 7 (overlay stop cleanup, applied to
-mascot/livewp/lockglyph) + item 10 small also-writes
-(control_center/sb_materials/appswitchergrid).
+mascot/livewp/lockglyph and statbar/nsbar/nicebarlite) + item 10 small
+also-writes (control_center/sb_materials/appswitchergrid).
+
+statbar/nsbar/nicebarlite are iOS27 kLive-gated; the cleanup is still
+asserted so stop is correct when the gate lifts.
 
 Confirmed names only. Where a write has no confirmed value or signal
 (appswitchergrid metrics, control-center completion block), the check
@@ -18,6 +21,9 @@ LOCKGLYPH = (T / "lockglyph.m").read_text()
 CC = (T / "control_center.m").read_text()
 SBMAT = (T / "sb_materials.m").read_text()
 GRID = (T / "appswitchergrid.m").read_text()
+STATBAR = (T / "statbar.m").read_text()
+NSBAR = (T / "nsbar.m").read_text()
+NBL = (T / "nicebarlite.m").read_text()
 
 
 def segment(src, start, end):
@@ -119,5 +125,87 @@ for setter in ("setGridSwitcherPageScale", "setDeckSwitcherPageScale",
                "setGridSwitcherHorizontalInterpageSpacing",
                "setGridSwitcherVerticalNaturalSpacing"):
     assert setter not in GRID, setter
+
+# --- StatBar stop: hide+detach label, detach window from scene ---
+stop = segment(STATBAR, "bool statbar_stop_in_session(void)",
+               "void statbar_forget_remote_state")
+for sel in ('"setHidden:"', '"removeFromSuperview"', '"setWindowScene:"'):
+    assert sel in stop, sel
+# label found by tag, cached global as fallback; partial state (assoc
+# lost) still detaches the cached window
+assert '"viewWithTag:", kStatBarOverlayTag' in stop
+assert "label = gStatBarOverlayLabel" in stop
+assert "win = gStatBarOverlayWindow" in stop
+# detach before the association/global state is cleared
+assert stop.index('"removeFromSuperview"') \
+    < stop.index('"setWindowScene:"') \
+    < stop.index('"objc_setAssociatedObject", app, assocKey, 0')
+assert stop.index('"setWindowScene:"') < stop.index("gStatBarOverlayWindow = 0")
+# new sends are responds-guarded
+assert 'r_responds_main(label, "removeFromSuperview")' in stop
+assert 'r_responds_main(win, "setWindowScene:")' in stop
+# label shrink-to-fit + non-opaque window on install/reuse
+style = segment(STATBAR, "static void statbar_apply_overlay_style",
+                "static bool statbar_apply_overlay_layout")
+assert '"setAdjustsFontSizeToFitWidth:", 1' in style
+assert '"setMinimumScaleFactor:", 0.7' in style
+assert STATBAR.count('"setOpaque:", 0') == 2  # fresh + cached window
+
+# --- NSBar stop: same detach; dead hit-test probes deleted ---
+stop = segment(NSBAR, "bool nsbar_stop_in_session(void)",
+               "void nsbar_forget_remote_state")
+for sel in ('"setHidden:"', '"removeFromSuperview"', '"setWindowScene:"'):
+    assert sel in stop, sel
+assert '"viewWithTag:", kNSBarOverlayTag' in stop
+assert "label = gNSBarOverlayLabel" in stop
+assert "win = gNSBarOverlayWindow" in stop
+assert stop.index('"removeFromSuperview"') \
+    < stop.index('"setWindowScene:"') \
+    < stop.index('"objc_setAssociatedObject", app, assocKey, 0')
+assert stop.index('"setWindowScene:"') < stop.index("gNSBarOverlayWindow = 0")
+assert 'r_responds_main(label, "removeFromSuperview")' in stop
+assert 'r_responds_main(win, "setWindowScene:")' in stop
+# the five unconfirmed hit-test setter names are gone entirely;
+# click-through is setUserInteractionEnabled:0
+for sel in ("_setWindowIgnoresHitTest:", "setWindowIgnoresHitTest:",
+            "_setIgnoresHitTesting:", "setIgnoresHitTesting:",
+            "setIgnoresHitTest:"):
+    assert sel not in NSBAR, sel
+click = segment(NSBAR, "static void nsbar_make_window_click_through",
+                "static uint64_t nsbar_overlay_font")
+assert '"setUserInteractionEnabled:", 0' in click
+assert '"setOpaque:", 0' in click  # fresh + cached window via this helper
+style = segment(NSBAR, "static void nsbar_apply_overlay_style",
+                "static bool nsbar_valid_screen_length")
+assert '"setAdjustsFontSizeToFitWidth:", 1' in style
+assert '"setMinimumScaleFactor:", 0.7' in style
+assert '"setAdjustsFontSizeToFitWidth:", 0' not in NSBAR
+
+# --- NiceBarLite stop: every slot label detached, window off scene ---
+stop = segment(NBL, "bool nicebarlite_stop_in_session(void)",
+               "void nicebarlite_forget_remote_state")
+for sel in ('"setHidden:"', '"removeFromSuperview"', '"setWindowScene:"'):
+    assert sel in stop, sel
+# all slots, global first then by-tag fallback; partial state detaches
+assert "for (int i = 0; i < NiceBarLiteSlotCount; i++)" in stop
+assert "label = gNBLLabels[i]" in stop
+assert '"viewWithTag:", kNBLBaseTag + i' in stop
+assert "win = gNBLWindow" in stop
+assert stop.index('"removeFromSuperview"') \
+    < stop.index('"setWindowScene:"') \
+    < stop.index('"objc_setAssociatedObject", app, assocKey, 0')
+assert stop.index('"setWindowScene:"') \
+    < stop.index("nicebarlite_forget_remote_state();")
+assert 'r_responds_main(label, "removeFromSuperview")' in stop
+assert 'r_responds_main(win, "setWindowScene:")' in stop
+# explicit single-line label config + non-opaque window
+style = segment(NBL, "static void nbl_apply_label_style",
+                "static void nbl_refresh_text_colors")
+assert '"setNumberOfLines:", 1' in style
+assert '"setLineBreakMode:", 4' in style
+click = segment(NBL, "static void nbl_make_window_click_through",
+                "static void nbl_purge_legacy_window_views")
+assert '"setOpaque:", 0' in click
+assert '"setUserInteractionEnabled:", 0' in click
 
 print("overlay stop cleanup + item10 static checks passed")

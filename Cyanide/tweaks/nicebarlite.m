@@ -1038,6 +1038,7 @@ static bool nbl_send_rect_main(uint64_t obj, const char *selName,
 static void nbl_make_window_click_through(uint64_t win)
 {
     if (!r_is_objc_ptr(win)) return;
+    r_msg2_main(win, "setOpaque:", 0, 0, 0, 0);
     r_msg2_main(win, "setUserInteractionEnabled:", 0, 0, 0, 0);
 }
 
@@ -1169,6 +1170,11 @@ static double nbl_side_margin_for_slot(NiceBarLiteSlot slot, NiceBarLiteConfig c
 static void nbl_apply_label_style(uint64_t label, NiceBarLiteSlot slot)
 {
     if (!r_is_objc_ptr(label)) return;
+
+    r_msg2_main(label, "setNumberOfLines:", 1, 0, 0, 0);
+    // NSLineBreakByTruncatingTail, the UILabel default, stated so a
+    // reused label cannot carry a different mode into a slot.
+    r_msg2_main(label, "setLineBreakMode:", 4, 0, 0, 0);
 
     if (!r_is_objc_ptr(gNBLUIFontClass)) gNBLUIFontClass = r_class("UIFont");
     if (r_is_objc_ptr(gNBLUIFontClass)) {
@@ -1705,8 +1711,24 @@ bool nicebarlite_stop_in_session(void)
     if (!assocKey) return false;
     uint64_t win = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
                                 app, assocKey, 0, 0, 0, 0, 0, 0);
+    // Partial state (association lost, globals kept) still detaches.
+    if (!r_is_objc_ptr(win)) win = gNBLWindow;
     if (r_is_objc_ptr(win)) {
         r_msg2_main(win, "setHidden:", 1, 0, 0, 0);
+        // Detach fully, not just hide: every slot label leaves the
+        // window and the window leaves its scene, so nothing of the
+        // overlay stays reachable in SpringBoard after the association
+        // is cleared below. A later apply builds a fresh window/labels.
+        for (int i = 0; i < NiceBarLiteSlotCount; i++) {
+            uint64_t label = gNBLLabels[i];
+            if (!r_is_objc_ptr(label))
+                label = r_msg2_main(win, "viewWithTag:", kNBLBaseTag + i, 0, 0, 0);
+            if (r_is_objc_ptr(label) &&
+                r_responds_main(label, "removeFromSuperview"))
+                r_msg2_main(label, "removeFromSuperview", 0, 0, 0, 0);
+        }
+        if (r_responds_main(win, "setWindowScene:"))
+            r_msg2_main(win, "setWindowScene:", 0, 0, 0, 0);
         r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject", app, assocKey, 0, 1, 0, 0, 0, 0);
     }
     nicebarlite_forget_remote_state();
