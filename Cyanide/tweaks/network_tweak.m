@@ -227,6 +227,18 @@ bool network_tweak_in_session(NetworkAction action)
     bool ok = true;
 
     if (action == NetworkActionProbe) {
+        // Non-SpringBoard expansion via XPC clients linked into
+        // SpringBoard: report which candidate client classes are
+        // reachable from this session (class present != entitlement
+        // granted; each target still needs its own verdict).
+        static const char *kXpcClients[] = {
+            "CoreTelephonyClient", "ScreenTimeSettingsServiceClient",
+            "STPrivateServiceClient", "UNUserNotificationCenter",
+            "MRMediaRemoteServiceClient", "DNDModeSelectionService",
+            "FCFocusClient", "PSListController", NULL };
+        for (int i = 0; kXpcClients[i]; i++)
+            printf("[NETWORK] xpcClient %s present=%d\n",
+                   kXpcClients[i], r_is_objc_ptr(r_class(kXpcClients[i])));
         int read = 0;
         for (size_t i = 0; i < kProbeCount; i++) {
             int v = 0;
