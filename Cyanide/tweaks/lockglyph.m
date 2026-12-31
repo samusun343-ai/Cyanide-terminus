@@ -311,6 +311,54 @@ static uint64_t lg_still_image(NSString *path)
     return r_is_objc_ptr(image) ? r_msg2_main(image, "retain", 0, 0, 0, 0) : 0;
 }
 
+// Frame-sequence directory: media path is a folder of still images
+// (frame001.png, frame002.png, ...). Sorted by filename, played at
+// 12fps nominal (speed multiplier applies). Classic LockGlyph themes
+// shipped as image sequences; GIF/APNG remain supported as files.
+static uint64_t lg_sequence_image(NSString *dirPath, double speed)
+{
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:dirPath error:nil];
+    NSMutableArray<NSString *> *frames = [NSMutableArray array];
+    for (NSString *name in names) {
+        NSString *ext = name.pathExtension.lowercaseString;
+        if ([ext isEqualToString:@"png"] || [ext isEqualToString:@"jpg"] ||
+            [ext isEqualToString:@"jpeg"] || [ext isEqualToString:@"heic"])
+            [frames addObject:name];
+    }
+    [frames sortUsingSelector:@selector(localizedStandardCompare:)];
+    if (frames.count == 0) return 0;
+    if (frames.count > LG_MAX_FRAMES)
+        [frames removeObjectsInRange:NSMakeRange(LG_MAX_FRAMES, frames.count - LG_MAX_FRAMES)];
+
+    uint64_t arrayCls = r_class("NSMutableArray");
+    uint64_t remoteFrames = r_is_objc_ptr(arrayCls)
+        ? r_msg2_main(arrayCls, "array", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(remoteFrames)) return 0;
+    for (NSString *name in frames) {
+        uint64_t image = lg_still_image([dirPath stringByAppendingPathComponent:name]);
+        if (image) {
+            r_msg2_main(remoteFrames, "addObject:", image, 0, 0, 0);
+            r_msg2(image, "release", 0, 0, 0, 0);
+        }
+    }
+    uint64_t frameCount = r_msg2_main(remoteFrames, "count", 0, 0, 0, 0);
+    printf("[LOCKGLYPH] sequence %s: %llu frames\n",
+           dirPath.UTF8String, (unsigned long long)frameCount);
+    if (frameCount == 0) return 0;
+    if (frameCount == 1) {
+        uint64_t image = r_msg2_main(remoteFrames, "objectAtIndex:", 0, 0, 0, 0);
+        return r_is_objc_ptr(image) ? r_msg2_main(image, "retain", 0, 0, 0, 0) : 0;
+    }
+    double duration = (double)frameCount / 12.0;
+    if (speed > 0.05 && isfinite(speed)) duration /= speed;
+    uint64_t image = r_msg2_main_raw(r_class("UIImage"),
+        "animatedImageWithImages:duration:",
+        &remoteFrames, sizeof(remoteFrames), &duration, sizeof(duration),
+        NULL, 0, NULL, 0);
+    return r_is_objc_ptr(image) ? r_msg2_main(image, "retain", 0, 0, 0, 0) : 0;
+}
+
 static uint64_t lg_symbol_image(const char *name, double size,
                                 double r, double g, double b)
 {
@@ -430,7 +478,10 @@ static uint64_t lg_make_state_view(LGState state, NSString *mediaPath,
 
     uint64_t image = 0;
     if (mediaPath) {
-        image = lg_path_is_animated(mediaPath)
+        BOOL isDir = NO;
+        [[NSFileManager defaultManager] fileExistsAtPath:mediaPath isDirectory:&isDir];
+        image = isDir ? lg_sequence_image(mediaPath, config.speed)
+            : lg_path_is_animated(mediaPath)
             ? lg_animated_image(mediaPath, config.speed, config.loop)
             : lg_still_image(mediaPath);
         if (!image) {
