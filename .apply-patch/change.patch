@@ -1,0 +1,1213 @@
+From 83da2a47fbd1f46984604410937abde675cd270e Mon Sep 17 00:00:00 2001
+From: Cyanide dev <dev@localhost>
+Date: Thu, 31 Dec 2026 10:31:36 +0000
+Subject: [PATCH] config queue wiring, liquid glass specular, mt controls stock
+ path + sizingPolicy
+
+---
+ Cyanide/SettingsViewController.m              |  63 ++-
+ Cyanide/tweaks/darksword_tweaks.m             |   4 +-
+ Cyanide/tweaks/floatingdock.m                 |  18 +-
+ Cyanide/tweaks/preference_switches.h          |  21 +-
+ Cyanide/tweaks/stage_manager.m                | 403 ++++++++++++++----
+ .../test_apply_pending_config.py              |  50 +++
+ tests/dock-background/test_dock_background.py |   6 +-
+ .../test_floatingdock_network_restore.py      |   2 +-
+ tests/liquid-glass/test_liquid_glass.py       | 114 +++++
+ tests/mt-controls/test_mt_controls.py         | 233 ++++++++++
+ .../test_preference_switches.py               |   8 +-
+ 11 files changed, 826 insertions(+), 96 deletions(-)
+ create mode 100644 tests/liquid-glass/test_liquid_glass.py
+ create mode 100644 tests/mt-controls/test_mt_controls.py
+
+diff --git a/Cyanide/SettingsViewController.m b/Cyanide/SettingsViewController.m
+index ca2bce2..4438310 100644
+--- a/Cyanide/SettingsViewController.m
++++ b/Cyanide/SettingsViewController.m
+@@ -637,6 +637,8 @@ NSString * const kSettingsAxonLiteEnabled = @"AxonLiteEnabled";
+ 
+ NSString * const kSettingsAppSwitcherGridEnabled = @"AppSwitcherGridEnabled";
+ NSString * const kSettingsFloatingDockEnabled = @"FloatingDockEnabled";
++static NSString * const kSettingsFloatingDockAppLibrary = @"FloatingDockAppLibrary";
++static NSString * const kSettingsFloatingDockRecents = @"FloatingDockRecents";
+ NSString * const kSettingsLockedPreviewsEnabled = @"LockedPreviewsEnabled";
+ NSString * const kSettingsSwitcherAutoCloseEnabled = @"SwitcherAutoCloseEnabled";
+ NSString * const kSettingsSwitcherAutoCloseBundles = @"SwitcherAutoCloseBundles";
+@@ -2452,6 +2454,21 @@ static void settings_mark_tweak_applied(NSString *key, BOOL applied)
+     @synchronized (requested) { [requested removeObject:key]; }
+     settings_set_persisted_applied(key, applied);
+     settings_breaker_note_result(key, applied);
++    if (applied) {
++        // A config edit queues its package explicitly (see
++        // settings_note_package_configuration_changed); once the tweak is
++        // actually applied -- live apply in-session, or a run -- that
++        // Confirm row is redundant, so drop it. Safe as a choke point:
++        // a queue commit clears its explicit installs before the run marks
++        // anything applied, and the audited applied=YES callers are
++        // live-apply/run success paths (the exceptions mark keys with no
++        // toggle package -- GravityLite, SBC label config keys -- or, for
++        // Themer/SnowBoard theme clearing, a tweak just disabled, whose
++        // queued install should go anyway). Dequeue hops to the main queue
++        // itself; the config-edit queue call is synchronous on main, so
++        // queue-then-dequeue ordering holds.
++        [[PackageQueue sharedQueue] dequeueExplicitInstallWithEnabledKey:key];
++    }
+ }
+ 
+ BOOL settings_tweak_is_applied(NSString *key)
+@@ -9943,9 +9960,13 @@ static BOOL settings_key_is_sbc_configuration(NSString *key)
+ static void settings_note_package_configuration_changed(NSString *key)
+ {
+     // Custom package tweaks: a configuration edit is new desired state.
+-    // Mark the package apply-pending so it enters the Installer queue
+-    // (live-apply, when a session is already open, marks it applied again
+-    // on success). Settings edits never start a run by themselves.
++    // Mark the package apply-pending and queue it explicitly, so Confirm
++    // applies just it when no session is open (an apply-pending marker
++    // alone is only a needs-re-apply row, which Confirm does not apply).
++    // Live-apply, when a session is already open, marks it applied again
++    // on success, which dequeues the explicit entry. Queueing posts the
++    // change notification only, never the enqueue one: settings edits
++    // never start a run by themselves.
+     NSString *packageKey = nil;
+     if ([key hasPrefix:@"ShyLabels"]) packageKey = kSettingsShyLabelsEnabled;
+     else if ([key hasPrefix:@"CozyBadges"]) packageKey = kSettingsCozyBadgesEnabled;
+@@ -9959,15 +9980,22 @@ static void settings_note_package_configuration_changed(NSString *key)
+     else if ([key hasPrefix:@"SwitcherAutoClose"]) packageKey = kSettingsSwitcherAutoCloseEnabled;
+     else if ([key hasPrefix:@"SBInternal"]) packageKey = kSettingsSBInternalSettingsEnabled;
+     else if ([key hasPrefix:@"Themer"]) packageKey = kSettingsThemerEnabled;
++    else if ([key hasPrefix:@"FloatingDock"]) packageKey = kSettingsFloatingDockEnabled;
+     if (packageKey && ![key isEqualToString:packageKey] &&
+         [NSUserDefaults.standardUserDefaults boolForKey:packageKey]) {
+         settings_mark_tweak_applied(packageKey, NO);
++        [[PackageQueue sharedQueue] queuePackageForApplyWithEnabledKey:packageKey];
+         settings_notify_package_queue_changed_async();
+     }
+-    if (settings_key_is_sbc_configuration(key)) {
++    if (settings_key_is_sbc_configuration(key) &&
++        [NSUserDefaults.standardUserDefaults boolForKey:kSettingsSBCEnabled]) {
+         // A configuration edit is new desired state, so invalidate the
+-        // process-local marker and let the Installer show an apply action.
++        // process-local marker and queue SBC explicitly for Confirm.
++        // Guarded on SBC being enabled: editing its config while disabled
++        // must not queue an activation (enabling SBC later needs-apply
++        // anyway, so no stale marker is lost by skipping the mark).
+         settings_mark_tweak_applied(kSettingsSBCEnabled, NO);
++        [[PackageQueue sharedQueue] queuePackageForApplyWithEnabledKey:kSettingsSBCEnabled];
+         printf("[SETTINGS] SBC config changed via %s; marked layout apply pending\n",
+                key.UTF8String);
+         log_user("[SBCUSTOMIZER] Settings changed — layout apply is pending.\n");
+@@ -10035,7 +10063,9 @@ static BOOL settings_key_is_appswitchergrid(NSString *key)
+ 
+ static BOOL settings_key_is_floatingdock(NSString *key)
+ {
+-    return [key isEqualToString:kSettingsFloatingDockEnabled];
++    return [key isEqualToString:kSettingsFloatingDockEnabled] ||
++           [key isEqualToString:kSettingsFloatingDockAppLibrary] ||
++           [key isEqualToString:kSettingsFloatingDockRecents];
+ }
+ 
+ static BOOL settings_key_is_lockedpreviews(NSString *key)
+@@ -10972,7 +11002,10 @@ static void settings_schedule_live_apply_for_key_internal(NSString *key)
+                 }
+                 settings_notify_package_queue_changed_async();
+             });
+-        } else if (![d boolForKey:kSettingsFloatingDockEnabled]) {
++        } else if (![d boolForKey:kSettingsFloatingDockEnabled] &&
++                   [key isEqualToString:kSettingsFloatingDockEnabled]) {
++            // Only the enabled key itself stops the Dock; an App Library /
++            // Recents edit while disabled just saves the choice.
+             settings_mark_tweak_applied(kSettingsFloatingDockEnabled, NO);
+             settings_notify_package_queue_changed_async();
+             if (g_springboard_rc_ready) {
+@@ -11515,6 +11548,8 @@ void settings_register_defaults(void)
+ 
+         kSettingsAppSwitcherGridEnabled: @NO,
+         kSettingsFloatingDockEnabled: @NO,
++        kSettingsFloatingDockAppLibrary: @YES,
++        kSettingsFloatingDockRecents: @YES,
+         kSettingsLockedPreviewsEnabled: @NO,
+         kSettingsSwitcherAutoCloseEnabled: @NO,
+         kSettingsLockGlyphEnabled: @NO,
+@@ -17487,7 +17522,9 @@ static NSString * const kGlassChoicePrefix = @"GlassChoice.";
+         [self applySwitches:[self glassChoicesAllOff:NO] file:CYSwitchFileGlobal named:@"Liquid Glass"
+                     message:@"The glass settings are saved. Respring now to apply?" mayRun:YES];
+     else if ([action isEqualToString:@"glass-restore"]) {
+-        NSDictionary *off = [self glassChoicesAllOff:YES];
++        NSDictionary *off = @{ kCYSwitchNoDockHighlight: @NO, kCYSwitchNoFolderHighlight: @NO,
++                              kCYSwitchNoWidgetHighlight: @NO, kCYSwitchNoGlassShadows: @NO,
++                              kCYSwitchNoGlassDock: @NO, kCYSwitchNoGlassLockScreen: @NO };
+         [self showGlassChoices:off];
+         [self applySwitches:off file:CYSwitchFileGlobal named:@"Liquid Glass"
+                     message:@"The glass is back to normal. Respring now to apply?" mayRun:YES];
+@@ -18436,8 +18473,10 @@ static NSUInteger settings_tab_index_for_title(UITabBarController *tab, NSString
+         choice(kCYSwitchNoFolderHighlight, @"Remove Folder Highlights"),
+         choice(kCYSwitchNoWidgetHighlight, @"Remove Widget Highlights"),
+         choice(kCYSwitchNoGlassShadows,    @"Remove Glass Shadows"),
++#if CYANIDE_GLASS_DOCK_AVAILABLE
+         choice(kCYSwitchNoGlassDock,       @"Dock Without Glass"),
+         choice(kCYSwitchNoGlassLockScreen, @"Lock Screen Without Glass"),
++#endif
+         @{ @"kind": @"button", @"title": @"Apply Glass Settings", @"action": @"glass-apply" },
+         @{ @"kind": @"button", @"title": @"Restore All Glass",    @"action": @"glass-restore" },
+         @{ @"kind": @"button", @"title": @"Read Current Value",   @"action": @"glass-read" },
+@@ -19058,6 +19097,12 @@ static const NSInteger kPasscodePreviewRow = 1;
+         @{ @"kind": @"info",
+            @"title": applied ? @"Dock: iPad" : @"Dock: Stock",
+            @"subtitle": @"Turn it off in the Installer to bring the stock Dock back; a respring always does." },
++        @{ @"kind": @"toggle", @"key": kSettingsFloatingDockAppLibrary,
++           @"title": @"App Library in Dock",
++           @"subtitle": @"Show the App Library button at the end of the Dock." },
++        @{ @"kind": @"toggle", @"key": kSettingsFloatingDockRecents,
++           @"title": @"Recent Apps in Dock",
++           @"subtitle": @"Show recent and suggested apps in the Dock." },
+     ];
+ }
+ 
+@@ -20111,6 +20156,8 @@ static const NSInteger kPasscodePreviewRow = 1;
+     } else if (section == SectionFloatingDock) {
+         [out addObject:@{@"title": @"Dock",
+                          @"value": settings_tweak_is_applied(kSettingsFloatingDockEnabled) ? @"iPad" : @"Stock"}];
++        [out addObject:@{@"title": @"App Library", @"value": [d boolForKey:kSettingsFloatingDockAppLibrary] ? @"On" : @"Off"}];
++        [out addObject:@{@"title": @"Recent Apps", @"value": [d boolForKey:kSettingsFloatingDockRecents] ? @"On" : @"Off"}];
+     } else if (section == SectionFastLockXLite) {
+         BOOL alwaysOnIntent = [d boolForKey:kSettingsFastLockXLiteEnabled];
+         BOOL alwaysOnApplied = settings_tweak_is_applied(kSettingsFastLockXLiteEnabled);
+diff --git a/Cyanide/tweaks/darksword_tweaks.m b/Cyanide/tweaks/darksword_tweaks.m
+index 7148351..ecfb426 100644
+--- a/Cyanide/tweaks/darksword_tweaks.m
++++ b/Cyanide/tweaks/darksword_tweaks.m
+@@ -1397,8 +1397,10 @@ static bool ds_set_dock_background_hidden(bool hidden)
+     // iOS sets the glass again when light/dark changes: make that do nothing.
+     bool kept = ds_force_method_zero("UIView", "sbh_applyDockGlassWithUserInterfaceStyle:") &&
+                 ds_force_method_zero("UIView", "sbh_applyDockGlassWithGrouping:userInterfaceStyle:");
+-#if CYANIDE_LIQUID_GLASS_AVAILABLE
++#if CYANIDE_DOCK_GLASS_FORCE_ZERO
+     // _applyGlass too: with "Dock Without Glass" it paints that view grey.
++    // Its own macro, not CYANIDE_LIQUID_GLASS_AVAILABLE: the specular/shadow
++    // Liquid Glass rows being back must not change this tweak.
+     kept = kept && ds_force_method_zero("SBDockView", "_applyGlass");
+ #endif
+     bool ok = ds_replace_dock_glass_view(dock, view, icons);
+diff --git a/Cyanide/tweaks/floatingdock.m b/Cyanide/tweaks/floatingdock.m
+index b43a824..045e507 100644
+--- a/Cyanide/tweaks/floatingdock.m
++++ b/Cyanide/tweaks/floatingdock.m
+@@ -514,12 +514,15 @@ static bool floatingdock_enable_library_defaults_for_controller(uint64_t control
+         bool before = r_msg2_main(suggestionsModel, "recentsEnabled", 0, 0, 0, 0) != 0;
+         if (gFloatingDockOrigRecentsEnabled < 0)
+             gFloatingDockOrigRecentsEnabled = before ? 1 : 0;
+-        if (!before)
+-            r_msg2_main(suggestionsModel, "setRecentsEnabled:", 1, 0, 0, 0);
++        bool wantRecents = [[NSUserDefaults standardUserDefaults]
++            objectForKey:@"FloatingDockRecents"] == nil ||
++            [[NSUserDefaults standardUserDefaults] boolForKey:@"FloatingDockRecents"];
++        if (before != wantRecents)
++            r_msg2_main(suggestionsModel, "setRecentsEnabled:", wantRecents ? 1 : 0, 0, 0, 0);
+         bool after = r_msg2_main(suggestionsModel, "recentsEnabled", 0, 0, 0, 0) != 0;
+         printf("[FLOATING-DOCK] SBFloatingDockSuggestionsModel.recentsEnabled %d -> %d (original=%d)\n",
+                before ? 1 : 0, after ? 1 : 0, gFloatingDockOrigRecentsEnabled);
+-        recentsReady = after;
++        recentsReady = (after == wantRecents);
+     } else {
+         printf("[FLOATING-DOCK] SBFloatingDockSuggestionsModel.recentsEnabled is unavailable\n");
+     }
+@@ -535,13 +538,16 @@ static bool floatingdock_enable_library_defaults_for_controller(uint64_t control
+     bool before = r_msg2_main(floatingDockDefaults, "appLibraryEnabled", 0, 0, 0, 0) != 0;
+     if (gFloatingDockOrigAppLibraryEnabled < 0)
+         gFloatingDockOrigAppLibraryEnabled = before ? 1 : 0;
+-    if (!before) {
+-        r_msg2_main(floatingDockDefaults, "setAppLibraryEnabled:", 1, 0, 0, 0);
++    bool wantLibrary = [[NSUserDefaults standardUserDefaults]
++        objectForKey:@"FloatingDockAppLibrary"] == nil ||
++        [[NSUserDefaults standardUserDefaults] boolForKey:@"FloatingDockAppLibrary"];
++    if (before != wantLibrary) {
++        r_msg2_main(floatingDockDefaults, "setAppLibraryEnabled:", wantLibrary ? 1 : 0, 0, 0, 0);
+     }
+     bool after = r_msg2_main(floatingDockDefaults, "appLibraryEnabled", 0, 0, 0, 0) != 0;
+     printf("[FLOATING-DOCK] SBFloatingDockDefaults.appLibraryEnabled %d -> %d (original=%d)\n",
+            before ? 1 : 0, after ? 1 : 0, gFloatingDockOrigAppLibraryEnabled);
+-    return after && recentsReady;
++    return (after == wantLibrary) && recentsReady;
+ }
+ 
+ // Write back the captured originals on stop. Unknown (-1) values are
+diff --git a/Cyanide/tweaks/preference_switches.h b/Cyanide/tweaks/preference_switches.h
+index d475129..3010e26 100644
+--- a/Cyanide/tweaks/preference_switches.h
++++ b/Cyanide/tweaks/preference_switches.h
+@@ -13,9 +13,24 @@
+ 
+ #import <Foundation/Foundation.h>
+ 
+-// Liquid Glass is left out of Settings → Tweaks for now: "Dock Without Glass"
+-// paints the dock grey. 1 brings it back.
+-#define CYANIDE_LIQUID_GLASS_AVAILABLE 0
++// Liquid Glass in Settings → Tweaks, split by risk so the safe switches can
++// ship without the rest. These three were one macro; keep them separate.
++//
++// The Settings entry and the four specular/shadow rows: SBDisableDockSpecular,
++// SBDisableFolderSpecular, SBDisableWidgetSpecular and
++// SBExcludeAllClearGlassShadows. Highlights and shadows only.
++#define CYANIDE_LIQUID_GLASS_AVAILABLE 1
++// The "Dock Without Glass" (SBDisableGlassDock, which paints the dock grey)
++// and "Lock Screen Without Glass" (SBDisallowGlassLockScreen, unverified)
++// rows. Off until each has its own device verdict. Restore must still write
++// both keys @NO so a value set by an older build can be undone.
++#define CYANIDE_GLASS_DOCK_AVAILABLE 0
++// darksword_tweaks hide-dock-background also force-zeroing
++// SBDockView._applyGlass. That was tied to the Liquid Glass entry above, so
++// re-enabling the specular/shadow rows would have silently changed that
++// tweak too. It stays off while SBDisableGlassDock is not offered; only
++// revisit it together with CYANIDE_GLASS_DOCK_AVAILABLE.
++#define CYANIDE_DOCK_GLASS_FORCE_ZERO 0
+ 
+ typedef NS_ENUM(NSInteger, CYSwitchFile) {
+     CYSwitchFileGlobal,    // SpringBoard's settings, through the global ones; needs a respring
+diff --git a/Cyanide/tweaks/stage_manager.m b/Cyanide/tweaks/stage_manager.m
+index fe84be1..3624161 100644
+--- a/Cyanide/tweaks/stage_manager.m
++++ b/Cyanide/tweaks/stage_manager.m
+@@ -664,15 +664,21 @@ static uint64_t sm_ivar_ptr(uint64_t, uint64_t);
+ // User 2026-12-30 17:23 JST: the three buttons at a window's
+ // top-left. 24A446 facts: preferredWindowControlsPlacement absent
+ // defaults to 1=Hidden (getter 0x22509482c); placement 2 is the
+-// inline form (windowControlsInline* offsets); the default
+-// modifier's topAffordanceOptionsMaskForLeafAppLayout: is literally
++// inline form; the default modifier's
++// topAffordanceOptionsMaskForLeafAppLayout: is literally
+ // mov x0,#0;ret (0x224a8acc4) while the floor modifier builds the
+-// stock nonzero mask (0x224acb2c4, base 0x63ff0). So: placement
+-// getter <- return-2 donor (SBDeckSwitcherModifier dockUpdateMode,
+-// same donor appswitchergrid uses), default mask <- floor IMP,
+-// existing decorated VCs get setNubViewHidden:NO. Originals saved
+-// in state, restored on disable. Diag verdict discriminates
+-// placement/mask/nub/frame in one measurement.
++// stock nonzero mask (0x224acb2c4, base 0x63ff0). Stock-path form
++// (overnight-mt-plan.md Patch B): placement getter <- return-2
++// donor (SBDeckSwitcherModifier dockUpdateMode), then per overlay
++// push the live floor-style mask + stock layout (style 2/3 only)
++// through SBTopAffordanceViewController's own 5-arg
++// updateTopAffordanceContextMenuWithOptions:... via
++// r_msg2_main_raw5, so setElements:/hidden/layout all move
++// together the way stock moves them. No mask poke, no forced
++// layout, no SWK alpha/hidden forcing, never setHidden: on
++// topVC (assertion failure in 24A446). Restore pushes
++// options=0/hidden=YES (stock phone state) before unswapping.
++// Originals saved in state, restored on disable.
+ static uint64_t sm_method(const char *cls, const char *sel)
+ {
+     uint64_t c = r_class(cls), sl = r_sel(sel);
+@@ -708,98 +714,342 @@ static void sm_unswap_imp(uint64_t state, const char *saveKey,
+         r_dlsym_call(R_TIMEOUT, "method_setImplementation",
+                      method, imp, 0, 0, 0, 0, 0, 0);
+ }
+-static void sm_apply_controls(uint64_t state)
++// class_getInstanceMethod returns the nearest superclass Method if
++// the class does not define the selector itself; swapping that
++// would rewrite the superclass for every subclass (the bug that
++// once rewrote UIViewController). Return 0 unless the method is
++// defined on cls.
++static uint64_t sm_method_owned(const char *clsName, const char *selName)
+ {
+-    // Full-IPSW audit 2026-12-30: placement 2 maps to layout
+-    // style 3 (windowControlsLayoutForApplicationFrame:...), not
+-    // style 2; the floor mask IMP reads its own _activeAppLayout
+-    // ivar and must not be swapped onto the default modifier; and
+-    // blocking setHidden:/setAutoHides: made re-apply a no-op.
+-    // Stock form: placement getter -> 2, per-overlay layout from
+-    // the fluid switcher, applied via updateWindowControlsLayout:,
+-    // mask filled only when stock left it 0, auto-hide off, stock
+-    // setHidden:NO.
+-    bool placement = sm_swap_imp(state, "controlsPlacementImp",
+-        sm_method("SBDeviceApplicationSceneHandle",
+-                  "preferredWindowControlsPlacement"),
+-        sm_imp(sm_method("SBDeckSwitcherModifier", "dockUpdateMode")));
++    uint64_t cls = r_class(clsName);
++    uint64_t sel = r_sel(selName);
++    if (!r_is_objc_ptr(cls) || !sel) return 0;
++    uint64_t method = r_dlsym_call(R_TIMEOUT, "class_getInstanceMethod",
++                                   cls, sel, 0, 0, 0, 0, 0, 0);
++    if (!method) return 0;
++    uint64_t superCls = r_dlsym_call(R_TIMEOUT, "class_getSuperclass",
++                                     cls, 0, 0, 0, 0, 0, 0, 0);
++    if (r_is_objc_ptr(superCls)) {
++        uint64_t superMethod =
++            r_dlsym_call(R_TIMEOUT, "class_getInstanceMethod",
++                         superCls, sel, 0, 0, 0, 0, 0, 0);
++        if (superMethod && superMethod == method) {
++            printf("[STAGEMGR] %s %s is inherited, not owned; "
++                   "refusing swap\n", clsName, selName);
++            return 0;
++        }
++    }
++    return method;
++}
++
++#define SM_SIZING_SEL \
++    "preferredSizingPolicyForSwitcherWindowManagementContext:" \
++    "displayIdentity:contentOrientation:containerOrientation:"
++
++// Force snap-to-grid (0) while Flexible is enabled: stock returns
++// zoomed-to-fill (1, scaled "fat app") for apps that do not
++// declare scene resizing, and maximized (2) for classic /
++// non-flexible cases. Donor is
++// -[SBDefaultImplementationsSwitcherModifier
++// selectedActionTypeForLeafAppLayout:] @0x224a8acbc, verified
++// byte-for-byte in the 24A446 DSC extract (analysis/bin/
++// SpringBoard) on 2026-12-31: d2800000 d65f03c0 (mov x0,#0; ret),
++// an 8-byte body ignoring self/arguments. Not the neighbouring
++// topAffordanceOptionsMaskForLeafAppLayout: @0x224a8acc4 (also
++// mov x0,#0;ret): that is a legacy swap target
++// (controlsMaskImp), so a state dict from an older build could
++// mean its current IMP is the floor modifier's, which reads its
++// own ivars -- transplanting that onto SBApplication is the
++// documented hazard. The selectedActionType donor is never a
++// swap target anywhere in this tree. Class-wide for as long as
++// enabled; restored in sm_restore (including
++// rollback-on-failed-enable). Failure is partial, not fatal to
++// Flexible: the verdict line says so.
++static bool sm_apply_sizing_policy(uint64_t state)
++{
++    uint64_t method = sm_method_owned("SBApplication", SM_SIZING_SEL);
++    uint64_t donor = sm_imp(sm_method_owned(
++        "SBDefaultImplementationsSwitcherModifier",
++        "selectedActionTypeForLeafAppLayout:"));
++    uint64_t before = sm_imp(method);
++    bool ok = method && donor && before &&
++              sm_swap_imp(state, "sizingPolicyImp", method, donor);
++    printf("[STAGEMGR] sizing verdict: swap=%d targetImp=0x%llx "
++           "donorImp=0x%llx nowImp=0x%llx (expect now==donor, policy 0 "
++           "snap-to-grid)\n", ok,
++           (unsigned long long)before, (unsigned long long)donor,
++           (unsigned long long)sm_imp(method));
++    return ok;
++}
++
++static void sm_restore_sizing_policy(uint64_t state)
++{
++    sm_unswap_imp(state, "sizingPolicyImp",
++                  sm_method_owned("SBApplication", SM_SIZING_SEL));
++}
++
++// SBWindowControlsLayout {style q, underlapsStatusBar B, margin
++// CGPoint}. The local struct pads underlaps to 8 bytes; total
++// must stay 32, which is what
++// windowControlsLayoutForLiveContentOverlay: returns and what
++// the 5-arg update's signature copies.
++typedef struct {
++    int64_t style;
++    uint64_t underlaps;
++    double margin[2];
++} SMWindowControlsLayout;
++_Static_assert(sizeof(SMWindowControlsLayout) == 32,
++               "SBWindowControlsLayout must be 32 bytes");
++
++static int64_t sm_interface_orientation(uint64_t fluid)
++{
++    uint64_t o = sm_call(fluid, "switcherInterfaceOrientation");
++    if (o >= 1 && o <= 4) return (int64_t)o;
++    uint64_t config = sm_call(fluid, "windowingConfiguration");
++    o = sm_call(config, "interfaceOrientation");
++    if (o >= 1 && o <= 4) return (int64_t)o;
++    return 1;   // portrait; only reached if both live sources are absent
++}
++
++// One stock-path top-affordance update. Sizes are fixed by the
++// 24A446 signature: options q, selectedActionType q, layout 32B,
++// hidden B, interfaceOrientation q. Capture ok/sent immediately:
++// the next r_msg_main* call overwrites both thread-local flags.
++static bool sm_push_top_affordance(uint64_t receiver, uint64_t options,
++                                   SMWindowControlsLayout layout,
++                                   bool hidden, int64_t orientation,
++                                   bool *sentOut)
++{
++    uint64_t selectedActionType = 0;
++    unsigned char hid = hidden ? 1 : 0;
++    r_msg2_main_raw5(receiver,
++        "updateTopAffordanceContextMenuWithOptions:selectedActionType:"
++        "layout:hidden:interfaceOrientation:",
++        &options, sizeof(options),
++        &selectedActionType, sizeof(selectedActionType),
++        &layout, sizeof(layout),
++        &hid, sizeof(hid),
++        &orientation, sizeof(orientation));
++    bool ok = r_last_main_ok();
++    if (sentOut) *sentOut = r_last_main_sent();
++    return ok;
++}
++
++typedef struct {
++    int overlays, topPresent, nubCleared, pushed, preZeroed;
++    int styleBad, noReceiver, shown, frameOk;
++    uint64_t mask;          // mask pushed (show) -- same for all overlays
++    int64_t orientation;
++} SMControlsCounts;
++
++// show=true: full floor-style mask, hidden=NO, stock layout
++// (style 2/3 only; 0/1/4 means placement/flexible gating is
++// wrong upstream and forcing a layout would fight stock --
++// counted, logged, skipped).
++// show=false (restore): options=0, hidden=YES, current layout
++// preserved.
++static SMControlsCounts sm_push_controls_all(bool show)
++{
++    SMControlsCounts c = {0};
+     uint64_t fluid = sm_fluid();
++    c.orientation = sm_interface_orientation(fluid);
++    uint64_t context = sm_call(sm_switcher(), "windowManagementContext");
++    bool autoStage =
++        sm_call(context, "isAutomaticStageCreationEnabled") != 0;
++    // Floor-modifier mask, embedded single display, flexible:
++    // 0x5063ff2 (base 0x63ff0 | bit26 not-SlideOver | bit24
++    // embedded | bit1 not-maximized) | bit25 (killing allowed --
++    // stock includes it while flexible; omitting it plausibly
++    // drops the close element) | bit3 iff automatic stage
++    // creation. Maximized overlays swap bit1 for bit2 below.
++    uint64_t maskBase = 0x5063ff2ULL | 0x2000000ULL |
++                        (autoStage ? 0x8ULL : 0);
++    c.mask = maskBase;
++
+     uint64_t overlays = sm_call(fluid, "liveContentOverlays");
+     uint64_t values = r_is_objc_ptr(overlays) &&
+         r_responds(overlays, "allValues")
+         ? r_msg2_main(overlays, "allValues", 0, 0, 0, 0) : 0;
+     uint64_t n = r_is_objc_ptr(values) ? sm_call(values, "count") : 0;
+     if (n > 6) n = 6;
+-    int nubCleared = 0, topPresent = 0, maskNonzero = 0, frameOk = 0;
+-    int styleInline = 0, shown = 0;
++    c.overlays = (int)n;
++
+     for (uint64_t i = 0; i < n; i++) {
+-        uint64_t overlay = r_msg2_main(values, "objectAtIndex:", i, 0, 0, 0);
++        uint64_t overlay = r_msg2_main(values, "objectAtIndex:",
++                                       i, 0, 0, 0);
+         uint64_t decorated = sm_call(overlay,
+             "_medusaDecoratedDeviceApplicationSceneViewController");
+-        if (r_is_objc_ptr(decorated) &&
++        if (show && r_is_objc_ptr(decorated) &&
+             r_responds(decorated, "setNubViewHidden:")) {
+             r_msg2_main(decorated, "setNubViewHidden:", 0, 0, 0, 0);
+-            if (!sm_call(decorated, "isNubViewHidden")) nubCleared++;
++            if (!sm_call(decorated, "isNubViewHidden")) c.nubCleared++;
+         }
+         uint64_t topVC = sm_ivar_ptr(decorated, 0x430);
+-        if (r_is_objc_ptr(topVC)) {
+-            topPresent++;
+-            uint64_t m = 0;
+-            remote_read(topVC + 0x3f8, &m, sizeof(m));
+-            if (!m) { m = 0x5063ff2; remote_write(topVC + 0x3f8, &m, sizeof(m)); } // full mask incl conditional bits (24A446 floor modifier)
+-            if (m) maskNonzero++;
+-            // SBWindowControlsLayout {style, underlaps, margin{x,y}}
+-            struct { int64_t style; uint64_t underlaps;
+-                     double margin[2]; } layout = {3, 1, {10, 8}};
++        if (r_is_objc_ptr(topVC)) c.topPresent++;
++
++        // Receiver: topVC if it answers, else the decorated VC,
++        // whose implementation forwards verbatim to its topVC.
++        const char *sel =
++            "updateTopAffordanceContextMenuWithOptions:"
++            "selectedActionType:layout:hidden:interfaceOrientation:";
++        uint64_t receiver = 0;
++        if (r_is_objc_ptr(topVC) && r_responds(topVC, sel))
++            receiver = topVC;
++        else if (r_is_objc_ptr(decorated) && r_responds(decorated, sel))
++            receiver = decorated;
++        if (!receiver) { c.noReceiver++; continue; }
++
++        SMWindowControlsLayout layout = {4, 0, {0, 0}};  // Hidden
++        bool haveLayout = false;
++        if (show) {
++            SMWindowControlsLayout stock = {0, 0, {0, 0}};
+             if (r_is_objc_ptr(fluid) && r_responds(fluid,
+-                    "windowControlsLayoutForLiveContentOverlay:")) {
+-                struct { int64_t style; uint64_t underlaps;
+-                         double margin[2]; } stock = {0, 0, {0, 0}};
+-                if (r_msg2_main_struct_ret(fluid,
+-                        "windowControlsLayoutForLiveContentOverlay:",
+-                        &stock, sizeof(stock),
+-                        &overlay, sizeof(overlay),
+-                        NULL, 0, NULL, 0, NULL, 0) &&
+-                    stock.style == 3)
+-                    memcpy(&layout, &stock, sizeof(layout));
++                    "windowControlsLayoutForLiveContentOverlay:") &&
++                r_msg2_main_struct_ret(fluid,
++                    "windowControlsLayoutForLiveContentOverlay:",
++                    &stock, sizeof(stock),
++                    &overlay, sizeof(overlay),
++                    NULL, 0, NULL, 0, NULL, 0) &&
++                (stock.style == 2 || stock.style == 3)) {
++                layout = stock;
++                haveLayout = true;
++            }
++            if (!haveLayout) {
++                printf("[STAGEMGR] controls: overlay %llu stock layout "
++                       "style=%lld margin=%.1f,%.1f -- not forcing\n",
++                       (unsigned long long)i, (long long)stock.style,
++                       stock.margin[0], stock.margin[1]);
++                c.styleBad++;
++                continue;
+             }
+-            if (layout.style == 3) styleInline++;
+-            if (r_responds(topVC, "updateWindowControlsLayout:"))
+-                r_msg2_main_raw(topVC, "updateWindowControlsLayout:",
+-                                &layout, sizeof(layout),
+-                                NULL, 0, NULL, 0, NULL, 0);
++        } else if (r_is_objc_ptr(topVC)) {
++            // Preserve whatever layout is live; restore only
++            // zeroes the mask and hides. _windowControlsLayout
++            // ivar at +0x448.
++            haveLayout = remote_read(topVC + 0x448, &layout,
++                                     sizeof(layout));
++        }
++        (void)haveLayout;   // hide with Hidden layout is still correct
++
++        if (!show) {
++            bool sent = false;
++            if (sm_push_top_affordance(receiver, 0, layout, true,
++                                       c.orientation, &sent))
++                c.pushed++;
++            continue;
++        }
++
++        uint64_t mask = maskBase;
++        if (sm_call(overlay, "isMaximized"))
++            mask = (mask & ~0x2ULL) | 0x4ULL;   // bit2 instead of bit1
++
++        // setElements: runs only when options or orientation
++        // changed. A mask poked by an older build can already
++        // equal the target with stale elements, making a single
++        // push a no-op; pre-zero only in exactly that case (or
++        // when the readback failed).
++        uint64_t curMask = 0;
++        int64_t curOrient = 0;
++        bool readOK = r_is_objc_ptr(topVC) &&
++            remote_read(topVC + 0x3f8, &curMask, sizeof(curMask)) &&
++            remote_read(topVC + 0x400, &curOrient, sizeof(curOrient));
++        if (!readOK ||
++            (curMask == mask && curOrient == c.orientation)) {
++            bool sent = false;
++            if (sm_push_top_affordance(receiver, 0, layout, true,
++                                       c.orientation, &sent))
++                c.preZeroed++;
++            // Proceed to the full push regardless: it is the
++            // next state, not a retry. If the pre-zero ran, the
++            // full push is needed; if it did not, the full push
++            // still sets hidden/layout.
++        }
++        bool sent = false;
++        bool ok = sm_push_top_affordance(receiver, mask, layout, false,
++                                         c.orientation, &sent);
++        if (ok) c.pushed++;
++        else printf("[STAGEMGR] controls: overlay %llu push failed "
++                    "sent=%d (not retrying in-loop)\n",
++                    (unsigned long long)i, sent);
++
++        if (r_is_objc_ptr(topVC)) {
+             if (r_responds(topVC, "setAutoHides:"))
+                 r_msg2_main(topVC, "setAutoHides:", 0, 0, 0, 0);
+-            uint64_t presence = sm_ivar_ptr(topVC, 0x3f0);
+-            if (r_is_objc_ptr(presence) &&
+-                r_responds(presence, "setAutoHideAffordance:"))
+-                r_msg2_main(presence, "setAutoHideAffordance:",
+-                            0, 0, 0, 0);
+-            // NOTE: -[SBTopAffordanceViewController setHidden:] is an
+-            // assertion failure in 24A446; never call it.
++            // NOTE: -[SBTopAffordanceViewController setHidden:]
++            // is an assertion failure in 24A446; never call it.
++            // No SWK-view alpha/hidden forcing either: stock
++            // alpha animation overwrites it on the next layout
++            // update.
+             unsigned char hid = 0xFF;
++            uint64_t afterMask = 0;
+             remote_read(topVC + 0x440, &hid, 1);
+-            if (hid == 0) shown++;
+-            uint64_t cv = sm_call(topVC, "windowControlsView");
+-            if (r_is_objc_ptr(cv)) {
+-                if (r_responds(cv, "setHidden:"))
+-                    r_msg2_main(cv, "setHidden:", 0, 0, 0, 0);
+-                sm_set_double(cv, "alpha", 1);
+-            }
++            remote_read(topVC + 0x3f8, &afterMask, sizeof(afterMask));
++            if (hid == 0 && afterMask == mask) c.shown++;
++            else printf("[STAGEMGR] controls: overlay %llu readback "
++                        "mask=0x%llx want=0x%llx hidden=%u\n",
++                        (unsigned long long)i,
++                        (unsigned long long)afterMask,
++                        (unsigned long long)mask, hid);
+         }
+         double f[4];
+         if (sm_rect(sm_call(overlay, "windowControlsView"), "frame", f) &&
+-            f[2] > 0 && f[3] > 0) frameOk++;
++            f[2] > 0 && f[3] > 0) c.frameOk++;
+     }
+-    printf("[STAGEMGR] controls verdict: placement2=%d overlays=%llu "
+-           "nubCleared=%d topVC=%d maskNonzero=%d styleInline=%d "
+-           "shown=%d frameNonzero=%d (tap close/min/max; "
+-           "vphone-unverified)\n",
+-           placement, (unsigned long long)n, nubCleared,
+-           topPresent, maskNonzero, styleInline, shown, frameOk);
++    return c;
++}
++
++// Per-app sizing sample via the scene-handle wrapper. Fail-soft;
++// the wrapper may apply its own gating, so treat as
++// discriminating evidence, not donor proof -- IMP equality in
++// the sizing verdict is the proof of swap.
++static int64_t sm_sizing_sample(void)
++{
++    uint64_t fluid = sm_fluid();
++    uint64_t overlays = sm_call(fluid, "liveContentOverlays");
++    uint64_t values = r_is_objc_ptr(overlays) &&
++        r_responds(overlays, "allValues")
++        ? r_msg2_main(overlays, "allValues", 0, 0, 0, 0) : 0;
++    uint64_t overlay = r_is_objc_ptr(values) &&
++        sm_call(values, "count") > 0
++        ? r_msg2_main(values, "objectAtIndex:", 0, 0, 0, 0) : 0;
++    uint64_t handle = sm_call(overlay, "sceneHandle");
++    const char *sel =
++        "_preferredSizingPolicyForContentOrientation:containerOrientation:";
++    if (!r_is_objc_ptr(handle) || !r_responds(handle, sel)) return -1;
++    int64_t o = sm_interface_orientation(fluid);
++    return (int64_t)r_msg2_main(handle, sel, (uint64_t)o, (uint64_t)o,
++                                0, 0);
++}
++
++static void sm_apply_controls(uint64_t state)
++{
++    bool placement = sm_swap_imp(state, "controlsPlacementImp",
++        sm_method("SBDeviceApplicationSceneHandle",
++                  "preferredWindowControlsPlacement"),
++        sm_imp(sm_method("SBDeckSwitcherModifier", "dockUpdateMode")));
++    SMControlsCounts c = sm_push_controls_all(true);
++    printf("[STAGEMGR] controls verdict: placement2=%d overlays=%d "
++           "nubCleared=%d topVC=%d pushed=%d preZeroed=%d styleBad=%d "
++           "noReceiver=%d shown=%d frameNonzero=%d mask=0x%llx "
++           "orientation=%lld (tap close/min/max; vphone-unverified)\n",
++           placement, c.overlays, c.nubCleared, c.topPresent, c.pushed,
++           c.preZeroed, c.styleBad, c.noReceiver, c.shown, c.frameOk,
++           (unsigned long long)c.mask, (long long)c.orientation);
+ }
++
+ static void sm_restore_controls(uint64_t state)
+ {
++    // Push stock state back while the placement swap is still
++    // live (so the layout query still answers in the flexible
++    // form), then unswap. Safe with no saved state:
++    // options=0/hidden=YES is the stock phone state for these
++    // objects. A failed push must not block restore: counts
++    // only, unswaps proceed. setAutoHides:NO and nub state are
++    // not restored (stock re-derives auto-hide from the
++    // home-affordance path; default _autoHides is NO).
++    SMControlsCounts c = sm_push_controls_all(false);
++    printf("[STAGEMGR] controls restore: overlays=%d pushed=%d "
++           "noReceiver=%d\n", c.overlays, c.pushed, c.noReceiver);
+     sm_unswap_imp(state, "controlsPlacementImp",
+         sm_method("SBDeviceApplicationSceneHandle",
+                   "preferredWindowControlsPlacement"));
+@@ -1582,6 +1832,7 @@ static bool sm_restore(uint64_t app, uint64_t pc, uint64_t state)
+     sm_restore_phone_geometry(state);
+     sm_restore_orientation(state);
+     sm_restore_controls(state);
++    sm_restore_sizing_policy(state);
+     found = false;
+     uint64_t caps = r_is_objc_ptr(state)
+         ? sm_dict_get_num(state, "caps", &found) : 0;
+@@ -1748,6 +1999,10 @@ bool stage_manager_enable_in_session(void)
+     if (ok) {
+         sm_apply_phone_geometry(state, !already);
+         sm_apply_orientation(state, !already);
++        // Before regeneration, so app-layout attributes are
++        // built with sizing policy 0. Partial on failure, not
++        // folded into ok/rollback.
++        sm_apply_sizing_policy(state);
+         sm_apply_controls(state);
+     }
+     // Stage 4: at most one regeneration.
+@@ -1766,6 +2021,10 @@ bool stage_manager_enable_in_session(void)
+         // defaults; reapply iPhone form on the live objects.
+         sm_apply_phone_geometry(state, false);
+         sm_apply_controls(state);
++        // First point the wrapper sample is meaningful in a
++        // Flexible context (expect 0 snap-to-grid).
++        printf("[STAGEMGR] sizing sample: policy=%lld\n",
++               (long long)sm_sizing_sample());
+         sm_apply_phone_configuration();
+         sm_install_resident(state);
+     }
+diff --git a/tests/apply-pending-config/test_apply_pending_config.py b/tests/apply-pending-config/test_apply_pending_config.py
+index f625305..98c5c10 100644
+--- a/tests/apply-pending-config/test_apply_pending_config.py
++++ b/tests/apply-pending-config/test_apply_pending_config.py
+@@ -62,4 +62,54 @@ assert "hideLabels ? 0 : 1" in b  # showsLabels written back on un-hide
+ assert '"SBIconLocationFolder", !hideLabels' in b
+ assert b.count('"setNumberOfLandscapeColumns:"') >= 2  # grid + dock
+ 
++# --- Explicit queueing (overnight-queue-plan.md section 2c) ---
++# A config edit queues its package explicitly (Confirm applies it with no
++# session); the queue method itself posts change-only, never enqueue, so a
++# settings edit cannot start a right-away run.
++assert "queuePackageForApplyWithEnabledKey:packageKey" in note
++assert note.index("settings_mark_tweak_applied(packageKey, NO)") < \
++    note.index("queuePackageForApplyWithEnabledKey:packageKey")
++# FloatingDock App Library / Recents edits queue the iPad Dock package.
++assert 'hasPrefix:@"FloatingDock"]' in note
++assert "kSettingsFloatingDockEnabled" in note
++# SBC: guarded on SBC enabled, for both the mark and the queue, so a config
++# edit while disabled cannot queue an activation.
++sbc = note[note.index("settings_key_is_sbc_configuration(key)"):]
++assert "boolForKey:kSettingsSBCEnabled" in sbc
++assert sbc.index("boolForKey:kSettingsSBCEnabled") < \
++    sbc.index("queuePackageForApplyWithEnabledKey:kSettingsSBCEnabled")
++assert sbc.index("boolForKey:kSettingsSBCEnabled") < \
++    sbc.index("settings_mark_tweak_applied(kSettingsSBCEnabled, NO)")
++
++Q = (ROOT / "Cyanide/installer/PackageQueue.m").read_text()
++queue_edit = Q[Q.index("- (BOOL)queuePackageForApplyWithEnabledKey:"):]
++queue_edit = queue_edit[:queue_edit.index("\n}\n")]
++assert "notifyChange" in queue_edit and "notifyEnqueue" not in queue_edit
++
++# Live-apply / run success dequeues the explicit entry at the single
++# mark-applied choke point, only on applied=YES.
++mark = S[S.index("static void settings_mark_tweak_applied(NSString *key, BOOL applied)\n{"):]
++mark = mark[:mark.index("\n}\n")]
++assert "if (applied)" in mark
++assert "dequeueExplicitInstallWithEnabledKey:key" in mark
++assert mark.index("if (applied)") < \
++    mark.index("dequeueExplicitInstallWithEnabledKey:key")
++
++# FloatingDock rows: own keys, registered defaults YES (preserve the
++# forced-on App Library / Recents behaviour), toggle rows, and the
++# live-apply key set covers them (only the enabled key stops the Dock).
++assert 'kSettingsFloatingDockAppLibrary = @"FloatingDockAppLibrary"' in S
++assert 'kSettingsFloatingDockRecents = @"FloatingDockRecents"' in S
++assert "kSettingsFloatingDockAppLibrary: @YES" in S
++assert "kSettingsFloatingDockRecents: @YES" in S
++rows = S[S.index("- (NSArray<NSDictionary *> *)floatingDockRows"):]
++rows = rows[:rows.index("\n}\n")]
++assert rows.count('@"kind": @"toggle"') == 2
++assert "kSettingsFloatingDockAppLibrary" in rows
++assert "kSettingsFloatingDockRecents" in rows
++fdkey = S[S.index("static BOOL settings_key_is_floatingdock"):]
++fdkey = fdkey[:fdkey.index("\n}\n")]
++assert "kSettingsFloatingDockAppLibrary" in fdkey
++assert "kSettingsFloatingDockRecents" in fdkey
++
+ print("apply-pending config ok")
+diff --git a/tests/dock-background/test_dock_background.py b/tests/dock-background/test_dock_background.py
+index eb8a4ff..bf48464 100644
+--- a/tests/dock-background/test_dock_background.py
++++ b/tests/dock-background/test_dock_background.py
+@@ -59,7 +59,7 @@ static bool shown(void) { return parent[ICONS] == held && parent[held] == DOCK &
+ MAIN = r'''
+ int main(void) {
+     reset(true);                                                     // iOS 27
+-    assert(darksword_tweak_hide_dock_background_in_session() && marks == 1 && hooks == 2 + CYANIDE_LIQUID_GLASS_AVAILABLE);
++    assert(darksword_tweak_hide_dock_background_in_session() && marks == 1 && hooks == 2 + CYANIDE_DOCK_GLASS_FORCE_ZERO);
+     assert(held == PLAIN && shown() && !glass[PLAIN] && !parent[BG]);   // icons on a plain view, the glass one gone
+     hooks = 0;                                                       // the undo restores the methods first
+     assert(ds_set_dock_background_hidden(false) && glass[PLAIN] && shown());
+@@ -75,8 +75,8 @@ int main(void) {
+ with tempfile.TemporaryDirectory() as t:
+     t = pathlib.Path(t)
+     (t / "m.m").write_text(STUB + code + MAIN)
+-    for glass in (0, 1):   # the _applyGlass hook comes back with the Liquid Glass settings
+-        subprocess.run(["xcrun", "clang", "-Wno-everything", f"-DCYANIDE_LIQUID_GLASS_AVAILABLE={glass}", "-include", "assert.h", "-framework", "Foundation", t / "m.m", "-o", t / "t"], check=True)
++    for glass in (0, 1):   # the _applyGlass hook is its own macro, decoupled from the Liquid Glass rows
++        subprocess.run(["xcrun", "clang", "-Wno-everything", f"-DCYANIDE_DOCK_GLASS_FORCE_ZERO={glass}", "-include", "assert.h", "-framework", "Foundation", t / "m.m", "-o", t / "t"], check=True)
+         subprocess.run([t / "t"], check=True, stdout=subprocess.PIPE)
+ undo = M[M.index("bool darksword_tweak_undo_in_session("):]
+ assert undo.index("method_setImplementation") < undo.index("ds_set_dock_background_hidden(false)")
+diff --git a/tests/floatingdock-network-restore/test_floatingdock_network_restore.py b/tests/floatingdock-network-restore/test_floatingdock_network_restore.py
+index 89f8e48..b51cc18 100644
+--- a/tests/floatingdock-network-restore/test_floatingdock_network_restore.py
++++ b/tests/floatingdock-network-restore/test_floatingdock_network_restore.py
+@@ -16,7 +16,7 @@ NET = (ROOT / "Cyanide/tweaks/network_tweak.m").read_text()
+ assert '"recentsEnabled"' in FD and '"setRecentsEnabled:"' in FD
+ # capture once, before forcing on; retry must not capture forced value
+ assert "if (gFloatingDockOrigRecentsEnabled < 0)" in FD
+-assert 'r_msg2_main(suggestionsModel, "setRecentsEnabled:", 1, 0, 0, 0)' in FD
++assert "FloatingDockRecents" in FD
+ # restore writes the captured original back, read back to verify
+ assert "gFloatingDockOrigRecentsEnabled, 0, 0, 0" in FD
+ assert "restore recentsEnabled=%d" in FD
+diff --git a/tests/liquid-glass/test_liquid_glass.py b/tests/liquid-glass/test_liquid_glass.py
+new file mode 100644
+index 0000000..17e3448
+--- /dev/null
++++ b/tests/liquid-glass/test_liquid_glass.py
+@@ -0,0 +1,114 @@
++#!/usr/bin/env python3
++"""Liquid Glass item 1: specular/shadow rows back, dock/lock-screen held off.
++
++Static only. The four confirmed specular/shadow keys are re-enabled, while
++SBDisableGlassDock (grey dock) and SBDisallowGlassLockScreen (unverified)
++stay out of the rows, glass-restore still writes all six keys @NO, and the
++darksword hide-dock-background _applyGlass force-zero is decoupled from the
++Liquid Glass entry macro.
++"""
++import pathlib, re, sys
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++CY = ROOT / "Cyanide"
++header = (CY / "tweaks/preference_switches.h").read_text()
++switches = (CY / "tweaks/preference_switches.m").read_text()
++darksword = (CY / "tweaks/darksword_tweaks.m").read_text()
++settings = (CY / "SettingsViewController.m").read_text()
++
++failures = []
++def check(name, ok):
++    if not ok:
++        failures.append(name)
++
++# Split macro values.
++for macro, value in (("CYANIDE_LIQUID_GLASS_AVAILABLE", 1),
++                     ("CYANIDE_GLASS_DOCK_AVAILABLE", 0),
++                     ("CYANIDE_DOCK_GLASS_FORCE_ZERO", 0)):
++    check(f"{macro} is {value}",
++          re.search(rf"^#define {macro} {value}$", header, re.M) is not None)
++
++# Confirmed keys only, exactly as preference_switches.m defines them.
++enabled = {
++    "kCYSwitchNoDockHighlight": "SBDisableDockSpecular",
++    "kCYSwitchNoFolderHighlight": "SBDisableFolderSpecular",
++    "kCYSwitchNoWidgetHighlight": "SBDisableWidgetSpecular",
++    "kCYSwitchNoGlassShadows": "SBExcludeAllClearGlassShadows",
++}
++held = {
++    "kCYSwitchNoGlassDock": "SBDisableGlassDock",
++    "kCYSwitchNoGlassLockScreen": "SBDisallowGlassLockScreen",
++}
++for const, key in {**enabled, **held}.items():
++    check(f"{const} is {key}",
++          re.search(rf'{const}\s*=\s*@"{key}"', switches) is not None)
++
++# darksword _applyGlass force-zero decoupled from the Liquid Glass entry.
++check("darksword does not gate _applyGlass on CYANIDE_LIQUID_GLASS_AVAILABLE",
++      "#if CYANIDE_LIQUID_GLASS_AVAILABLE" not in darksword)
++check("darksword gates _applyGlass on CYANIDE_DOCK_GLASS_FORCE_ZERO",
++      re.search(r"#if CYANIDE_DOCK_GLASS_FORCE_ZERO\n(?:.*\n)*?\s*kept = kept && "
++                r'ds_force_method_zero\("SBDockView", "_applyGlass"\);', darksword) is not None)
++
++# Settings entry stays behind the (now on) Liquid Glass macro.
++i = settings.index("- (NSArray<NSDictionary *> *)allTweakBundleRows")
++rows_entry = settings[i:settings.index("\n}\n", i)]
++check("Settings Liquid Glass entry gated by CYANIDE_LIQUID_GLASS_AVAILABLE",
++      "#if CYANIDE_LIQUID_GLASS_AVAILABLE\n" in
++      rows_entry[:rows_entry.index("@(SectionLiquidGlass)")])
++
++# Rows: the four enabled choices are visible; the two held choices are
++# inside #if CYANIDE_GLASS_DOCK_AVAILABLE (0), buttons outside it.
++i = settings.index("- (NSArray<NSDictionary *> *)liquidGlassRows")
++glass_rows = settings[i:settings.index("\n}\n", i)]
++gate = glass_rows.find("#if CYANIDE_GLASS_DOCK_AVAILABLE")
++endif = glass_rows.find("#endif", gate) if gate >= 0 else -1
++check("SettingsViewController.m liquidGlassRows gates dock/lock-screen rows "
++      "with #if CYANIDE_GLASS_DOCK_AVAILABLE ... #endif",
++      0 <= gate < endif)
++if 0 <= gate < endif:
++    for const in enabled:
++        check(f"{const} row is outside the dock/lock-screen gate",
++              f"choice({const}" in glass_rows[:gate])
++    for const in held:
++        check(f"{const} row is inside the dock/lock-screen gate",
++              f"choice({const}" in glass_rows[gate:endif]
++              and glass_rows.count(f"choice({const}") == 1)
++    for action in ("glass-apply", "glass-restore", "glass-read"):
++        check(f"{action} button is outside the dock/lock-screen gate",
++              f'@"{action}"' in glass_rows[endif:])
++
++# Apply must not write the held keys (e.g. from a stale GlassChoice default);
++# restore must write all six @NO so an older build's dock/lock-screen value
++# can still be undone even though those rows are hidden.
++i = settings.index("- (void)runSwitchAction:")
++actions = settings[i:settings.index("\n}\n", i)]
++def segment(start, end=None):
++    a = actions.index(f'@"{start}"')
++    return actions[a:actions.index(f'@"{end}"', a) if end else len(actions)]
++apply_seg = segment("glass-apply", "glass-restore")
++restore_seg = segment("glass-restore", "glass-read")
++check("glass-apply does not write the held dock/lock-screen keys",
++      not any(const in apply_seg for const in held)
++      and ("glassChoicesAllOff:NO" in apply_seg
++           or all(const in apply_seg for const in enabled)))
++
++def restore_covers_all_six():
++    bodies = [restore_seg]
++    # A helper called from the restore branch (glassChoicesAllOff: included)
++    # may build the six-key dict instead of the branch itself.
++    for name in re.findall(r"\[self (\w+)", restore_seg):
++        m = re.search(rf"^- \([^)]*\){name}\b", settings, re.M)
++        if m:
++            bodies.append(settings[m.start():settings.index("\n}\n", m.start())])
++    return any(all(const in body for const in {**enabled, **held})
++               and "@NO" in body for body in bodies)
++check("SettingsViewController.m glass-restore writes all six keys @NO",
++      restore_covers_all_six())
++
++if failures:
++    print("liquid glass FAIL:")
++    for name in failures:
++        print(f"  - {name}")
++    sys.exit(1)
++print("liquid glass ok")
+diff --git a/tests/mt-controls/test_mt_controls.py b/tests/mt-controls/test_mt_controls.py
+new file mode 100644
+index 0000000..230d454
+--- /dev/null
++++ b/tests/mt-controls/test_mt_controls.py
+@@ -0,0 +1,233 @@
++#!/usr/bin/env python3
++"""MT Patch B (+ sizingPolicy): stock-path window controls.
++
++Plan: analysis/overnight-mt-plan.md sections 3-4. Controls move
++through SBTopAffordanceViewController's own 5-arg
++updateTopAffordanceContextMenuWithOptions:... via
++r_msg2_main_raw5 (Patch A), with a live floor-style mask, stock
++layout accepted only at style 2/3, and restore pushing
++options=0/hidden=YES. sizingPolicy swaps SBApplication's
++preferredSizingPolicy... onto the verified return-0 donor
++selectedActionTypeForLeafAppLayout: @0x224a8acbc.
++Static only, no device, no binary execution: the donor check
++below only reads bytes from the DSC extract when present.
++"""
++import pathlib
++import struct
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++S = (ROOT / "Cyanide/tweaks/stage_manager.m").read_text()
++
++
++def fn(start, end):
++    i = S.index(start)
++    return S[i:S.index(end, i)]
++
++
++# 1. Layout struct is exactly the 32 bytes the signature copies.
++assert "_Static_assert(sizeof(SMWindowControlsLayout) == 32" in S
++layout = fn("typedef struct {\n    int64_t style;",
++            "} SMWindowControlsLayout;")
++assert "uint64_t underlaps;" in layout and "double margin[2];" in layout
++
++# 2. Push helper: one raw5 call, fixed sizes in signature order
++#    (options q, selectedActionType q, layout 32B, hidden B,
++#    orientation q), ok/sent captured immediately after.
++push = fn("static bool sm_push_top_affordance(",
++          "typedef struct {\n    int overlays")
++assert push.count("r_msg2_main_raw5(") == 1
++sel = ("updateTopAffordanceContextMenuWithOptions:selectedActionType:"
++       "layout:hidden:interfaceOrientation:")
++assert len(sel) == 96 and sel.count(":") == 5
++# Selector string appears exactly twice: helper + receiver check.
++assert S.count('"updateTopAffordanceContextMenuWithOptions:') == 2
++assert ('"updateTopAffordanceContextMenuWithOptions:selectedActionType:"\n'
++        '        "layout:hidden:interfaceOrientation:"') in push
++order = [push.index(x) for x in (
++    "&options, sizeof(options)",
++    "&selectedActionType, sizeof(selectedActionType)",
++    "&layout, sizeof(layout)",
++    "&hid, sizeof(hid)",
++    "&orientation, sizeof(orientation)")]
++assert order == sorted(order)
++assert "uint64_t selectedActionType = 0;" in push
++assert "unsigned char hid = hidden ? 1 : 0;" in push
++assert push.index("r_msg2_main_raw5(") < push.index("r_last_main_ok()") \
++    < push.index("r_last_main_sent()")
++# No 4-arg helper is ever handed the 5-arg selector.
++assert "r_msg2_main(receiver" not in S
++assert "r_msg2_main_raw(receiver" not in S
++
++# 3. Live orientation: fluid first, windowingConfiguration
++#    second, portrait only as last resort; range-checked 1..4.
++orient = fn("static int64_t sm_interface_orientation(",
++            "// One stock-path top-affordance update")
++assert orient.index('"switcherInterfaceOrientation"') \
++    < orient.index('"windowingConfiguration"') \
++    < orient.index('"interfaceOrientation"')
++assert orient.count("o >= 1 && o <= 4") == 2
++assert "return 1;" in orient
++
++# 4. Live mask: floor base + bit25 (killing allowed) + bit3 iff
++#    automatic stage creation; maximized swaps bit1 for bit2.
++all_fn = fn("static SMControlsCounts sm_push_controls_all(",
++            "// Per-app sizing sample")
++assert '"isAutomaticStageCreationEnabled"' in all_fn
++assert "uint64_t maskBase = 0x5063ff2ULL | 0x2000000ULL |" in all_fn
++assert "(autoStage ? 0x8ULL : 0)" in all_fn
++mask_off = 0x5063FF2 | 0x2000000
++assert mask_off == 0x7063FF2 and mask_off | 0x8 == 0x7063FFA
++assert (mask_off & ~0x2) | 0x4 == 0x7063FF4
++assert (mask_off | 0x8) & ~0x2 | 0x4 == 0x7063FFC
++assert 'sm_call(overlay, "isMaximized")' in all_fn
++assert "mask = (mask & ~0x2ULL) | 0x4ULL;" in all_fn
++
++# 5. Style 2/3 gate: stock layout only, anything else counted
++#    and skipped before any push; no forced layout, no mask
++#    poke, no separate layout update, no SWK forcing.
++assert "(stock.style == 2 || stock.style == 3)" in all_fn
++assert '"windowControlsLayoutForLiveContentOverlay:"' in all_fn
++gate = all_fn.index("if (!haveLayout)")
++assert gate < all_fn.index("c.styleBad++") \
++    < all_fn.index("continue;", gate)
++assert all_fn.index("c.styleBad++") < all_fn.index(
++    "sm_push_top_affordance(receiver, mask")
++for gone in ("{3, 1, {10, 8}}", "updateWindowControlsLayout:",
++             "setAutoHideAffordance:", "remote_write(topVC + 0x3f8",
++             "sm_set_double(cv", 'r_msg2_main(cv, "setHidden:"'):
++    assert gone not in S, gone
++# setHidden: on topVC is an assertion failure; the only
++# occurrences left are the legacy unswap selector strings.
++assert 'r_msg2_main(topVC, "setHidden:"' not in S
++assert "never call it" in all_fn
++
++# 6. Receiver fallback, nub clearing only when showing,
++#    setAutoHides:NO kept, readback verifies mask+hidden.
++assert "if (r_is_objc_ptr(topVC) && r_responds(topVC, sel))" in all_fn
++assert "else if (r_is_objc_ptr(decorated) && r_responds(decorated, sel))" \
++    in all_fn
++assert "if (!receiver) { c.noReceiver++; continue; }" in all_fn
++assert 'if (show && r_is_objc_ptr(decorated)' in all_fn
++assert 'r_msg2_main(topVC, "setAutoHides:", 0, 0, 0, 0);' in all_fn
++assert "remote_read(topVC + 0x440, &hid, 1);" in all_fn
++assert "if (hid == 0 && afterMask == mask) c.shown++;" in all_fn
++
++# 7. Conditional pre-zero: only when current mask+orientation
++#    already equal the target (or readback failed), then the
++#    full push proceeds regardless; failure is logged, not
++#    retried in-loop.
++assert "remote_read(topVC + 0x3f8, &curMask, sizeof(curMask))" in all_fn
++assert "remote_read(topVC + 0x400, &curOrient, sizeof(curOrient))" in all_fn
++assert "(curMask == mask && curOrient == c.orientation)" in all_fn
++pre = all_fn.index("sm_push_top_affordance(receiver, 0, layout, true,")
++full = all_fn.index("sm_push_top_affordance(receiver, mask, layout, false,")
++assert pre < full
++assert "not retrying in-loop" in all_fn
++
++# 8. Restore: options=0/hidden=YES with the live layout
++#    preserved from +0x448, pushed before any unswap; legacy
++#    unswaps all kept.
++restore_branch = all_fn[all_fn.index("if (!show) {"):]
++assert "sm_push_top_affordance(receiver, 0, layout, true," in restore_branch
++assert "remote_read(topVC + 0x448, &layout," in all_fn
++restore = fn("static void sm_restore_controls(",
++             "// iPhone-optimized windowing configuration")
++assert restore.index("sm_push_controls_all(false)") \
++    < restore.index("sm_unswap_imp")
++for key in ("controlsPlacementImp", "controlsMaskImp",
++            "controlsSetHiddenImp", "controlsSetHiddenReasonImp",
++            "controlsSetAutoHidesImp"):
++    assert f'"{key}"' in restore, key
++apply_fn = fn("static void sm_apply_controls(",
++              "static void sm_restore_controls(")
++assert '"controlsPlacementImp"' in apply_fn
++assert "sm_push_controls_all(true)" in apply_fn
++assert "controls verdict:" in apply_fn and "mask=0x%llx" in apply_fn
++
++# 9. sizingPolicy: owner guard on both target and donor, donor
++#    is selectedActionType... (never the legacy mask method),
++#    saved under sizingPolicyImp, verdict compares IMPs.
++owned = fn("static uint64_t sm_method_owned(",
++           "#define SM_SIZING_SEL")
++assert '"class_getSuperclass"' in owned
++assert "superMethod == method" in owned
++assert "refusing swap" in owned
++sizing = fn("static bool sm_apply_sizing_policy(",
++            "static void sm_restore_sizing_policy(")
++assert 'sm_method_owned("SBApplication", SM_SIZING_SEL)' in sizing
++assert '"selectedActionTypeForLeafAppLayout:"' in sizing
++assert "topAffordanceOptionsMaskForLeafAppLayout:" not in sizing
++assert 'sm_swap_imp(state, "sizingPolicyImp", method, donor)' in sizing
++assert "now==donor" in sizing
++sel_sizing = ("preferredSizingPolicyForSwitcherWindowManagementContext:"
++              "displayIdentity:contentOrientation:containerOrientation:")
++assert len(sel_sizing) == 112 and sel_sizing.count(":") == 4
++for piece in ('"preferredSizingPolicyForSwitcherWindowManagementContext:"',
++              '"displayIdentity:contentOrientation:containerOrientation:"'):
++    assert piece in S, piece
++restore_sizing = fn("static void sm_restore_sizing_policy(",
++                    "// SBWindowControlsLayout")
++assert 'sm_unswap_imp(state, "sizingPolicyImp",' in restore_sizing
++assert 'sm_method_owned("SBApplication", SM_SIZING_SEL)' in restore_sizing
++
++# 10. Call sites: sizing applied pre-regeneration before
++#     controls, partial (not folded into ok/rollback);
++#     restored next to controls restore; sample logged after
++#     the post-regen controls re-apply.
++assert S.count("sm_apply_sizing_policy(state);") == 1
++assert "ok = sm_apply_sizing_policy" not in S
++assert "ok &&= sm_apply_sizing_policy" not in S
++stage36 = S[S.index("sm_apply_orientation(state, !already);"):]
++assert stage36.index("sm_apply_sizing_policy(state);") \
++    < stage36.index("sm_apply_controls(state);") \
++    < stage36.index("sm_regenerate_context();")
++assert "sm_restore_controls(state);\n    sm_restore_sizing_policy(state);" in S
++sample = fn("static int64_t sm_sizing_sample(",
++            "static void sm_apply_controls(")
++assert '"_preferredSizingPolicyForContentOrientation:containerOrientation:"' \
++    in sample
++assert "return -1;" in sample
++post = S[S.index("sm_apply_phone_geometry(state, false);"):]
++assert post.index("sm_apply_controls(state);") \
++    < post.index("sm_sizing_sample()") \
++    < post.index("sm_apply_phone_configuration();")
++
++# 11. Donor bytes in the DSC extract, when present: read-only
++#     Mach-O segment walk (nothing executed). Expected
++#     mov x0,#0; ret at both 0x224a8acbc (donor) and
++#     0x224a8acc4 (rejected mask donor).
++extract = ROOT.parent / "analysis/bin/SpringBoard"
++if extract.exists():
++    data = extract.read_bytes()
++    magic, = struct.unpack_from("<I", data, 0)
++    assert magic == 0xFEEDFACF, hex(magic)  # MH_MAGIC_64
++    ncmds, = struct.unpack_from("<I", data, 16)
++    off = 32  # mach_header_64
++    segments = []
++    for _ in range(ncmds):
++        cmd, cmdsize = struct.unpack_from("<II", data, off)
++        if cmd == 0x19:  # LC_SEGMENT_64
++            vmaddr, vmsize, fileoff = struct.unpack_from(
++                "<QQQ", data, off + 24)
++            segments.append((vmaddr, vmsize, fileoff))
++        off += cmdsize
++
++    def words_at(va, count=2):
++        for vmaddr, vmsize, fileoff in segments:
++            if vmaddr <= va < vmaddr + vmsize:
++                pos = fileoff + (va - vmaddr)
++                return struct.unpack_from("<%dI" % count, data, pos)
++        raise AssertionError("VA %#x not in any segment" % va)
++
++    assert words_at(0x224A8ACBC) == (0xD2800000, 0xD65F03C0)
++    assert words_at(0x224A8ACC4) == (0xD2800000, 0xD65F03C0)
++    print("donor bytes verified in DSC extract: "
++          "0x224a8acbc = d2800000 d65f03c0 (mov x0,#0; ret)")
++else:
++    print("DSC extract absent; donor byte check skipped")
++
++# 12. Crude balance sanity.
++assert S.count("{") == S.count("}")
++assert S.count("(") == S.count(")")
++
++print("mt controls ok")
+diff --git a/tests/preference-switches/test_preference_switches.py b/tests/preference-switches/test_preference_switches.py
+index 9e9651f..ca58e42 100644
+--- a/tests/preference-switches/test_preference_switches.py
++++ b/tests/preference-switches/test_preference_switches.py
+@@ -85,7 +85,11 @@ i = S.index("- (NSArray<NSDictionary *> *)parallaxRows"); page = S[i:S.index("-
+ i = S.index("- (void)runSwitchAction:"); act = S[i:S.index("\n}\n", i)]
+ for a in re.findall(r'@"action": @"([\w-]+)"', page): assert f'isEqualToString:@"{a}"' in act, a
+ assert 'if (row[@"switch"]) return;' in S      # choosing glass must not write or start anything
+-# Liquid Glass: switched off for now, code kept.
++# Liquid Glass: the specular/shadow rows are back, the dock/lock-screen rows
++# and the darksword _applyGlass force-zero stay off. See tests/liquid-glass.
+ assert "#if CYANIDE_LIQUID_GLASS_AVAILABLE\n" in rows[gate:rows.index("@(SectionLiquidGlass)")]
+-assert "#define CYANIDE_LIQUID_GLASS_AVAILABLE 0" in (CY / "tweaks/preference_switches.h").read_text()
++header = (CY / "tweaks/preference_switches.h").read_text()
++assert "#define CYANIDE_LIQUID_GLASS_AVAILABLE 1" in header
++assert "#define CYANIDE_GLASS_DOCK_AVAILABLE 0" in header
++assert "#define CYANIDE_DOCK_GLASS_FORCE_ZERO 0" in header
+ print("preference switches ok")
+-- 
+2.43.0
+
