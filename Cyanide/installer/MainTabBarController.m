@@ -103,7 +103,9 @@ static NSString * const kSourcesLastRefreshKey = @"RepoTweaksLastRefreshTimestam
 {
     (void)note;
     PackageQueue *q = [PackageQueue sharedQueue];
-    if (![NSUserDefaults.standardUserDefaults boolForKey:kSettingsInstallRightAway]) return;
+    // Queue-first on Terminus: never auto-commit an enqueue there (see
+    // settings_install_right_away_allowed). The popup bar shows the queue.
+    if (!settings_install_right_away_allowed()) return;
     if (q.isCommitting || settings_run_in_flight()) return;
     NSSet<NSString *> *keys = [q rightAwayKeys];
     if (!keys || !settings_kernel_access_available()) return;

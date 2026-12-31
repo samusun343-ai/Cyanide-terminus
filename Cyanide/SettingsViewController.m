@@ -653,7 +653,7 @@ NSString * const kSettingsSBInternalSettingsEnabled = @"SBInternalSettingsEnable
 // instead of telling the user to run tweaks first.
 static NSString * const kSettingsStageManagerEnableAction = @"StageManagerEnableAction";
 static NSString * const kSettingsStageManagerDisableAction = @"StageManagerDisableAction";
-static NSString * const kSettingsStageManagerPersistent = @"StageManagerPersistent";
+NSString * const kSettingsStageManagerPersistent = @"StageManagerPersistent";
 static NSString * const kSettingsScreenTimeProbeAction = @"ScreenTimeProbeAction";
 static NSString * const kSettingsScreenTimeBlockAction = @"ScreenTimeBlockAction";
 static NSString * const kSettingsScreenTimeUnblockAction = @"ScreenTimeUnblockAction";
@@ -1676,6 +1676,12 @@ static bool settings_stop_mascot_registered(BOOL springboardWillDie)
     return mascot_stop_in_session();
 }
 
+static bool settings_stop_stage_manager_registered(BOOL springboardWillDie)
+{
+    (void)springboardWillDie;
+    return stage_manager_disable_in_session();
+}
+
 static bool settings_stop_shylabels_registered(BOOL springboardWillDie)
 {
     (void)springboardWillDie;
@@ -1782,6 +1788,9 @@ static void settings_each_springboard_cleanup_entry(void (^block)(const Settings
         { kSettingsSBInternalSettingsEnabled, "SB Internal Settings", NULL, settings_stop_sbinternal_registered, sb_internal_settings_forget_remote_state, NULL, NO, NO },
         // BOTH NO: the mascot window/animations live in SpringBoard on their own.
         { kSettingsMascotEnabled, "Mascot", NULL, settings_stop_mascot_registered, mascot_forget_remote_state, NULL, NO, NO },
+        // BOTH NO: Stage Manager state lives in SpringBoard; disabling the
+        // package restores the saved originals in-session.
+        { kSettingsStageManagerPersistent, "Stage Manager", NULL, settings_stop_stage_manager_registered, NULL, NULL, NO, NO },
         { nil, "Kill All Apps", NULL, NULL, killallapps_forget_remote_state, NULL, NO, NO },
     };
     size_t count = sizeof(entries) / sizeof(entries[0]);
@@ -2119,6 +2128,7 @@ static NSSet<NSString *> *settings_springboard_oneshot_keys(void)
             kSettingsCozyBadgesEnabled,
             kSettingsSBInternalSettingsEnabled,
             kSettingsMascotEnabled,
+            kSettingsStageManagerPersistent,
             kSettingsDSDisableAppLibrary,
             kSettingsDSDisableIconFlyIn,
             kSettingsDSHideNewAppDots,
@@ -9093,6 +9103,17 @@ BOOL settings_kernel_access_available(void)
     return settings_krw_available_without_exploit();
 }
 
+BOOL settings_install_right_away_allowed(void)
+{
+    if (![NSUserDefaults.standardUserDefaults boolForKey:kSettingsInstallRightAway])
+        return NO;
+    // Terminus runs are never a side effect of tapping Activate: the
+    // change stays queued and one explicit commit runs Terminus once for
+    // the whole queue. (Explicit Apply Now on a package page still works.)
+    if (terminus_backend_target_supported()) return NO;
+    return YES;
+}
+
 NSString * const kSettingsNoKernelAccessHint =
     @"No kernel access. Run the exploit from Home, or open this screen again.";
 
@@ -9176,6 +9197,69 @@ void settings_springboard_tool_async(const char *tag, BOOL (^work)(void),
                 ok = work ? work() : YES;
                 if (!settings_has_persistent_springboard_remote_call_user() && g_springboard_rc_ready)
                     settings_destroy_springboard_remote_call_locked_internal_ex(tag ?: "tool", YES, YES);
+            }
+            if (!ok && !message) message = @"It didn't work on this device. Check the log.";
+        } @finally {
+            settings_release_actions_lock();
+            finish(ok, message);
+        }
+    });
+}
+
+void settings_process_tool_async(NSString *processName, const char *tag,
+                                 BOOL (^work)(void),
+                                 void (^completion)(BOOL ok, NSString *message))
+{
+    void (^finish)(BOOL, NSString *) = ^(BOOL ok, NSString *message) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(ok, message); });
+    };
+    if (processName.length == 0) { finish(NO, @"No target process named."); return; }
+    if ([processName isEqualToString:@"SpringBoard"]) {
+        settings_springboard_tool_async(tag, work, completion);
+        return;
+    }
+    if (!settings_device_supported()) { finish(NO, settings_unsupported_message()); return; }
+    if (TerminusDuoRemoteCallSupported()) {
+        // The Duo session targets SpringBoard only; do not substitute it.
+        finish(NO, [NSString stringWithFormat:
+            @"%@ is not a reachable tweak target on Terminus yet "
+             "(the Duo session is SpringBoard-only). Nothing was run.",
+            processName]);
+        return;
+    }
+    NSString *owner = [NSString stringWithUTF8String:tag ?: "Tool"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (!settings_try_claim_actions_lock(owner.UTF8String, "[TARGET] Another action is already running.")) {
+            finish(NO, @"Another action is already running. Try again when it has finished.");
+            return;
+        }
+        BOOL ok = NO;
+        NSString *message = nil;
+        @try {
+            BOOL kernelReady = settings_ensure_kexploit_for_read() && kexploit_krw_ready();
+            if (!kernelReady && (file_access_applies() || !settings_tool_may_run_exploit(NO))) {
+                message = kSettingsFullExploitRequiredMessage;
+                return;
+            }
+            if (!kernelReady) kernelReady = settings_ensure_kexploit();
+            if (!kernelReady) {
+                message = @"Kernel access could not be acquired. Check the log.";
+                return;
+            }
+            @synchronized (settings_rc_lock()) {
+                if (g_springboard_rc_ready) {
+                    message = @"A SpringBoard session is live; close it before targeting another process.";
+                    return;
+                }
+                if (init_remote_call(processName.UTF8String, false) != 0) {
+                    message = [NSString stringWithFormat:@"%@ could not be reached.", processName];
+                    return;
+                }
+                @try {
+                    ok = work ? work() : YES;
+                } @finally {
+                    destroy_remote_call();
+                }
             }
             if (!ok && !message) message = @"It didn't work on this device. Check the log.";
         } @finally {
@@ -9784,6 +9868,21 @@ static BOOL settings_key_is_sbc_configuration(NSString *key)
 
 static void settings_note_package_configuration_changed(NSString *key)
 {
+    // Custom package tweaks: a configuration edit is new desired state.
+    // Mark the package apply-pending so it enters the Installer queue
+    // (live-apply, when a session is already open, marks it applied again
+    // on success). Settings edits never start a run by themselves.
+    NSString *packageKey = nil;
+    if ([key hasPrefix:@"ShyLabels"]) packageKey = kSettingsShyLabelsEnabled;
+    else if ([key hasPrefix:@"CozyBadges"]) packageKey = kSettingsCozyBadgesEnabled;
+    else if ([key hasPrefix:@"StageManager"]) packageKey = kSettingsStageManagerPersistent;
+    else if ([key hasPrefix:@"Mascot"]) packageKey = kSettingsMascotEnabled;
+    else if ([key hasPrefix:@"SBInternal"]) packageKey = kSettingsSBInternalSettingsEnabled;
+    if (packageKey && ![key isEqualToString:packageKey] &&
+        [NSUserDefaults.standardUserDefaults boolForKey:packageKey]) {
+        settings_mark_tweak_applied(packageKey, NO);
+        settings_notify_package_queue_changed_async();
+    }
     if (settings_key_is_sbc_configuration(key)) {
         // A configuration edit is new desired state, so invalidate the
         // process-local marker and let the Installer show an apply action.
@@ -11618,16 +11717,26 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
             BOOL runLockGlyph = settings_enabled_tweak_should_run(d, kSettingsLockGlyphEnabled, springBoardPendingOnly);
             BOOL runSBInternal = settings_enabled_tweak_should_run(d, kSettingsSBInternalSettingsEnabled, springBoardPendingOnly);
             NSSet<NSString *> *scopedActionKeys = pendingOnly ? settings_run_only_keys() : nil;
-            BOOL runStageManagerDisable = [scopedActionKeys containsObject:kSettingsStageManagerDisableAction];
-            // Persistence: caps/storage/geometry live in SpringBoard
-            // memory and die on respring/reboot; the defaults write
-            // persists but alone does not re-enable. With the
-            // persistent toggle on, every Cyanide run re-applies
-            // Stage Manager/multitasking (state recovery), unless
-            // this run is the scoped disable.
-            BOOL runStageManagerEnable = [scopedActionKeys containsObject:kSettingsStageManagerEnableAction] ||
-                (!runStageManagerDisable &&
-                 [d boolForKey:kSettingsStageManagerPersistent]);
+            // Stage Manager is a queued package tweak like the others:
+            // it runs when its package key is in this run's scope, or on
+            // an unscoped run while it still needs applying (e.g. after
+            // a respring). An unrelated scoped run must not drag it (and
+            // a Terminus/SpringBoard session) along.
+            BOOL runStageManagerEnable =
+                [scopedActionKeys containsObject:kSettingsStageManagerEnableAction] ||
+                settings_enabled_tweak_should_run(d, kSettingsStageManagerPersistent,
+                                                  springBoardPendingOnly);
+            BOOL runStageManagerDisable =
+                [scopedActionKeys containsObject:kSettingsStageManagerDisableAction] ||
+                ([scopedActionKeys containsObject:kSettingsStageManagerPersistent] &&
+                 ![d boolForKey:kSettingsStageManagerPersistent]) ||
+                // Full Screen is a mode, not an enable: committing it
+                // while Stage Manager is applied restores the originals.
+                ([d integerForKey:@"StageManagerMode"] == 0 &&
+                 settings_tweak_is_applied(kSettingsStageManagerPersistent) &&
+                 (!scopedActionKeys ||
+                  [scopedActionKeys containsObject:kSettingsStageManagerPersistent]));
+            if (runStageManagerDisable) runStageManagerEnable = NO;
             BOOL runScreenTimeProbe = [scopedActionKeys containsObject:kSettingsScreenTimeProbeAction];
             BOOL runScreenTimeBlock = [scopedActionKeys containsObject:kSettingsScreenTimeBlockAction];
             BOOL runScreenTimeUnblock = [scopedActionKeys containsObject:kSettingsScreenTimeUnblockAction];
@@ -12699,6 +12808,9 @@ static void settings_run_actions_internal(BOOL pendingOnly, NSSet<NSString *> *r
                                  runStageManagerEnable
                                      ? (ok ? "enabled" : "did not enable cleanly")
                                      : (ok ? "restored" : "did not restore cleanly"));
+                        settings_mark_tweak_applied(kSettingsStageManagerPersistent,
+                            ok && runStageManagerEnable &&
+                            [d boolForKey:kSettingsStageManagerPersistent]);
                         if (!ok) [runWarnings addObject:@"Stage Manager"];
                         if (ok && runStageManagerEnable &&
                             [d boolForKey:@"StageManagerOpenOfficialPage"]) {
@@ -18067,7 +18179,7 @@ static NSUInteger settings_tab_index_for_title(UITabBarController *tab, NSString
         @{ @"key": kRepoSourcesEnabledKey,      @"title": @"Repo sources",
            @"subtitle": @"Off hides the Sources tab and repo packages, stops refreshing sources, and skips repo tweaks when applying (running ones are stopped). Local QuickLoader .js files still work." },
         @{ @"key": kSettingsInstallRightAway,   @"title": @"Apply Installer changes right away",
-           @"subtitle": @"With saved kernel access, activating or deactivating a tweak in the Installer applies just that tweak at once instead of adding it to the queue. Without kernel access, and for OTA, Hide Home Bar and repo tweaks, the queue works as before." },
+           @"subtitle": @"With saved kernel access, activating or deactivating a tweak in the Installer applies just that tweak at once instead of adding it to the queue. On Terminus (iOS 27) changes always stay in the queue until you commit them, so one Terminus run applies the whole queue. Without kernel access, and for OTA, Hide Home Bar and repo tweaks, the queue works as before." },
         @{ @"key": kSettingsKeepAlive,          @"title": @"Keep app alive in background",
            @"subtitle": @"Required for app-driven live tweaks to persist while minimized, including StatBar receiving fresh live data." },
     ];
@@ -18935,7 +19047,6 @@ static const NSInteger kPasscodePreviewRow = 1;
     return @[
         @{ @"kind": @"info", @"title": @"ShyLabels",
            @"subtitle": @"Icon labels hide after scrolling stops and reappear while you scroll. Original tweak by NoisyFlake (MIT License). Do not combine with CozyBadges label hiding or SBCustomizer Hide Labels." },
-        @{ @"kind": @"toggle", @"key": kSettingsShyLabelsEnabled, @"title": @"Enable ShyLabels" },
         @{ @"kind": @"slider", @"key": kSettingsShyLabelsHideDelay, @"title": @"Hide delay",
            @"min": @0.1, @"max": @5, @"step": @0.1, @"unit": @"s", @"default": @1 },
         @{ @"kind": @"slider", @"key": kSettingsShyLabelsFadeDuration, @"title": @"Fade duration",
@@ -18949,7 +19060,6 @@ static const NSInteger kPasscodePreviewRow = 1;
     return @[
         @{ @"kind": @"info", @"title": @"CozyBadges",
            @"subtitle": @"Replaces badges with a label pill like \u201c3 notifications\u201d, colored from the app icon. Original tweak by NoisyFlake (MIT License)." },
-        @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesEnabled, @"title": @"Enable CozyBadges" },
         @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesHideLabels, @"title": @"Hide labels without badge" },
         @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesEnableDock, @"title": @"Apply to Dock" },
         @{ @"kind": @"toggle", @"key": kSettingsCozyBadgesHideDockLabels, @"title": @"Hide Dock labels without badge" },
@@ -18972,9 +19082,6 @@ static const NSInteger kPasscodePreviewRow = 1;
     return @[
         @{ @"kind": @"info", @"title": @"SpringBoard Internal Settings",
            @"subtitle": @"SpringBoard's own prototype/internal settings UI (SBPrototypeController + PTUISettingsController from the real SpringBoard binary). Enable the tweak to show it; disable to hide it." },
-        @{ @"kind": @"toggle", @"key": kSettingsSBInternalSettingsEnabled,
-           @"title": @"Enable SB Internal Settings",
-           @"subtitle": @"Shows SpringBoard's internal settings overlay. Requires the SpringBoard session (Run tweaks first if it does not appear)." },
         @{ @"kind": @"button", @"title": @"Open SpringBoard Internal Settings", @"action": @"sbinternal-show" },
         @{ @"kind": @"button", @"title": @"Close SpringBoard Internal Settings", @"action": @"sbinternal-hide" },
         @{ @"kind": @"info", @"title": @"Domain",
@@ -19008,11 +19115,10 @@ static const NSInteger kPasscodePreviewRow = 1;
            @"action": @"stagemgr-official-page" },
         @{ @"kind": @"info", @"title": @"Official Settings page",
            @"subtitle": @"Opens prefs:root=com.apple.MultitaskingAndGesturesSettings, the stock page (bundle com.apple.MultitaskingAndGesturesSettings, registered in SettingsHost). Before opening, the stock mode keys (SBMedusaMultitaskingEnabled / SBChamoisWindowingEnabled) and the device-emulation bundle are written so the page's own gates see a multitasking-capable device; Disable restores originals and clears the bundle. The page gate is the MobileGestalt DeviceSupportsEnhancedMultitasking capability (OR SingleDisplay): this button applies the Stage Manager Capability (Phone Idiom) MG tweak itself -- capability only, device class and Phone idiom stay, unlike iPadOS Interface. Relaunch Settings or respring so Preferences re-reads the MG cache. If the page still does not render, the log line [STAGEMGR] official-page shows which write was refused." },
-        @{ @"kind": @"button", @"title": @"Disable / Restore originals", @"action": @"stagemgr-disable" },
-        @{ @"kind": @"button",
-           @"title": persistent ? @"Persistent: ON (no re-apply needed after respring)"
-                                 : @"Persistent: OFF (tap for no-re-apply persistence)",
-           @"action": @"stagemgr-persist-toggle" },
+        @{ @"kind": @"info", @"title": @"Activate / Deactivate",
+           @"subtitle": persistent
+               ? @"Stage Manager is activated from the Installer. Deactivate it there to restore the originals; mode and Slide Over changes above enter the queue and apply on the next commit."
+               : @"Activate Stage Manager from the Installer (it enters the queue first). Mode and Slide Over above are configuration only and never start a run by themselves." },
         @{ @"kind": @"info", @"title": @"Persistence",
            @"subtitle": @"With Persistent ON, Enable also writes the stock persistent defaults bundle (device-emulation device class + medusa simulation) so SpringBoard recomputes the mode itself after a respring, with no re-apply and no WebClip autostart (a WebClip is only an icon+URL and runs nothing at startup). Window geometry/orientation/controls are in-memory and are re-applied by selecting a mode. Disable restores originals and clears the bundle, and works as recovery even after a respring." },
     ];
@@ -25562,17 +25668,15 @@ void cyanide_present_contact(UIViewController *host)
                 [self openSettingsPageWithURLString:@"apple-axreader://" label:@"Accessibility Reader"];
         } else if ([row[@"action"] isEqualToString:@"settings-page-picker"]) {
             [self presentSettingsPagePicker];
-        } else if ([row[@"action"] isEqualToString:@"stagemgr-persist-toggle"]) {
-            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-            BOOL on = ![d boolForKey:kSettingsStageManagerPersistent];
-            [d setBool:on forKey:kSettingsStageManagerPersistent];
-            printf("[STAGEMGR] persistent=%d\n", on);
-            [self reloadSectionOrAll:SectionStageManager];
         } else if ([row[@"action"] isEqualToString:@"stagemgr-slideover-toggle"]) {
+            // Configuration only: enters the queue when activated, never
+            // starts a run (original Cyanide wiring).
             NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
             [d setBool:![d boolForKey:@"StageManagerSlideOverOff"]
                 forKey:@"StageManagerSlideOverOff"];
-            printf("[STAGEMGR] slideOverOff=%d (applies on next mode select)\n",
+            [d synchronize];
+            settings_note_package_configuration_changed(@"StageManagerSlideOverOff");
+            printf("[STAGEMGR] slideOverOff=%d (queued; applies on commit)\n",
                    [d boolForKey:@"StageManagerSlideOverOff"]);
             [self reloadSectionOrAll:SectionStageManager];
         } else if ([row[@"action"] isEqualToString:@"stagemgr-official-page"]) {
@@ -25633,43 +25737,20 @@ void cyanide_present_contact(UIViewController *host)
                     }
                 });
             }
-        } else if ([row[@"action"] hasPrefix:@"stagemgr-"]) {
+        } else if ([row[@"action"] hasPrefix:@"stagemgr-mode-"]) {
+            // Mode is configuration. Selecting it never runs Terminus or
+            // opens a session: with Stage Manager activated it enters the
+            // Installer queue, and one commit applies the whole queue.
             NSString *action = row[@"action"];
-            BOOL isMode = [action hasPrefix:@"stagemgr-mode-"];
-            if (isMode) {
-                NSInteger mode = [action isEqualToString:@"stagemgr-mode-full"] ? 0
-                    : [action isEqualToString:@"stagemgr-mode-stage"] ? 2 : 1;
-                [NSUserDefaults.standardUserDefaults setInteger:mode
-                                                         forKey:@"StageManagerMode"];
-                action = mode == 0 ? @"stagemgr-disable" : @"stagemgr-enable";
-                [self reloadSectionOrAll:SectionStageManager];
-            }
-            if ([action isEqualToString:@"stagemgr-disable"])
-                [NSUserDefaults.standardUserDefaults
-                    setBool:NO forKey:kSettingsStageManagerPersistent];
-            printf("[STAGEMGR] %s requested from section button (rcReady=%d)\n",
-                   action.UTF8String, g_springboard_rc_ready);
-            if (!g_springboard_rc_ready) {
-                // No session yet: establish one through the normal run
-                // pipeline scoped to this action (same form as the
-                // SB Internal Open button).
-                printf("[STAGEMGR] no session; starting scoped run\n");
-                settings_run_pending_actions_for_keys([NSSet setWithObject:
-                    [action isEqualToString:@"stagemgr-enable"]
-                        ? kSettingsStageManagerEnableAction
-                        : kSettingsStageManagerDisableAction]);
-            } else {
-                dispatch_async(dispatch_get_global_queue(0, 0), ^{
-                    @synchronized (settings_rc_lock()) {
-                        if (!g_springboard_rc_ready) return;
-                        bool ok = [action isEqualToString:@"stagemgr-enable"]
-                            ? stage_manager_enable_in_session()
-                            : stage_manager_disable_in_session();
-                        printf("[STAGEMGR] %s result=%d\n",
-                               action.UTF8String, ok);
-                    }
-                });
-            }
+            NSInteger mode = [action isEqualToString:@"stagemgr-mode-full"] ? 0
+                : [action isEqualToString:@"stagemgr-mode-stage"] ? 2 : 1;
+            NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+            [d setInteger:mode forKey:@"StageManagerMode"];
+            [d synchronize];
+            settings_note_package_configuration_changed(@"StageManagerMode");
+            printf("[STAGEMGR] mode=%ld selected (queued; applies on commit)\n",
+                   (long)mode);
+            [self reloadSectionOrAll:SectionStageManager];
         } else if ([row[@"action"] hasPrefix:@"stset-"]) {
             NSString *action = [row[@"action"] substringFromIndex:6];
             if ([action isEqualToString:@"change-passcode"] ||

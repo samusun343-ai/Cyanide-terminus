@@ -183,6 +183,11 @@ extern NSString * const kSettingsFastLockXLiteEnabled;
 extern NSString * const kSettingsLockGlyphEnabled;
 extern NSString * const kSettingsSBInternalSettingsEnabled;
 extern NSString * const kSettingsMascotEnabled;
+extern NSString * const kSettingsShyLabelsEnabled;
+extern NSString * const kSettingsCozyBadgesEnabled;
+// Stage Manager's package enable key (the persistent re-apply flag). The
+// mode itself (Windowed/Stage) is configuration, chosen in Settings.
+extern NSString * const kSettingsStageManagerPersistent;
 extern NSString * const kSettingsGravityLiteEnabled;
 extern NSString * const kSettingsGravityLiteDockEnabled;
 extern NSString * const kSettingsGravityLiteMagnitudePct;
@@ -377,6 +382,20 @@ BOOL settings_tool_exploit_was_offered(UIViewController *tool);
 // only a manual run would help). completion(ok, message) on main.
 void settings_springboard_tool_async(const char *tag, BOOL (^work)(void),
                                      void (^completion)(BOOL ok, NSString *message));
+// Same tool contract for a named target process other than SpringBoard
+// (e.g. @"Preferences", @"CommCenter"). The work block runs with the
+// RemoteCall session pointed at that process; r_* helpers therefore act
+// there, not in SpringBoard. On Terminus the Duo session is SpringBoard-
+// only, so a non-SpringBoard target fails cleanly instead of silently
+// running in SpringBoard. completion(ok, message) on main.
+void settings_process_tool_async(NSString *processName, const char *tag,
+                                 BOOL (^work)(void),
+                                 void (^completion)(BOOL ok, NSString *message));
+// YES when an Installer enqueue may auto-commit ("Apply Installer changes
+// right away"). Always NO on Terminus targets: a Terminus run is the
+// expensive, user-visible step, so changes stay in the queue until the
+// user commits them once, together. Explicit Apply Now is unaffected.
+BOOL settings_install_right_away_allowed(void);
 void settings_tool_needs_exploit(UIViewController *tool, UITableView *tableView, NSString *toolName,
                                  void (^retry)(void));
 // Explicit kernel-access gate for tools and one-shot tweaks (used on iOS 27).

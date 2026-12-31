@@ -137,6 +137,12 @@ static const NSInteger kSecSwitcherAutoClose = SectionSwitcherAutoClose;
 static const NSInteger kSecLockGlyph        = SectionLockGlyph;
 static const NSInteger kSecSBInternal       = SectionSBInternalSettings;
 static const NSInteger kSecMascot           = SectionMascot;
+static const NSInteger kSecShyLabels        = SectionShyLabels;
+static const NSInteger kSecCozyBadges       = SectionCozyBadges;
+static const NSInteger kSecStageManager     = SectionStageManager;
+static const NSInteger kSecNetwork          = SectionNetwork;
+static const NSInteger kSecScreenTime       = SectionScreenTime;
+static const NSInteger kSecControlCenter    = SectionControlCenter;
 
 + (NSArray<Package *> *)allPackages
 {
@@ -442,6 +448,94 @@ static const NSInteger kSecMascot           = SectionMascot;
                                           isNew:YES];
         mascot.settingsSection = kSecMascot;
 
+        // Custom tweaks follow the original Cyanide wiring: Activate /
+        // Deactivate here (through the queue), configuration only in
+        // Settings. They used to live only as Settings master toggles /
+        // immediate-run buttons, so they never entered the queue.
+        Package *shyLabels = [[Package alloc] initWithIdentifier:@"com.darksword.shylabels"
+                                           name:@"ShyLabels"
+                               shortDescription:@"Icon labels hide while you are not scrolling"
+                                longDescription:@"Icon labels hide after scrolling stops and reappear while you scroll.\n\nConfigure hide delay, fade duration and Dock labels in the tweak's settings. Do not combine with CozyBadges label hiding or SBCustomizer Hide Labels.\n\nOriginal tweak by NoisyFlake (MIT License), reimplemented for Cyanide's RemoteCall model."
+                                        version:version
+                                         author:@"NoisyFlake (concept) / Cyanide"
+                                       category:@"Home Screen"
+                                     symbolName:@"eye.slash.fill"
+                                           kind:PackageInstallKindToggle
+                                     enabledKey:kSettingsShyLabelsEnabled
+                                          isNew:YES];
+        shyLabels.settingsSection = kSecShyLabels;
+
+        Package *cozyBadges = [[Package alloc] initWithIdentifier:@"com.darksword.cozybadges"
+                                           name:@"CozyBadges"
+                               shortDescription:@"Badges become a label pill"
+                                longDescription:@"Replaces badges with a label pill like \u201c3 notifications\u201d, colored from the app icon.\n\nConfigure label hiding, Dock behaviour, pill/text colors, corner radius and font size in the tweak's settings.\n\nOriginal tweak by NoisyFlake (MIT License), reimplemented for Cyanide's RemoteCall model."
+                                        version:version
+                                         author:@"NoisyFlake (concept) / Cyanide"
+                                       category:@"Home Screen"
+                                     symbolName:@"app.badge.fill"
+                                           kind:PackageInstallKindToggle
+                                     enabledKey:kSettingsCozyBadgesEnabled
+                                          isNew:YES];
+        cozyBadges.settingsSection = kSecCozyBadges;
+
+        Package *stageManager = [[Package alloc] initWithIdentifier:@"com.darksword.stage-manager"
+                                           name:@"Stage Manager"
+                               shortDescription:@"Windowed Apps / Stage Manager on iPhone"
+                                longDescription:@"Stock multitasking modes on iPhone, at iPhone aspect ratio: Windowed Apps (free windows, traffic-light controls) or Stage Manager (automatic stages, strip + dock), with Split View and Slide Over arrangements inside them.\n\nChoose the mode and Slide Over in the tweak's settings first; those are configuration only. Activate here to queue it, then commit the queue to apply. Deactivate restores the originals. Device class and Phone idiom are never rewritten."
+                                        version:version
+                                         author:@"Cyanide"
+                                       category:@"SpringBoard"
+                                     symbolName:@"rectangle.3.group.fill"
+                                           kind:PackageInstallKindToggle
+                                     enabledKey:kSettingsStageManagerPersistent
+                                          isNew:YES];
+        stageManager.settingsSection = kSecStageManager;
+
+        // One-shot custom tools are DirectTools, like upstream's CarPlay
+        // without Siri / Location Simulator: visible in the Installer,
+        // "Open Controls" goes to their Settings section, and they are
+        // never queued (nothing to keep applied). Their targets are
+        // daemons reached through SpringBoard as broker today
+        // (CommCenter, ScreenTimeAgent); see QUEUE-UI-TARGET-REWIRE.md.
+        Package *networkTool = [[Package alloc] initWithIdentifier:@"com.darksword.network-tool"
+                                           name:@"Network Speed / Cellular"
+                               shortDescription:@"TTL, TCP sysctls and 5G data modes"
+                                longDescription:@"Manual tool, not a queued package. TTL/hop-limit and TCP sysctls are written with per-key errno and readback logging, originals saved for Restore. Data modes and 5G Standalone go through CoreTelephony to CommCenter. Carrier behaviour is measured, never claimed.\n\nOpen Controls to probe or apply an action."
+                                        version:version
+                                         author:@"Cyanide"
+                                       category:@"System"
+                                     symbolName:@"antenna.radiowaves.left.and.right"
+                                           kind:PackageInstallKindDirectTool
+                                     enabledKey:nil
+                                          isNew:YES];
+        networkTool.settingsSection = kSecNetwork;
+
+        Package *screenTimeTool = [[Package alloc] initWithIdentifier:@"com.darksword.screen-time-tool"
+                                           name:@"Screen Time"
+                               shortDescription:@"Read and change this device's Screen Time"
+                                longDescription:@"Manual tool, not a queued package. Real Screen Time state lives in the ScreenTimeAgent daemons; changes go through Apple's synchronous client APIs and are verified by readback. Passcode actions ask first and never store or log the passcode.\n\nOpen Controls to read or change settings."
+                                        version:version
+                                         author:@"Cyanide"
+                                       category:@"System"
+                                     symbolName:@"hourglass"
+                                           kind:PackageInstallKindDirectTool
+                                     enabledKey:nil
+                                          isNew:YES];
+        screenTimeTool.settingsSection = kSecScreenTime;
+
+        Package *controlCenterTool = [[Package alloc] initWithIdentifier:@"com.darksword.control-center-tool"
+                                           name:@"Control Center"
+                               shortDescription:@"Present or dismiss Control Center"
+                                longDescription:@"Manual tool, not a queued package. Presents or dismisses Control Center on request.\n\nOpen Controls to use it."
+                                        version:version
+                                         author:@"Cyanide"
+                                       category:@"System"
+                                     symbolName:@"switch.2"
+                                           kind:PackageInstallKindDirectTool
+                                     enabledKey:nil
+                                          isNew:YES];
+        controlCenterTool.settingsSection = kSecControlCenter;
+
         Package *quickLoader = [[Package alloc] initWithIdentifier:@"com.darksword.quickloader"
                                            name:@"QuickLoader"
                                shortDescription:@"Executes custom .js code"
@@ -629,6 +723,12 @@ static const NSInteger kSecMascot           = SectionMascot;
             lockGlyph,
             sbInternal,
             mascot,
+            shyLabels,
+            cozyBadges,
+            stageManager,
+            networkTool,
+            screenTimeTool,
+            controlCenterTool,
             carPlayWithoutSiri,
             quickLoader,
         ];
