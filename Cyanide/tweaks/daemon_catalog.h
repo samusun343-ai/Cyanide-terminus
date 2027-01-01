@@ -4,8 +4,9 @@
 //  The launchd daemons Cyanide offers to disable through disabled.plist.
 //  Only labels listed here are ever written. The groups follow Nugget's
 //  daemon list (leminlimez/Nugget, src/tweaks/daemons_tweak.py), which is
-//  widely used on stock iOS 17/18, minus com.apple.homed (HomeKit), which
-//  Nugget folds into Screen Time.
+//  widely used on stock iOS 17/18. Extended coverage (advanced groups,
+//  incl. com.apple.homed) is cross-checked against GoldenNugget Mobile's
+//  daemon catalog; see daemon_catalog_extended_groups in the .m file.
 //
 
 #import <Foundation/Foundation.h>
