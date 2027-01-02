@@ -1023,29 +1023,11 @@ static bool ota_prepare_local_root_rw(void)
         printf("[OTA] sandbox root rw patch ok\n");
         return true;
     }
-    printf("[OTA] sandbox root rw patch failed; trying extension donors\n");
-
-    const char *donors[] = {
-        "sysdiagnosed",
-        "softwareupdateservicesd",
-        "mobile_installation_proxy",
-        "installd",
-        "cfprefsd",
-        NULL,
-    };
-
-    for (int i = 0; donors[i]; i++) {
-        if (borrow_sandbox_ext(donors[i]) != 0) {
-            continue;
-        }
-        if (check_sandbox_var_rw() == 0) {
-            printf("[OTA] borrowed sandbox extensions from %s\n", donors[i]);
-            return true;
-        }
-        printf("[OTA] borrowed %s extensions but /private/var rw is still denied\n",
-               donors[i]);
-    }
-
+    // borrow_sandbox_ext is refused by design (H-06 donor-owned nodes);
+    // patch_sandbox_ext is the only supported path. Fail cleanly with
+    // the real reason instead of looping over dead donors.
+    log_user("[OTA] sandbox root rw patch failed (see [SANDBOX] line above); "
+             "disabled.plist cannot be written this run.\n");
     return false;
 }
 
