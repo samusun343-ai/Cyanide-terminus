@@ -109,7 +109,7 @@ static void daemons_invalidate_snapshot(NSDictionary * __strong *disabled,
 
 @class DaemonGroupViewController;
 
-@interface DaemonsViewController ()
+@interface DaemonsViewController () <UISearchResultsUpdating>
 @property (nonatomic, copy) NSDictionary *disabled;   // nil until loaded
 @property (nonatomic, copy) NSDictionary *running;    // label -> @{ name, pid? }; nil if unknown
 // Switch changes not saved yet: label -> @YES (disable) / @NO (enable), only
@@ -121,6 +121,11 @@ static void daemons_invalidate_snapshot(NSDictionary * __strong *disabled,
 // A read collided with another action. Reload automatically when it ends.
 @property (nonatomic, assign) BOOL waitingForAction;
 @property (nonatomic, assign) NSUInteger actionWaitAttempts;
+@property (nonatomic, copy) NSString *searchText;
+// Cached section groups (catalog is ~300 groups; recomputing per row
+// query is wasteful). Invalidated in refreshUI / search changes.
+@property (nonatomic, strong) NSArray<CYDaemonGroup *> *cachedSection0;
+@property (nonatomic, strong) NSArray<CYDaemonGroup *> *cachedSection1;
 - (void)setLabels:(NSArray<NSString *> *)labels disabled:(BOOL)disable from:(UIViewController *)presenter;
 - (BOOL)isLabelDisabled:(NSString *)label;
 - (BOOL)willBeDisabled:(NSString *)label;
@@ -236,6 +241,12 @@ static void daemons_invalidate_snapshot(NSDictionary * __strong *disabled,
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSave
                                                       target:self action:@selector(confirmSave)];
+    UISearchController *search = [[UISearchController alloc] initWithSearchResultsController:nil];
+    search.searchResultsUpdater = self;
+    search.obscuresBackgroundDuringPresentation = NO;
+    search.searchBar.placeholder = @"Search daemons by name or label";
+    self.navigationItem.searchController = search;
+    self.definesPresentationContext = YES;
     self.refreshControl = [UIRefreshControl new];
     [self.refreshControl addTarget:self action:@selector(pullToRefresh) forControlEvents:UIControlEventValueChanged];
     self.status = @"Reading disabled daemons…";
@@ -250,6 +261,8 @@ static void daemons_invalidate_snapshot(NSDictionary * __strong *disabled,
 {
     [super viewWillAppear:animated];
     daemons_suppress_popup_bar(self, YES);
+    self.cachedSection0 = nil;
+    self.cachedSection1 = nil;
     [self.tableView reloadData];   // a group screen may have changed something
     [self updateInteractivePopGesture];
     // A wait paused while the screen was off-screen; resume it now.
@@ -389,8 +402,31 @@ static void daemons_invalidate_snapshot(NSDictionary * __strong *disabled,
     return [name stringByAppendingString:@" · Not running (starts when needed)"];
 }
 
+- (void)updateSearchResultsForSearchController:(UISearchController *)searchController
+{
+    self.searchText = searchController.searchBar.text;
+    self.cachedSection0 = nil;
+    self.cachedSection1 = nil;
+    [self.tableView reloadData];
+}
+
+- (BOOL)groupMatchesSearch:(CYDaemonGroup *)g
+{
+    NSString *q = [self.searchText stringByTrimmingCharactersInSet:
+                   NSCharacterSet.whitespaceCharacterSet];
+    if (!q.length) return YES;
+    if ([g.title localizedCaseInsensitiveContainsString:q]) return YES;
+    if ([g.identifier localizedCaseInsensitiveContainsString:q]) return YES;
+    if ([g.summary localizedCaseInsensitiveContainsString:q]) return YES;
+    for (NSString *label in g.labels)
+        if ([label localizedCaseInsensitiveContainsString:q]) return YES;
+    return NO;
+}
+
 - (void)refreshUI
 {
+    self.cachedSection0 = nil;
+    self.cachedSection1 = nil;
     BOOL dirty = self.staged.count > 0;
     self.navigationItem.rightBarButtonItem.enabled = self.snapshotValid && !self.busy && dirty;
     // Unsaved changes: Discard replaces Back, so they aren't lost by accident.
@@ -595,6 +631,8 @@ static void daemons_invalidate_snapshot(NSDictionary * __strong *disabled,
 
 - (NSArray<CYDaemonGroup *> *)groupsInSection:(NSInteger)section
 {
+    NSArray<CYDaemonGroup *> *cached = section == 0 ? self.cachedSection0 : self.cachedSection1;
+    if (cached) return cached;
     NSMutableArray *out = [NSMutableArray array];
     for (CYDaemonGroup *g in daemon_catalog_groups()) {
         // iOS 27 force-enables enough of the Software Update jobs that the
@@ -609,6 +647,7 @@ static void daemons_invalidate_snapshot(NSDictionary * __strong *disabled,
         BOOL usable = NO;
         for (NSString *label in offered) usable |= ![self isLabelMissing:label] || [self isLabelDisabled:label];
         if (!usable) continue;
+        if (![self groupMatchesSearch:g]) continue;
         if (section == 0 && !g.advanced) [out addObject:g];
         if (section == 1 && g.advanced) {
             BOOL anyOff = NO;
@@ -620,8 +659,10 @@ static void daemons_invalidate_snapshot(NSDictionary * __strong *disabled,
     // shown only when a persisted disabled entry exists, and only offer the
     // enable path that removes that entry.
     CYDaemonGroup *legacy = daemon_catalog_legacy_recovery_group(self.disabled);
-    if (section == 1 && legacy) [out addObject:legacy];
-    return out;
+    if (section == 1 && legacy && [self groupMatchesSearch:legacy]) [out addObject:legacy];
+    NSArray<CYDaemonGroup *> *result = [out copy];
+    if (section == 0) self.cachedSection0 = result; else self.cachedSection1 = result;
+    return result;
 }
 
 - (CYDaemonGroup *)groupAtIndexPath:(NSIndexPath *)indexPath
